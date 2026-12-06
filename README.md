@@ -11,7 +11,7 @@ kubectl --kubeconfig kind/.kubeconfig-agenty get nodes
 
 ## Build and pull local images
 
-`make kind_create` starts the registry on `localhost:5001` and configures each kind node to pull from it. Rerun the target to add the registry to an existing cluster. Public images continue to pull from their usual registries.
+`make kind_create` starts the registry on `localhost:5001`, configures each kind node to pull from it, and builds and pushes each image defined by `images/<name>/Dockerfile`. The build context is `images/<name>`, and the published image is `localhost:5001/<name>:dev`. Use a lowercase Docker repository name for `<name>`. `make images_push` rebuilds and pushes those images without reinstalling Envoy. Public images continue to pull from their usual registries.
 
 From the directory with your Dockerfile, build and push using the registry address:
 
@@ -28,6 +28,19 @@ imagePullPolicy: Always
 ```
 
 When you push a new build under `:dev`, recreate the pod or restart the Deployment so Kubernetes pulls the new build. Set `REGISTRY_PORT` on `make kind_create` if you need another host port, and use that port in your image tags. Clusters using the same registry port share its images. The registry and its Docker volume persist across `make kind_destroy`, so the images are available when you recreate the cluster.
+
+## Try the Claude Code and Codex image
+
+`images/agent-tools/Dockerfile` packages the latest Claude Code and Codex CLI published to npm, plus Git and ripgrep. The image runs as a non-root user from `/workspace`. Provide login credentials at runtime through a Kubernetes Secret.
+
+```sh
+make kind_create
+kubectl --kubeconfig kind/.kubeconfig-agenty run agent-tools-check \
+  --image=localhost:5001/agent-tools:dev --image-pull-policy=Always \
+  --restart=Never --rm -i --command -- bash -c 'claude --version && codex --version'
+```
+
+Set `IMAGE_TAG` to publish the images under a different tag. Recreate pods using the `:dev` tag after a push so they pick up the new image.
 
 ## Deploy the example Python server
 

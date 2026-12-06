@@ -11,6 +11,7 @@ KUBECTL = kubectl --kubeconfig "$(KIND_KUBECONFIG)"
 ENVOY_NAMESPACE := envoy-gateway-system
 PYTHON_SERVER_APP := apps/python-server
 PYTHON_SERVER_REPOSITORY = localhost:$(REGISTRY_PORT)/python-server
+IMAGE_TAG ?= dev
 
 export HTTP_PORT HOST_DIR
 
@@ -31,9 +32,9 @@ if [ -n "$$HOST_DIR" ]; then \
 fi
 endef
 
-.PHONY: kind_create kind_cluster kind_config kind_registry envoy_apply kind_destroy python_server_install
+.PHONY: kind_create kind_cluster kind_config kind_registry envoy_apply kind_destroy images_push python_server_install
 
-kind_create: envoy_apply
+kind_create: envoy_apply images_push
 	@address="$$(docker port "$(CLUSTER_NAME)-worker" 30000/tcp)" && \
 		printf 'Envoy HTTP is available at http://%s once an HTTPRoute is attached.\n' "$$address"
 	@printf 'Image registry: localhost:%s\n' "$(REGISTRY_PORT)"
@@ -70,6 +71,17 @@ envoy_apply: kind_registry
 
 kind_destroy:
 	kind delete cluster --name "$(CLUSTER_NAME)" --kubeconfig "$(KIND_KUBECONFIG)"
+
+images_push: kind_registry
+	@set -e; \
+	for dockerfile in images/*/Dockerfile; do \
+		[ -f "$$dockerfile" ] || continue; \
+		directory="$${dockerfile%/Dockerfile}"; \
+		image="localhost:$(REGISTRY_PORT)/$${directory##*/}:$(IMAGE_TAG)"; \
+		printf 'Building and pushing %s\n' "$$image"; \
+		docker build --pull --no-cache --tag "$$image" "$$directory"; \
+		docker push "$$image"; \
+	done
 
 python_server_install: kind_create
 	@set -e; \
