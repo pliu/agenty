@@ -33,7 +33,7 @@ if [ -n "$$HOST_DIR" ]; then \
 fi
 endef
 
-.PHONY: kind_create kind_cluster kind_config kind_registry envoy_apply kind_destroy worker_push python_server_install
+.PHONY: kind_create kind_cluster kind_config kind_use_context kind_registry envoy_apply kind_destroy worker_push python_server_install
 
 kind_create: envoy_apply
 	@address="$$(docker port "$(CLUSTER_NAME)-worker" 30000/tcp)" && \
@@ -55,6 +55,10 @@ kind_cluster:
 		printf '%s\n' "$$config" | kind create cluster --name "$(CLUSTER_NAME)" \
 			--kubeconfig "$(KIND_KUBECONFIG)" --config=- --wait 5m; \
 	fi
+	$(MAKE) kind_use_context
+
+kind_use_context:
+	kind export kubeconfig --name "$(CLUSTER_NAME)" --kubeconfig "$$HOME/.kube/config"
 
 kind_registry: kind_cluster
 	sh kind/registry.sh "$(CLUSTER_NAME)" "$(REGISTRY_PORT)" "$(KIND_KUBECONFIG)"

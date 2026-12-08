@@ -4,8 +4,10 @@ Install Docker Desktop, kind v0.27 or newer, kubectl, and Helm. Start Docker Des
 
 ```sh
 make kind_create
-kubectl --kubeconfig kind/.kubeconfig-agenty get nodes
+kubectl get nodes
 ```
+
+Cluster startup adds the Kind context to `~/.kube/config` and makes it current. Run `make kind_use_context` to switch back to this cluster later. If your shell sets `KUBECONFIG`, unset it to use `~/.kube/config`.
 
 `make kind_create` can be rerun to finish setup or reapply Envoy. Set `CLUSTER_NAME` to choose a separate cluster and `HTTP_PORT` to change the Mac port. The port and host directory are set when kind creates the worker. To change them on an existing cluster, create a cluster with a different name or delete and recreate it. `make kind_destroy` deletes the cluster and its Kubernetes resources.
 
