@@ -1,4 +1,0 @@
-image:
-  repository: localhost:5001/python-server
-  tag: dev
-  pullPolicy: Always
