@@ -32,8 +32,12 @@ class Worker:
             data = {**data, "turn_id": self.turn_id}
         frame = f"id: {event_id}\nevent: {kind}\ndata: {json.dumps(data)}\n\n".encode()
         if len(frame) > 256 * 1024:
-            frame = (f"id: {event_id}\nevent: agent.error\n"
-                     'data: {"message":"Agent event exceeded the stream size limit"}\n\n').encode()
+            if kind == "turn.completed":
+                status = {key: data[key] for key in ("status", "turn_id") if key in data}
+                frame = f"id: {event_id}\nevent: {kind}\ndata: {json.dumps(status)}\n\n".encode()
+            else:
+                frame = (f"id: {event_id}\nevent: agent.error\n"
+                         'data: {"message":"Agent event exceeded the stream size limit"}\n\n').encode()
         self.history.record(event_id, kind, data)
         self.events.append((event_id, frame))
         self.event_bytes += len(frame)
@@ -102,7 +106,7 @@ class Worker:
 def create_app(worker, token):
     @web.middleware
     async def authorize(request, handler):
-        if request.path != "/healthz" and not hmac.compare_digest(
+        if token and request.path != "/healthz" and not hmac.compare_digest(
             request.headers.get("Authorization", "").encode(), f"Bearer {token}".encode()
         ):
             raise web.HTTPUnauthorized()
@@ -245,7 +249,7 @@ if __name__ == "__main__":
     token = os.environ.pop("WORKER_TOKEN", "")
     if provider not in PROVIDERS:
         raise SystemExit(f"Set AGENT_PROVIDER to one of: {', '.join(PROVIDERS)}")
-    if not token:
+    if not token and os.environ.get("WORKER_ALLOW_UNAUTHENTICATED") != "true":
         raise SystemExit("Set WORKER_TOKEN to the shared worker API token")
     history_path = os.environ.get("WORKER_HISTORY_PATH", Path.home() / ".local/state/agenty/history.sqlite3")
     worker = Worker(provider, os.environ.get("AGENT_MODEL"), History(history_path))

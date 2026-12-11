@@ -1,0 +1,12 @@
+image: localhost:5001/agenty-coordinator:dev
+worker:
+  image: localhost:5001/agenty-worker:dev
+  codexAuthPath: /mnt/codex/auth.json
+  claudeAPIKey: ""
+storage:
+  size: 1Gi
+  existingClaim: ""
+gateway:
+  name: local
+  namespace: envoy-gateway-system
+  listener: http

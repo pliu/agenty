@@ -36,3 +36,9 @@ bin/
 
 # Local kind credentials
 /kind/.kubeconfig-*
+
+# Local persistent volume data
+/data/
+
+# Local credential files
+claude-credential

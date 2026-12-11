@@ -13,6 +13,8 @@ class CodexAgent(Agent):
         self.requests = {}
         self.turn_id = None
         self.streamed_message_ids = set()
+        self.final_answer = None
+        self.unphased_answer = None
 
     async def run(self):
         self.process = await asyncio.create_subprocess_exec(
@@ -92,7 +94,12 @@ class CodexAgent(Agent):
             self.turn_id = None
             self.streamed_message_ids.clear()
             turn = params["turn"]
-            self.worker.complete({"status": turn["status"], "error": turn.get("error")})
+            answer = self.final_answer
+            if answer is None and turn["status"] == "completed":
+                answer = self.unphased_answer
+            self.final_answer = None
+            self.unphased_answer = None
+            self.worker.complete({"status": turn["status"], "error": turn.get("error"), "result": answer or ""})
         elif method == "serverRequest/resolved":
             task = self.requests.get(params["requestId"])
             if task:
@@ -102,10 +109,18 @@ class CodexAgent(Agent):
             self.worker.emit("text.delta", {"text": params["delta"]})
         elif method in {"item/started", "item/completed"}:
             item = params["item"]
+            if item["type"] == "userMessage":
+                return
             if item["type"] != "agentMessage":
                 self.worker.emit("tool", {"status": method.split("/")[1], "item": item})
-            elif method == "item/completed" and item["id"] not in self.streamed_message_ids:
-                self.worker.emit("text.delta", {"text": item["text"]})
+            elif method == "item/completed":
+                phase = item.get("phase")
+                if phase == "final_answer":
+                    self.final_answer = item["text"]
+                elif phase is None:
+                    self.unphased_answer = item["text"]
+                if item["id"] not in self.streamed_message_ids:
+                    self.worker.emit("text.delta", {"text": item["text"]})
         elif method == "error":
             self.worker.emit("agent.error", {"message": params.get("error", {}).get("message")})
 

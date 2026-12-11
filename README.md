@@ -35,6 +35,8 @@ When you push a new build under `:dev`, recreate the pod or restart the Deployme
 
 Run `make worker_push` to publish `localhost:5001/agenty-worker:dev`. Set `AGENT_PROVIDER` to `claude` or `codex`. The worker streams events to the orchestrator and accepts messages, approval decisions, and interrupts over its internal HTTP API. See the [worker setup and API](agenty/worker/README.md).
 
+Run `make coordinator_install` to build both images and install the coordinator and browser UI behind Envoy. See [coordinator setup](agenty/orchestrator/README.md) for credentials and cluster mounts.
+
 ## Deploy the example Python server
 
 `make python_server_install` starts kind if needed, builds the image from `apps/python-server`, pushes it to the local registry, and installs or upgrades the Helm release. Each invocation uses a fresh image tag so Helm rolls out a new build. The chart creates a Deployment, a Service, and an `HTTPRoute` through Envoy.
@@ -78,36 +80,14 @@ kubectl --kubeconfig kind/.kubeconfig-agenty apply -f my-route.yaml
 curl http://127.0.0.1:8080/
 ```
 
-## Mount a Mac directory into a pod
+## Mount a Codex profile into a worker pod
 
-Pass an existing absolute path that Docker Desktop can access through its file-sharing settings. The example creates an empty directory under your home directory.
+By default, `make kind_create` mounts `~/.codex` at `/mnt/codex` on the kind worker node. Set `CODEX_HOST_DIR` to use a different profile directory or set `CODEX_HOST_DIR=` to disable this mount. Kind cluster creation creates the directory if needed.
 
 ```sh
-mkdir -p "$HOME/agenty-data"
-make kind_create HOST_DIR="$HOME/agenty-data"
+make kind_create CODEX_HOST_DIR="$HOME/.codex-kind"
 ```
 
-kind bind-mounts the Mac directory at `/mnt/host` on the worker. A pod uses a `hostPath` volume to mount that worker path and a `nodeSelector` to land on the worker. This pod mounts it read-only at `/data`. If you need write access, remove `readOnly: true` and ensure the container user has permission to write to the Mac directory.
+Sign in with file-based credentials for the selected profile. In the Codex pod, select the node labeled `agenty.local/worker: "true"`, mount `hostPath: /mnt/codex` as a writable directory, and set `CODEX_HOME` to the container's mount path. The container user needs write access so Codex can save refreshed credentials.
 
-```yaml
-apiVersion: v1
-kind: Pod
-metadata:
-  name: read-mac-files
-spec:
-  nodeSelector:
-    agenty.local/worker: "true"
-  containers:
-    - name: reader
-      image: busybox:1.37
-      command: ["sleep", "3600"]
-      volumeMounts:
-        - name: mac-files
-          mountPath: /data
-          readOnly: true
-  volumes:
-    - name: mac-files
-      hostPath:
-        path: /mnt/host
-        type: Directory
-```
+The mount is set when kind creates the node. To use a different profile directory on an existing cluster, use a new cluster name or recreate the cluster.

@@ -1,0 +1,80 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, sans-serif;
+  color: #252824;
+  background: #fbfaf7;
+  --ink: #252824;
+  --muted: #5e655c;
+  --line: #d9ddd4;
+  --accent: #245a42;
+  --panel: #f0f1eb;
+}
+* { box-sizing: border-box; }
+body { margin: 0; display: grid; grid-template-columns: minmax(230px, 290px) 1fr; min-height: 100dvh; }
+aside { padding: 2rem 1.5rem; background: var(--panel); border-right: 1px solid var(--line); }
+.brand { display: inline-block; color: var(--ink); text-decoration: none; font: 700 2.2rem Georgia, serif; margin-bottom: 2rem; }
+h1 { font: 700 clamp(1.8rem, 4vw, 2.8rem) Georgia, serif; margin: 0; }
+h2 { font-size: .82rem; color: var(--muted); margin: 2rem 0 .6rem; }
+form { display: grid; gap: .55rem; }
+label { font-weight: 600; font-size: .86rem; }
+label span { color: var(--muted); font-weight: 400; }
+input, select, textarea, button { font: inherit; }
+input, select, textarea { width: 100%; border: 1px solid var(--line); padding: .65rem; border-radius: .45rem; background: #fff; color: var(--ink); }
+textarea { resize: vertical; }
+button { cursor: pointer; border: 1px solid var(--line); border-radius: .45rem; padding: .65rem .8rem; background: #fff; color: var(--ink); }
+button:hover:enabled { border-color: var(--accent); }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+#create button { margin-top: .4rem; }
+#sessions { display: grid; gap: .45rem; }
+#sessions a { display: block; padding: .7rem; text-decoration: none; color: var(--ink); border: 1px solid transparent; border-radius: .45rem; }
+#sessions a:hover, #sessions a[aria-current] { background: #fff; border-color: var(--line); }
+#sessions small { color: var(--muted); display: block; margin-top: .15rem; }
+main { width: 100%; max-width: 970px; margin: 0 auto; padding: 2rem clamp(1rem, 4vw, 3.5rem); display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+header { display: flex; justify-content: space-between; align-items: start; gap: 1rem; border-bottom: 1px solid var(--line); padding-bottom: 1rem; }
+#status, #empty { color: var(--muted); margin: .55rem 0 0; }
+.actions { display: flex; flex-wrap: wrap; gap: .45rem; }
+#error { padding: .8rem; background: #fce9e4; color: #852c17; border-radius: .45rem; }
+#conversation { padding: 1.5rem 0; flex: 1; }
+article, details, .request { margin: 0 0 1rem; padding: .9rem 1rem; border: 1px solid var(--line); border-radius: .5rem; background: #fff; overflow-wrap: anywhere; }
+article.user { background: #eef4ec; }
+article.user p, .request pre { white-space: pre-wrap; margin: .55rem 0 0; overflow-wrap: anywhere; }
+article .role, summary { font-weight: 600; font-size: .85rem; }
+.markdown-body { margin-top: .6rem; line-height: 1.65; }
+.markdown-body > :first-child { margin-top: 0; }
+.markdown-body > :last-child { margin-bottom: 0; }
+.markdown-body :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1.2em 0 .45em;
+  color: var(--ink);
+  font-family: inherit;
+  line-height: 1.3;
+}
+.markdown-body h1 { font-size: 1.55rem; }
+.markdown-body h2 { font-size: 1.25rem; }
+.markdown-body h3 { font-size: 1.1rem; }
+.markdown-body :is(p, ul, ol, blockquote, pre, table) { margin: .7em 0; }
+.markdown-body :is(ul, ol) { padding-left: 1.55em; }
+.markdown-body li + li { margin-top: .2em; }
+.markdown-body a { color: var(--accent); text-underline-offset: .18em; }
+.markdown-body blockquote { padding: .15em .8em; border-left: 3px solid var(--line); color: var(--muted); }
+.markdown-body hr { margin: 1em 0; border: 0; border-top: 1px solid var(--line); }
+.markdown-body code { font: .9em ui-monospace, monospace; }
+.markdown-body :not(pre) > code { padding: .1em .3em; border-radius: .25rem; background: var(--panel); }
+.markdown-body pre { overflow-x: auto; padding: .8em 1em; border-radius: .45rem; background: var(--panel); }
+.markdown-body pre code { white-space: pre; overflow-wrap: normal; }
+.markdown-body table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
+.markdown-body :is(th, td) { border: 1px solid var(--line); padding: .35em .65em; }
+.markdown-body th { background: var(--panel); }
+fieldset { border: 1px solid var(--line); margin: .6rem 0; border-radius: .45rem; }
+fieldset label { display: block; margin: .3rem 0; }
+fieldset input[type=radio], fieldset input[type=checkbox] { width: auto; margin-right: .35rem; }
+.request .actions { margin-top: .7rem; }
+.composer { display: flex; align-items: start; gap: .65rem; }
+[hidden] { display: none !important; }
+@media (max-width: 670px) {
+  body { display: block; }
+  aside { border-right: 0; border-bottom: 1px solid var(--line); padding: 1rem; }
+  .brand { margin-bottom: .7rem; }
+  #sessions { display: flex; flex-wrap: wrap; }
+}

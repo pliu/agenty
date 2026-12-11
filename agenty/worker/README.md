@@ -18,6 +18,8 @@ The container runs as a non-root user in `/workspace`. Set the pod's `workingDir
 
 Keep the worker endpoint internal. The orchestrator sends `Authorization: Bearer <worker token>` on each request except the health check.
 
+For the local coordinator deployment, `WORKER_ALLOW_UNAUTHENTICATED=true` lets the worker start without `WORKER_TOKEN`. If a token is set, requests still require it.
+
 | Method and path | Purpose |
 | --- | --- |
 | `GET /healthz` | Returns `200` once the agent process is ready, or `503` otherwise |

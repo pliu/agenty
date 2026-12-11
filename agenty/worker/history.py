@@ -49,8 +49,8 @@ class History:
                 self.db.execute("UPDATE turns SET reply = reply || ? WHERE id = ?", (data["text"], turn_id))
             elif kind == "turn.completed":
                 self.db.execute(
-                    "UPDATE turns SET status = ?, reply = CASE WHEN reply = '' THEN ? ELSE reply END WHERE id = ?",
-                    (data["status"], data.get("result") or "", turn_id),
+                    "UPDATE turns SET status = ?, reply = COALESCE(?, reply) WHERE id = ?",
+                    (data["status"], data.get("result"), turn_id),
                 )
             elif kind == "input.requested":
                 self.db.execute(

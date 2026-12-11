@@ -1,0 +1,23 @@
+{{- $name := .Release.Name }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $name }}
+spec:
+  parentRefs:
+    - name: {{ .Values.gateway.name }}
+      namespace: {{ .Values.gateway.namespace }}
+      sectionName: {{ .Values.gateway.listener }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /agenty
+        - path:
+            type: PathPrefix
+            value: /api/sessions
+      timeouts:
+        request: 0s
+      backendRefs:
+        - name: {{ $name }}
+          port: 80

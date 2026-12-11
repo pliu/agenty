@@ -3,7 +3,7 @@
 CLUSTER_NAME ?= agenty
 HTTP_PORT ?= 8080
 REGISTRY_PORT ?= 5001
-HOST_DIR ?=
+CODEX_HOST_DIR ?= $(HOME)/.codex
 ENVOY_GATEWAY_VERSION ?= v1.10.0
 
 KIND_KUBECONFIG := $(CURDIR)/kind/.kubeconfig-$(CLUSTER_NAME)
@@ -13,27 +13,28 @@ PYTHON_SERVER_APP := apps/python-server
 PYTHON_SERVER_REPOSITORY = localhost:$(REGISTRY_PORT)/python-server
 WORKER_TAG ?= dev
 WORKER_IMAGE = localhost:$(REGISTRY_PORT)/agenty-worker:$(WORKER_TAG)
+COORDINATOR_TAG ?= dev
+COORDINATOR_IMAGE = localhost:$(REGISTRY_PORT)/agenty-coordinator:$(COORDINATOR_TAG)
+COORDINATOR_NAMESPACE ?= agenty
+CLAUDE_CREDENTIAL_FILE ?= $(CURDIR)/agenty/worker/claude-credential
 
-export HTTP_PORT HOST_DIR
+export HTTP_PORT CODEX_HOST_DIR
 
-# Append the optional mount to the worker at the end of the kind config.
+# Append the optional Codex profile mount to the worker config.
 define render_kind_config
 case "$$HTTP_PORT" in ''|0*|*[!0-9]*) echo 'HTTP_PORT must be an integer from 1 to 65535' >&2; exit 1;; esac; \
 if [ "$${#HTTP_PORT}" -gt 5 ] || [ "$$HTTP_PORT" -gt 65535 ]; then \
 	echo 'HTTP_PORT must be an integer from 1 to 65535' >&2; exit 1; \
 fi; \
-if [ -n "$$HOST_DIR" ]; then \
-	case "$$HOST_DIR" in /*) ;; *) echo 'HOST_DIR must be an absolute path' >&2; exit 1;; esac; \
-	if [ ! -d "$$HOST_DIR" ]; then echo "Directory does not exist: $$HOST_DIR" >&2; exit 1; fi; \
-fi; \
+case "$$CODEX_HOST_DIR" in ''|/*) ;; *) echo 'CODEX_HOST_DIR must be an absolute path' >&2; exit 1;; esac; \
 sed "s/@HTTP_PORT@/$$HTTP_PORT/" kind/config.yaml.in; \
-if [ -n "$$HOST_DIR" ]; then \
-	escaped_path=$$(printf '%s' "$$HOST_DIR" | sed "s/'/''/g"); \
-	printf "    extraMounts:\n      - hostPath: '%s'\n        containerPath: /mnt/host\n" "$$escaped_path"; \
+if [ -n "$$CODEX_HOST_DIR" ]; then \
+	escaped_path=$$(printf '%s' "$$CODEX_HOST_DIR" | sed "s/'/''/g"); \
+	printf "    extraMounts:\n      - hostPath: '%s'\n        containerPath: /mnt/codex\n" "$$escaped_path"; \
 fi
 endef
 
-.PHONY: kind_create kind_cluster kind_config kind_use_context kind_registry envoy_apply kind_destroy worker_push python_server_install
+.PHONY: kind_create kind_cluster kind_config kind_use_context kind_registry envoy_apply kind_destroy worker_push coordinator_install python_server_install
 
 kind_create: envoy_apply
 	@address="$$(docker port "$(CLUSTER_NAME)-worker" 30000/tcp)" && \
@@ -50,8 +51,15 @@ kind_cluster:
 	config="$$(render_config)"; \
 	clusters="$$(kind get clusters)"; \
 	if printf '%s\n' "$$clusters" | grep -Fxq -- "$(CLUSTER_NAME)"; then \
+		if [ -n "$$CODEX_HOST_DIR" ]; then \
+			mounts="$$(docker inspect --format '{{range .Mounts}}{{println .Destination .Source}}{{end}}' "$(CLUSTER_NAME)-worker")"; \
+			if ! printf '%s\n' "$$mounts" | grep -Fxq -- "/mnt/codex $$CODEX_HOST_DIR"; then \
+				echo 'Existing cluster has a different CODEX_HOST_DIR mount. Recreate it or use a new CLUSTER_NAME to apply the change.' >&2; \
+			fi; \
+		fi; \
 		kind export kubeconfig --name "$(CLUSTER_NAME)" --kubeconfig "$(KIND_KUBECONFIG)"; \
 	else \
+		if [ -n "$$CODEX_HOST_DIR" ]; then (umask 077; mkdir -p "$$CODEX_HOST_DIR"); fi; \
 		printf '%s\n' "$$config" | kind create cluster --name "$(CLUSTER_NAME)" \
 			--kubeconfig "$(KIND_KUBECONFIG)" --config=- --wait 5m; \
 	fi
@@ -80,6 +88,19 @@ kind_destroy:
 worker_push: kind_registry
 	docker build --pull --no-cache --tag "$(WORKER_IMAGE)" agenty/worker
 	docker push "$(WORKER_IMAGE)"
+
+coordinator_install: envoy_apply worker_push
+	docker build --tag "$(COORDINATOR_IMAGE)" agenty/orchestrator
+	docker push "$(COORDINATOR_IMAGE)"
+	helm upgrade --install agenty-coordinator agenty/orchestrator/helm \
+		--kubeconfig "$(KIND_KUBECONFIG)" --namespace "$(COORDINATOR_NAMESPACE)" --create-namespace \
+		--set-string "image=$(COORDINATOR_IMAGE)" --set-string "worker.image=$(WORKER_IMAGE)" \
+		--set-file "worker.claudeAPIKey=$(CLAUDE_CREDENTIAL_FILE)" --wait --timeout 3m
+	$(KUBECTL) wait --namespace "$(COORDINATOR_NAMESPACE)" --timeout=1m \
+		--for='jsonpath={.status.parents[0].conditions[?(@.type=="Accepted")].status}=True' \
+		httproute/agenty-coordinator
+	@address="$$(docker port "$(CLUSTER_NAME)-worker" 30000/tcp)" && \
+		printf 'Agenty UI: http://%s/agenty/\n' "$$address"
 
 python_server_install: kind_create
 	@set -e; \

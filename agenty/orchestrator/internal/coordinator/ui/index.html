@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agenty</title>
+  <link rel="stylesheet" href="/agenty/style.css">
+  <script src="/agenty/vendor/markdown-it-15.0.3.min.js" defer></script>
+  <script src="/agenty/app.js" defer></script>
+</head>
+<body>
+  <aside>
+    <a class="brand" href="/agenty/">Agenty</a>
+    <form id="create">
+      <label for="provider">Provider</label>
+      <select id="provider"><option value="claude">Claude</option><option value="codex">Codex</option></select>
+      <label for="model">Model <span>optional</span></label>
+      <input id="model" placeholder="Provider default" maxlength="128">
+      <button type="submit" class="primary">New session</button>
+    </form>
+    <h2>Sessions</h2>
+    <nav id="sessions" aria-label="Sessions"></nav>
+  </aside>
+  <main>
+    <header>
+      <div><h1 id="title">Choose a session</h1><p id="status" role="status"></p></div>
+      <div class="actions">
+        <button id="interrupt" type="button" hidden>Interrupt</button>
+        <button id="stop" type="button" hidden>Stop session</button>
+      </div>
+    </header>
+    <p id="error" role="alert" hidden></p>
+    <section id="conversation" aria-label="Transcript">
+      <p id="empty">Create a Claude or Codex session to start a conversation.</p>
+      <div id="messages"></div>
+      <div id="requests" aria-live="polite"></div>
+    </section>
+    <form id="compose" hidden>
+      <label for="prompt">Message</label>
+      <div class="composer">
+        <textarea id="prompt" rows="2" placeholder="What should the agent work on?" required></textarea>
+        <button type="submit" class="primary">Send</button>
+      </div>
+    </form>
+  </main>
+</body>
+</html>
