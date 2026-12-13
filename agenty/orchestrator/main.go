@@ -17,7 +17,7 @@ import (
 	"github.com/pliu/agenty/agenty/orchestrator/internal/metrics"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime/kubernetes"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
-	"github.com/pliu/agenty/agenty/orchestrator/internal/storage/sqlite"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/storage/postgres"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/worker"
 )
 
@@ -54,11 +54,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	database := os.Getenv("SESSION_DB")
-	if database == "" {
-		database = "/state/sessions.sqlite3"
-	}
-	store, err := sqlite.Open(database)
+	store, err := postgres.Open(os.Getenv("DATABASE_URL"))
 	if err != nil {
 		return err
 	}

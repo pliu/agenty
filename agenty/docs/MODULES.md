@@ -9,7 +9,7 @@ Start with the [architecture](ARCHITECTURE.md) for request flow, persistence and
 | Package | Responsibility |
 | --- | --- |
 | [session](../orchestrator/internal/session) | Domain types, `Store` contract, [session cost estimates](../orchestrator/internal/session/cost.go), run creation, policy defaults, idempotency and conditional state transitions. Depends only on the standard library. |
-| [storage/sqlite](../orchestrator/internal/storage/sqlite) | Schema migrations, atomic writes, revision checks and run queries. Maps the existing `pod_uid` and `claim_uid` columns to runtime-independent IDs. |
+| [storage/postgres](../orchestrator/internal/storage/postgres) | Schema migrations, atomic writes, revision checks and run queries. Maps the existing `pod_uid` and `claim_uid` columns to runtime-independent IDs. |
 | [runtime](../orchestrator/internal/runtime) | `WorkerRuntime` for lifecycle operations and `Directory` for readiness, provider discovery and endpoint resolution. |
 | [runtime/kubernetes](../orchestrator/internal/runtime/kubernetes) | Kubernetes configuration, informer, pod and claim ownership, provider credential wiring and conversion of pod status into worker observations. |
 | [controller](../orchestrator/internal/controller) | Reconciles desired and observed state, including interactive recovery and backoff. `reconciler.go` uses runtime and sender interfaces. `queue.go` uses the client-go workqueue library for scheduling. |
@@ -18,7 +18,7 @@ Start with the [architecture](ARCHITECTURE.md) for request flow, persistence and
 | [api](../orchestrator/internal/api) | Public routes, request validation, session responses, run submission and session SSE. Uses the runtime directory for worker lookup. |
 | [ui](../orchestrator/internal/ui) | Static assets embedded at compile time. Rebuild the coordinator after editing them. |
 
-Session state belongs in `session`. Keep Kubernetes types in `runtime/kubernetes` and SQL in `storage/sqlite`. A runtime reports what it observes. The controller decides how a session changes in response.
+Session state belongs in `session`. Keep Kubernetes types in `runtime/kubernetes` and SQL in `storage/postgres`. A runtime reports what it observes. The controller decides how a session changes in response.
 
 ## Worker
 
@@ -55,7 +55,7 @@ The UI uses native ES modules and requires no build step. [app.js](../orchestrat
 
 ### Add a storage backend
 
-Implement [session.Store](../orchestrator/internal/session/store.go) under `internal/storage` and select it in `main.go`. Preserve creation-key uniqueness, per-session run-key uniqueness, atomic session and run updates, revision checks, desired state, restart counts and deletion of associated runs. Implement grouped session counts and a per-run report cursor independent of the session revision. Advance the cursor and update the cost in the same transaction. Lifecycle writes must preserve the balance. Return `session.ErrNotFound` for a missing session. Use the [SQLite tests](../orchestrator/internal/storage/sqlite/store_test.go) as examples.
+Implement [session.Store](../orchestrator/internal/session/store.go) under `internal/storage` and select it in `main.go`. Preserve creation-key uniqueness, per-session run-key uniqueness, atomic session and run updates, revision checks, desired state, restart counts and deletion of associated runs. Implement grouped session counts and a per-run report cursor independent of the session revision. Advance the cursor and update the cost in the same transaction. Lifecycle writes must preserve the balance. Return `session.ErrNotFound` for a missing session. Use the [PostgreSQL tests](../orchestrator/internal/storage/postgres/store_test.go) as examples.
 
 ### Add a worker runtime
 
@@ -63,10 +63,18 @@ Implement [WorkerRuntime and Directory](../orchestrator/internal/runtime/runtime
 
 ## Local verification
 
-Run these commands from the repository root with Go 1.26, Node.js 24, Helm and Python 3.11 or newer. The tests use temporary storage, simulated providers and fake Kubernetes clients. They require no cluster or agent credentials.
+Run these commands from the repository root with Go 1.26, Node.js 24, Helm and Python 3.11 or newer. Tests use simulated providers and fake Kubernetes clients. Set `AGENTY_TEST_DATABASE_URL` to a disposable PostgreSQL URL with schema creation privileges. Each integration test creates and drops its own schema. Without the variable, database-backed tests are skipped. For example, start a local test database with Docker.
 
 ```sh
-(cd agenty/orchestrator && go test -race ./... && go vet ./...)
+docker run --rm -d --name agenty-test-db -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=fixture postgres:17-bookworm
+export AGENTY_TEST_DATABASE_URL='postgres://postgres:fixture@127.0.0.1:55432/postgres?sslmode=disable'
+until docker exec agenty-test-db pg_isready -h 127.0.0.1 -U postgres; do sleep 1; done
+```
+
+Run these checks, then use `docker stop agenty-test-db` to remove the test instance.
+
+```sh
+(cd agenty/orchestrator && go test -count=1 -race ./... && go vet ./...)
 node --test agenty/orchestrator/internal/ui/ui.test.mjs
 helm lint agenty/orchestrator/helm --set-string worker.claudeAPIKey=fixture
 helm template fixture agenty/orchestrator/helm --set-string worker.claudeAPIKey=fixture

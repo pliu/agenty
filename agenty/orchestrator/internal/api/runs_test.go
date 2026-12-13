@@ -7,13 +7,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/controller"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/testdb"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/worker"
 )
 
@@ -24,8 +24,8 @@ func (readyWorker) Observe(context.Context, session.Session) (*runtime.Worker, e
 }
 func TestQueuedRunSurvivesRestartAndLostAcknowledgment(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "sessions.sqlite3")
-	db := database(t, path)
+	dsn := testdb.URL(t)
+	db := database(t, dsn)
 	s := session.New(db, nil)
 	sess, err := s.Create(ctx, session.Options{Provider: "codex", Mode: session.ModeOneShot, Title: "example"}, "")
 	if err != nil {
@@ -57,7 +57,7 @@ func TestQueuedRunSurvivesRestartAndLostAcknowledgment(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	app.Sessions = session.New(database(t, path), nil)
+	app.Sessions = session.New(database(t, dsn), nil)
 	get := func() session.Session {
 		t.Helper()
 		current, err := app.Sessions.Get(ctx, sess.ID)

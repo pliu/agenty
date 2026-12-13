@@ -1,3 +1,4 @@
+{{- if .Values.gateway.enabled }}
 {{- $name := .Release.Name }}
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -24,3 +25,4 @@ spec:
       backendRefs:
         - name: {{ $name }}
           port: 80
+{{- end }}

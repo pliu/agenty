@@ -11,12 +11,13 @@ import (
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
-	"github.com/pliu/agenty/agenty/orchestrator/internal/storage/sqlite"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/storage/postgres"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/testdb"
 )
 
-func database(t *testing.T, path string) *sqlite.Store {
+func database(t *testing.T, dsn string) *postgres.Store {
 	t.Helper()
-	db, err := sqlite.Open(path)
+	db, err := postgres.Open(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +74,7 @@ func TestSessionEventsSnapshotUpdatesAndRemoval(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	updates := &Updates{}
-	app := &App{Sessions: session.New(database(t, ":memory:"), updates.Publish), Updates: updates}
+	app := &App{Sessions: session.New(database(t, testdb.URL(t)), updates.Publish), Updates: updates}
 	rec := &eventRecorder{httptest.NewRecorder(), make(chan string, 8)}
 	req := httptest.NewRequestWithContext(ctx, "GET", "/api/sessions/events", nil)
 	done := make(chan struct{})
@@ -126,7 +127,7 @@ func (catalog) Providers() []runtime.Provider {
 }
 
 func TestProviderCatalogDrivesValidation(t *testing.T) {
-	app := App{Sessions: session.New(database(t, ":memory:"), nil), Runtime: catalog{}}
+	app := App{Sessions: session.New(database(t, testdb.URL(t)), nil), Runtime: catalog{}}
 	handler := app.Handler()
 	res := httptest.NewRecorder()
 	handler.ServeHTTP(res, httptest.NewRequest("GET", "/api/providers", nil))

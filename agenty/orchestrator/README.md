@@ -11,12 +11,13 @@ The [chart](helm/) uses [these defaults](helm/values.yaml). When installing thro
 | `image`, `worker.image` | Coordinator and [worker](../worker/README.md) image references. Make sets both to the images it publishes. |
 | `gateway.name`, `gateway.namespace`, `gateway.listener` | Gateway and listener for the public HTTPRoute. |
 | `worker.claudeAPIKey`, `worker.codexAuthPath` | Credential file contents supplied by Make and the node path to Codex `auth.json`, respectively. |
-| `storage.size`, `storage.existingClaim` | Size of the coordinator claim or name of an existing claim to mount at `/state`. |
+| `storage.size`, `storage.existingClaim` | Size of the PostgreSQL claim or name of an existing PostgreSQL claim. |
+| `postgres.image`, `postgres.existingSecret` | PostgreSQL image and optional Secret with a `password` key. Reuse the matching password with an existing volume. |
 | `worker.storageSize` | Size of each new session claim (default `1Gi`). |
 | `worker.startupTimeout` | Time allowed for worker startup (default `3m`). |
 | `worker.resources.requests`, `worker.resources.limits` | CPU and memory requests and limits for worker pods. |
 
-The [Deployment](helm/templates/deployment.yaml) sets `COORDINATOR_SERVICE` to the release name for worker callbacks. The coordinator opens SQLite at `SESSION_DB` (default `/state/sessions.sqlite3`).
+The [Deployment](helm/templates/deployment.yaml) sets `COORDINATOR_SERVICE` to the release name for worker callbacks. The chart installs a single PostgreSQL 17 StatefulSet and generates its password once per release. PostgreSQL owns the state PVC. Coordinators use the internal Service and libpq environment variables. For local development set `DATABASE_URL` to a PostgreSQL URL. Startup initializes the schema. Use a fresh installation for the switch from SQLite. Existing SQLite files are not imported.
 
 ## Session API
 

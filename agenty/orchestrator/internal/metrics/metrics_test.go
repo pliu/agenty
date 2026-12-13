@@ -4,19 +4,19 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
-	"github.com/pliu/agenty/agenty/orchestrator/internal/storage/sqlite"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/storage/postgres"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/testdb"
 )
 
 func setup(t *testing.T) (*Metrics, *session.Service, session.Store) {
 	t.Helper()
-	raw, err := sqlite.Open(filepath.Join(t.TempDir(), "sessions.db"))
+	raw, err := postgres.Open(testdb.URL(t))
 	if err != nil {
 		t.Fatal(err)
 	}

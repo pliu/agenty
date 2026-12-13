@@ -10,7 +10,7 @@ For installation, see the [quick start](../README.md#quick-start). For package d
 flowchart LR
     Browser -->|HTTP and SSE| Envoy
     Envoy -->|"/agenty/ and /api/"| Coordinator
-    Coordinator -->|metadata and pending work| DB[(Coordinator PVC)]
+    Coordinator -->|metadata and pending work| DB[(PostgreSQL)]
     Coordinator -->|watch pods and manage pods and PVCs| K8s[Kubernetes API]
     Coordinator -->|HTTP and SSE over pod IP| Worker
     Worker -->|turn measurements| Coordinator
@@ -27,7 +27,7 @@ The coordinator watches labeled pods in its own namespace. After the watch cache
 
 | Owner | Contents | Lifetime |
 | --- | --- | --- |
-| Coordinator SQLite database | Session settings, title, revision, worker and volume identities, run metadata, estimated session cost, report cursors, retry keys and prompt digests | Coordinator PVC, across pod replacements |
+| PostgreSQL database | Session settings, title, revision, worker and volume identities, run metadata, estimated session cost, report cursors, retry keys and prompt digests | PostgreSQL PVC, across pod replacements |
 | Coordinator pending run | One-shot prompt text awaiting a worker receipt | Cleared on acknowledgement or run termination |
 | Session PVC | `history.sqlite3`, workspace, provider conversation ID and provider state | Created on first start, retained on stop, removed on session deletion |
 | Worker memory | Active provider connection, pending input futures and bounded event replay | One worker process |

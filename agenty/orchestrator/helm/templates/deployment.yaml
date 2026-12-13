@@ -28,10 +28,14 @@ spec:
         fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
+      initContainers:
+        - name: wait-for-postgres
+          image: {{ .Values.postgres.image | quote }}
+          command: ["sh", "-ec", "until pg_isready -h {{ $name }}-postgres -U agenty; do sleep 2; done"]
       containers:
         - name: coordinator
           image: {{ .Values.image | quote }}
-          imagePullPolicy: Always
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
@@ -40,6 +44,21 @@ spec:
             - name: http
               containerPort: 8080
           env:
+            - name: PGHOST
+              value: {{ $name }}-postgres
+            - name: PGDATABASE
+              value: agenty
+            - name: PGUSER
+              value: agenty
+            - name: PGSSLMODE
+              value: disable
+            - name: PGCONNECT_TIMEOUT
+              value: "5"
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "agenty-coordinator.postgresSecret" . }}
+                  key: password
             - name: COORDINATOR_SERVICE
               value: {{ $name | quote }}
             - name: POD_NAMESPACE
@@ -64,10 +83,3 @@ spec:
             httpGet:
               path: /readyz
               port: http
-          volumeMounts:
-            - name: state
-              mountPath: /state
-      volumes:
-        - name: state
-          persistentVolumeClaim:
-            claimName: {{ .Values.storage.existingClaim | default (printf "%s-state" $name) }}

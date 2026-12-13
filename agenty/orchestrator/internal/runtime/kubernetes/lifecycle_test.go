@@ -10,7 +10,8 @@ import (
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/controller"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
-	"github.com/pliu/agenty/agenty/orchestrator/internal/storage/sqlite"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/storage/postgres"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/testdb"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/worker"
 	core "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -23,7 +24,7 @@ import (
 
 func TestOneShotReusesClaimAndDeletesItOnlyWithSession(t *testing.T) {
 	ctx := context.Background()
-	db, err := sqlite.Open(":memory:")
+	db, err := postgres.Open(testdb.URL(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +141,7 @@ func TestOneShotReusesClaimAndDeletesItOnlyWithSession(t *testing.T) {
 
 func TestRestartRejectsLostOrReplacedClaim(t *testing.T) {
 	ctx := context.Background()
-	db, err := sqlite.Open(":memory:")
+	db, err := postgres.Open(testdb.URL(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +308,7 @@ func TestInteractiveWorkerExitObservations(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			db, err := sqlite.Open(":memory:")
+			db, err := postgres.Open(testdb.URL(t))
 			if err != nil {
 				t.Fatal(err)
 			}

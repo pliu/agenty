@@ -1,8 +1,8 @@
 # Scaling Agenty
 
-**Status — proposal.** Keep the single coordinator and SQLite for local development. For a larger deployment, first measure the workload, then share session state and scale the HTTP API independently. Start with one active controller. Add controller shards only if a single controller cannot meet measured startup and recovery targets.
+**Status — proposal.** Keep the single coordinator and PostgreSQL for local development. For a larger deployment, first measure the workload, then share session state and scale the HTTP API independently. Start with one active controller. Add controller shards only if a single controller cannot meet measured startup and recovery targets.
 
-The [current architecture](ARCHITECTURE.md) assumes one active coordinator. Increasing the Helm replica count today would leave replicas with independent queues and browser subscriptions, competing for the same workers and a single SQLite volume.
+The [current architecture](ARCHITECTURE.md) assumes one active coordinator. Increasing the Helm replica count today would leave replicas with independent queues and browser subscriptions, competing for the same workers.
 
 ## What one coordinator can handle
 
@@ -36,7 +36,7 @@ Adding worker nodes requires the `agenty.local/worker=true` label, enough storag
 | --- | --- | --- |
 | New pods appear slowly during bursts | The [client-go defaults](https://github.com/kubernetes/client-go/blob/v0.36.1/rest/config.go) allow 5 requests per second with a burst of 10. A cold start can require a pod lookup, claim lookup, claim creation and pod creation. | Measure client throttling separately from scheduling and image pull time. Make client QPS, burst and queue concurrency configurable. Cap outstanding starts and budget API traffic across replicas. |
 | Database reads grow with open tabs | [Session events](../orchestrator/internal/api/events.go) trigger one database read per subscriber per update. At 100 updates/s and 100 subscribers this can mean 10,000 reads/s. | Coalesce updates by session, fetch once per API process and distribute an immutable summary to local subscribers. Retain bounded queues and snapshot recovery for slow clients. |
-| Writes or snapshots delay requests | SQLite uses one connection. Each browser reconnect loads all sessions. | Measure store latency and snapshot size. Page older stopped sessions, then adopt shared storage when write contention or availability requires it. |
+| Writes or snapshots delay requests | Each browser reconnect loads all sessions. | Measure store latency and snapshot size. Page older stopped sessions, then tune database connections. |
 | Live chat saturates the process | The coordinator proxies worker HTTP and server-sent events (SSE). | Track open streams, bytes per second, memory and file descriptors. Scale API replicas independently of lifecycle work. |
 
 Tune one limit at a time. Increasing queue concurrency while the Kubernetes client is throttled can simply move the wait into the client. Increasing API replicas also multiplies database pools and informer caches.
@@ -65,7 +65,7 @@ flowchart LR
 
 ### 1. Share metadata and notifications
 
-Implement PostgreSQL behind the [storage contract](MODULES.md#add-a-storage-backend). Run the store tests against both backends. Verify that a request retried through a different API replica cannot create a duplicate run or charge for a turn twice.
+PostgreSQL implements the [storage contract](MODULES.md#add-a-storage-backend). Verify that a request retried through a different API replica cannot create a duplicate run or charge for a turn twice.
 
 Use PostgreSQL [`NOTIFY`](https://www.postgresql.org/docs/current/sql-notify.html) in the transaction to signal changed session IDs. Subscribe on a dedicated connection in each process. Commit [`LISTEN`](https://www.postgresql.org/docs/current/sql-listen.html) before loading the initial snapshot. On reconnect, resubscribe and refresh from the database. Notifications can be missed, so the controller also scans persisted active work at startup and periodically. Keep report-only changes out of the lifecycle queue.
 

@@ -1,19 +1,18 @@
-package sqlite
+package postgres
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"path/filepath"
 	"sync"
 	"testing"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/testdb"
 )
 
-func testSessions(t *testing.T, path string) (*session.Service, *Store) {
+func testSessions(t *testing.T, dsn string) (*session.Service, *Store) {
 	t.Helper()
-	db, err := Open(path)
+	db, err := Open(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,8 +22,8 @@ func testSessions(t *testing.T, path string) (*session.Service, *Store) {
 
 func TestSessionCreationIsIdempotentAcrossRestart(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "sessions.sqlite3")
-	s, db := testSessions(t, path)
+	dsn := testdb.URL(t)
+	s, db := testSessions(t, dsn)
 	const calls = 6
 	type result struct {
 		sess session.Session
@@ -54,7 +53,7 @@ func TestSessionCreationIsIdempotentAcrossRestart(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s, _ = testSessions(t, path)
+	s, _ = testSessions(t, dsn)
 
 	sess, err := s.Create(ctx, session.Options{Provider: "codex", Mode: session.ModeInteractive}, "duplicate")
 	if err != nil || sess.ID != id {
@@ -67,7 +66,7 @@ func TestSessionCreationIsIdempotentAcrossRestart(t *testing.T) {
 
 func TestStopWinsOverStalePodUpdate(t *testing.T) {
 	ctx := context.Background()
-	s, _ := testSessions(t, filepath.Join(t.TempDir(), "sessions.sqlite3"))
+	s, _ := testSessions(t, testdb.URL(t))
 
 	sess, err := s.Create(ctx, session.Options{Provider: "claude", Mode: session.ModeInteractive}, "")
 	if err != nil {
@@ -85,53 +84,9 @@ func TestStopWinsOverStalePodUpdate(t *testing.T) {
 	}
 }
 
-func TestLegacySessionCanStartAgain(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "sessions.sqlite3")
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`
-		CREATE TABLE sessions (
-			id TEXT PRIMARY KEY,
-			idempotency_key TEXT UNIQUE,
-			provider TEXT NOT NULL,
-			model TEXT NOT NULL,
-			state TEXT NOT NULL,
-			reason TEXT NOT NULL DEFAULT '',
-			created_at TEXT NOT NULL,
-			pod_uid TEXT NOT NULL DEFAULT ''
-		);
-		INSERT INTO sessions (id, provider, model, state, created_at, pod_uid)
-		VALUES ('old', 'claude', '', 'stopped', '2026-01-01T00:00:00Z', 'old-pod'),
-            ('live', 'codex', '', 'ready', '2026-01-01T00:00:00Z', 'live-pod');
-	`); err != nil {
-		db.Close()
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	s, _ := testSessions(t, path)
-	live, err := s.Get(ctx, "live")
-	if err != nil || live.DesiredState != session.DesiredRunning || live.State != session.StateReady || live.Run.WorkerID != "live-pod" {
-		t.Fatal(live, err)
-	}
-	old, err := s.Get(ctx, "old")
-	if err != nil || old.DesiredState != session.DesiredStopped {
-		t.Fatal(old, err)
-	}
-	sess, err := s.Start(ctx, "old")
-	if err != nil || sess.Mode != session.ModeInteractive || sess.State != session.StateStarting ||
-		sess.Run.WorkerID != "" || sess.Run.StartedAt == "" || sess.Run.StartedAt == sess.CreatedAt {
-		t.Fatalf("legacy session did not get a fresh start: %+v, %v", sess, err)
-	}
-}
 func TestConcurrentSubmissionsAndStop(t *testing.T) {
 	ctx := context.Background()
-	s, _ := testSessions(t, filepath.Join(t.TempDir(), "sessions.sqlite3"))
+	s, _ := testSessions(t, testdb.URL(t))
 	sess, err := s.Create(ctx, session.Options{Provider: "claude", Mode: session.ModeOneShot, Policy: session.PolicyAsk}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -161,8 +116,8 @@ func TestRecoverySurvivesCoordinatorRestartAndHonorsUserIntent(t *testing.T) {
 	for _, action := range []string{"resume", "stop", "delete"} {
 		t.Run(action, func(t *testing.T) {
 			ctx := t.Context()
-			path := filepath.Join(t.TempDir(), "sessions.db")
-			svc, db := testSessions(t, path)
+			dsn := testdb.URL(t)
+			svc, db := testSessions(t, dsn)
 			s, err := svc.Create(ctx, session.Options{Mode: session.ModeInteractive, Provider: "claude"}, "")
 			if err != nil {
 				t.Fatal(err)
@@ -174,7 +129,7 @@ func TestRecoverySurvivesCoordinatorRestartAndHonorsUserIntent(t *testing.T) {
 			if err := db.Close(); err != nil {
 				t.Fatal(err)
 			}
-			svc, _ = testSessions(t, path)
+			svc, _ = testSessions(t, dsn)
 			interrupted, err := svc.Get(ctx, s.ID)
 			if err != nil || interrupted.RestartCount != 1 || interrupted.Run.Status != "interrupted" || interrupted.Run.FinishedAt == "" || interrupted.DesiredState != session.DesiredRunning {
 				t.Fatal(interrupted, err)
@@ -220,8 +175,8 @@ func TestSessionCostSurvivesReplacementAndRestart(t *testing.T) {
 	ctx := t.Context()
 	for _, provider := range []string{"claude", "codex"} {
 		t.Run(provider, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "sessions.db")
-			svc, db := testSessions(t, path)
+			dsn := testdb.URL(t)
+			svc, db := testSessions(t, dsn)
 			s, err := svc.Create(ctx, session.Options{Provider: provider, Mode: session.ModeInteractive}, "")
 			if err != nil {
 				t.Fatal(err)
@@ -266,7 +221,7 @@ func TestSessionCostSurvivesReplacementAndRestart(t *testing.T) {
 			if err := db.Close(); err != nil {
 				t.Fatal(err)
 			}
-			svc, db = testSessions(t, path)
+			svc, db = testSessions(t, dsn)
 			refresh()
 			check(0.15, false)
 			report(2, 0.15, 25000, false)
