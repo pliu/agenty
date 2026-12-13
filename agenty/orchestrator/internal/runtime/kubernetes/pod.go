@@ -1,6 +1,8 @@
 package kubernetes
 
 import (
+	"strconv"
+
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 	core "k8s.io/api/core/v1"
@@ -41,7 +43,7 @@ func (a *Runtime) workerPod(sess session.Session) (*core.Pod, error) {
 	pod := &core.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: podName(sess.ID), Namespace: a.config.Namespace,
-			Labels: map[string]string{managedLabel: sess.ID},
+			Labels: map[string]string{managedLabel: sess.ID, "agenty.local/shard": strconv.Itoa(session.Shard(sess.ID))},
 		},
 		Spec: core.PodSpec{
 			NodeSelector:  map[string]string{workerNode: "true"},
@@ -72,7 +74,7 @@ func (a *Runtime) workerClaim(sess session.Session) *core.PersistentVolumeClaim 
 	return &core.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: claimName(sess.ID), Namespace: a.config.Namespace,
-			Labels: map[string]string{managedLabel: sess.ID},
+			Labels: map[string]string{managedLabel: sess.ID, "agenty.local/shard": strconv.Itoa(session.Shard(sess.ID))},
 		},
 		Spec: core.PersistentVolumeClaimSpec{
 			AccessModes: []core.PersistentVolumeAccessMode{core.ReadWriteOnce},

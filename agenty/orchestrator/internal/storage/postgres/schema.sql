@@ -34,3 +34,17 @@ CREATE TABLE IF NOT EXISTS runs (
     reported_turn bigint NOT NULL DEFAULT 0,
     UNIQUE (session_id, request_key)
 );
+
+-- Backfill installations that predate controller sharding.
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS shard_id smallint;
+UPDATE sessions SET shard_id = get_byte(sha256(convert_to(id, 'UTF8')), 0) % 16 WHERE shard_id IS NULL;
+ALTER TABLE sessions ALTER COLUMN shard_id SET NOT NULL;
+CREATE INDEX IF NOT EXISTS sessions_shard_state ON sessions (shard_id, state);
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS address text NOT NULL DEFAULT '';
+
+-- No assignment or heartbeat data here. This is a write barrier for old processes.
+CREATE TABLE IF NOT EXISTS shard_fences (
+    shard_id smallint PRIMARY KEY,
+    token text NOT NULL
+);
+INSERT INTO shard_fences SELECT generate_series(0,15), '' ON CONFLICT DO NOTHING;

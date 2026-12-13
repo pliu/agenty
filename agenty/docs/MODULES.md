@@ -4,18 +4,19 @@ Start with the [architecture](ARCHITECTURE.md) for request flow, persistence and
 
 ## Coordinator
 
-[main.go](../orchestrator/main.go) opens the database, selects the Kubernetes runtime, connects change notifications to the queue and browser event stream, and starts the HTTP server. The coordinator is one Go module with internal packages.
+[main.go](../orchestrator/main.go) opens PostgreSQL, selects the requested roles and starts HTTP. [pool.go](../orchestrator/pool.go) creates and drains the watch, queue and subscriptions for each controller assignment. The coordinator is one Go module with internal packages.
 
 | Package | Responsibility |
 | --- | --- |
 | [session](../orchestrator/internal/session) | Domain types, `Store` contract, [session cost estimates](../orchestrator/internal/session/cost.go), run creation, policy defaults, idempotency and conditional state transitions. Depends only on the standard library. |
-| [storage/postgres](../orchestrator/internal/storage/postgres) | Schema migrations, atomic writes, revision checks and run queries. Maps the existing `pod_uid` and `claim_uid` columns to runtime-independent IDs. |
+| [storage/postgres](../orchestrator/internal/storage/postgres) | Schema initialization, atomic writes, revision checks, fencing, notifications and run queries. Maps the existing `pod_uid` and `claim_uid` columns to runtime-independent IDs. |
 | [runtime](../orchestrator/internal/runtime) | `WorkerRuntime` for lifecycle operations and `Directory` for readiness, provider discovery and endpoint resolution. |
 | [runtime/kubernetes](../orchestrator/internal/runtime/kubernetes) | Kubernetes configuration, informer, pod and claim ownership, provider credential wiring and conversion of pod status into worker observations. |
+| [coordination](../orchestrator/internal/coordination) | Kubernetes membership and shard Leases, rendezvous hashing, renewal and cancellation. |
 | [controller](../orchestrator/internal/controller) | Reconciles desired and observed state, including interactive recovery and backoff. `reconciler.go` uses runtime and sender interfaces. `queue.go` uses the client-go workqueue library for scheduling. |
 | [worker](../orchestrator/internal/worker) | Go HTTP client for one-shot delivery and reverse proxy for live chat, approvals and events. Receives a resolved address and worker ID. |
 | [metrics](../orchestrator/internal/metrics) | Prometheus registry, session and storage observations, HTTP and SSE instrumentation, worker report validation and aggregation. |
-| [api](../orchestrator/internal/api) | Public routes, request validation, session responses, run submission and session SSE. Uses the runtime directory for worker lookup. |
+| [api](../orchestrator/internal/api) | Public routes, request validation, session responses, run submission and session SSE. Resolves worker addresses from committed session data. |
 | [ui](../orchestrator/internal/ui) | Static assets embedded at compile time. Rebuild the coordinator after editing them. |
 
 Session state belongs in `session`. Keep Kubernetes types in `runtime/kubernetes` and SQL in `storage/postgres`. A runtime reports what it observes. The controller decides how a session changes in response.

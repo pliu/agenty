@@ -1,16 +1,19 @@
 {{- $name := .Release.Name }}
 {{- $claudeKey := include "agenty-coordinator.claudeKey" . }}
+{{- range $role := list "api" "controller" }}
+{{- $controller := eq $role "controller" }}
+{{- $instance := ternary (printf "%s-controller" $name) $name $controller }}
+{{- with $ }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ $name }}
+  name: {{ $instance }}
 spec:
-  replicas: 1
-  strategy:
-    type: Recreate
+  replicas: {{ (index .Values $role).replicas }}
   selector:
     matchLabels:
-      app.kubernetes.io/instance: {{ $name }}
+      app.kubernetes.io/instance: {{ $instance }}
   template:
     metadata:
       {{- with .Values.imageID }}
@@ -18,9 +21,13 @@ spec:
         agenty.local/image-id: {{ . | quote }}
       {{- end }}
       labels:
-        app.kubernetes.io/instance: {{ $name }}
+        app.kubernetes.io/instance: {{ $instance }}
     spec:
+      {{- if $controller }}
       serviceAccountName: {{ $name }}
+      {{- else }}
+      automountServiceAccountToken: false
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -34,6 +41,7 @@ spec:
           command: ["sh", "-ec", "until pg_isready -h {{ $name }}-postgres -U agenty; do sleep 2; done"]
       containers:
         - name: coordinator
+          args: ["--role={{ $role }}"]
           image: {{ .Values.image | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           securityContext:
@@ -59,6 +67,15 @@ spec:
                 secretKeyRef:
                   name: {{ include "agenty-coordinator.postgresSecret" . }}
                   key: password
+            {{- if $controller }}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
             - name: COORDINATOR_SERVICE
               value: {{ $name | quote }}
             - name: POD_NAMESPACE
@@ -79,7 +96,12 @@ spec:
               value: {{ $claudeKey }}
             - name: CODEX_AUTH_PATH
               value: {{ .Values.worker.codexAuthPath | quote }}
+            {{- end }}
           readinessProbe:
+            timeoutSeconds: 3
+            periodSeconds: 5
             httpGet:
               path: /readyz
               port: http
+{{- end }}
+{{- end }}

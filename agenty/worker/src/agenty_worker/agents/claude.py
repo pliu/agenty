@@ -27,10 +27,10 @@ class ClaudeAgent(Agent):
             cli_path=which("claude"),
             cwd=os.getcwd(),
             model=self.model,
-            permission_mode="acceptEdits" if self.worker.unattended else "default",
+            permission_mode="bypassPermissions" if self.worker.policy == "bypass" else "default",
             resume=previous,
             include_partial_messages=True,
-            can_use_tool=self.approve_tool,
+            can_use_tool=None if self.worker.policy == "bypass" else self.approve_tool,
         )) as client:
             self.client = client
             self.worker.ready()
@@ -68,7 +68,7 @@ class ClaudeAgent(Agent):
             reply = await self.worker.ask("question", {"questions": questions})
             answers = {key: ", ".join(values) for key, values in reply["answers"].items()}
             if not answers:
-                return PermissionResultDeny(message="This run is unattended. Ask for clarification in your final response.")
+                return PermissionResultDeny(message="No answer provided. Ask for clarification in your final response.")
             return PermissionResultAllow(updated_input={**inputs, "answers": answers})
 
         reply = await self.worker.ask("approval", {"tool": tool, "input": inputs})

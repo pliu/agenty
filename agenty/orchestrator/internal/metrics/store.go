@@ -14,6 +14,9 @@ type measuredStore struct {
 	m *Metrics
 }
 
+// Instrument wraps a scoped store without registering duplicate collectors.
+func (m *Metrics) Instrument(raw session.Store) session.Store { return measuredStore{raw, m} }
+
 func (m *Metrics) Store(raw session.Store) session.Store {
 	s := measuredStore{raw, m}
 	m.registry.MustRegister(population{s, prometheus.NewDesc("agenty_sessions", "Current sessions by persisted state.", []string{"provider", "mode", "state"}, nil)})

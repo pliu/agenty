@@ -17,10 +17,11 @@
       <label for="mode">Mode</label>
       <select id="mode"><option value="interactive">Interactive</option><option value="one-shot">One-shot</option></select>
       <label for="policy">Tool approvals</label>
-      <select id="policy">
+      <select id="policy" disabled>
         <option value="ask">Ask me</option>
-        <option value="unattended">Decline prompts automatically</option>
+        <option value="bypass">Bypass permissions</option>
       </select>
+      <small id="bypass-warning" hidden>Tools can use the worker’s files, credentials and network without approval. Only run trusted tasks.</small>
       <label for="model">Model <span>optional</span></label>
       <input id="model" placeholder="Provider default" maxlength="128">
       <button type="submit" class="primary" disabled>New session</button>

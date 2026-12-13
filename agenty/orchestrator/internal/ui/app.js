@@ -109,9 +109,20 @@ function acceptEvent(event, data) {
   updateControls();
 }
 
-element("mode").onchange = () => {
-  element("policy").value = element("mode").value === "one-shot" ? "unattended" : "ask";
-};
+function showPolicyWarning() {
+  element("bypass-warning").hidden = element("policy").value !== "bypass";
+}
+
+function setDefaultPolicy() {
+  const oneShot = element("mode").value === "one-shot";
+  element("policy").disabled = !oneShot;
+  element("policy").value = oneShot ? "bypass" : "ask";
+  showPolicyWarning();
+}
+
+element("mode").onchange = setDefaultPolicy;
+element("policy").onchange = showPolicyWarning;
+setDefaultPolicy();
 
 element("create").onsubmit = async event => {
   event.preventDefault();

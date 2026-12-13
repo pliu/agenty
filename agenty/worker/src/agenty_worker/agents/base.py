@@ -7,7 +7,7 @@ from ..metrics import TurnMetrics
 
 class AgentHost(Protocol):
     metrics: TurnMetrics
-    unattended: bool
+    policy: str
 
     def provider_session(self) -> str | None: ...
     def save_provider_session(self, session_id: str) -> None: ...

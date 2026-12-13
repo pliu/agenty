@@ -15,7 +15,7 @@ var providers = []struct {
 	{runtime.Provider{ID: "codex", Name: "Codex"}, configureCodex},
 }
 
-func (*Runtime) Providers() []runtime.Provider {
+func Providers() []runtime.Provider {
 	list := make([]runtime.Provider, 0, len(providers))
 	for _, p := range providers {
 		list = append(list, p.Provider)

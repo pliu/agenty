@@ -8,6 +8,7 @@ The [chart](helm/) uses [these defaults](helm/values.yaml). When installing thro
 
 | Helm value | Purpose |
 | --- | --- |
+| `api.replicas`, `controller.replicas` | Scale HTTP traffic and [sharded reconciliation](../docs/SCALING.md) independently. |
 | `image`, `worker.image` | Coordinator and [worker](../worker/README.md) image references. Make sets both to the images it publishes. |
 | `gateway.name`, `gateway.namespace`, `gateway.listener` | Gateway and listener for the public HTTPRoute. |
 | `worker.claudeAPIKey`, `worker.codexAuthPath` | Credential file contents supplied by Make and the node path to Codex `auth.json`, respectively. |
@@ -17,7 +18,9 @@ The [chart](helm/) uses [these defaults](helm/values.yaml). When installing thro
 | `worker.startupTimeout` | Time allowed for worker startup (default `3m`). |
 | `worker.resources.requests`, `worker.resources.limits` | CPU and memory requests and limits for worker pods. |
 
-The [Deployment](helm/templates/deployment.yaml) sets `COORDINATOR_SERVICE` to the release name for worker callbacks. The chart installs a single PostgreSQL 17 StatefulSet and generates its password once per release. PostgreSQL owns the state PVC. Coordinators use the internal Service and libpq environment variables. For local development set `DATABASE_URL` to a PostgreSQL URL. Startup initializes the schema. Use a fresh installation for the switch from SQLite. Existing SQLite files are not imported.
+The [Deployments](helm/templates/deployment.yaml) run the same binary with `--role=api` and `--role=controller`. The API Deployment and Service use the release name for Envoy and worker callbacks. The controller Deployment and its metrics Service add `-controller`. A combined process can use `--role=all` with the same Kubernetes identity and environment as a controller.
+
+The chart installs a single PostgreSQL 17 StatefulSet and generates its password once per release. PostgreSQL owns the state PVC. Coordinators use the internal Service and libpq environment variables. For local development set `DATABASE_URL` to a PostgreSQL URL. Startup initializes the schema. Use a fresh installation for the switch from SQLite. Existing SQLite files are not imported.
 
 ## Session API
 

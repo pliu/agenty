@@ -50,7 +50,7 @@ func (s *Service) Create(ctx context.Context, opts Options, key string) (Session
 	if opts.Policy == "" {
 		opts.Policy = PolicyAsk
 		if opts.Mode == ModeOneShot {
-			opts.Policy = PolicyUnattended
+			opts.Policy = PolicyBypass
 		}
 	}
 	session := Session{ID: newID(), Provider: opts.Provider, Model: opts.Model, Mode: opts.Mode,
@@ -78,6 +78,7 @@ func (session *Session) start() {
 }
 
 func (r *Run) Finish(outcome string) {
+	r.Address = ""
 	if r.ID != "" && r.FinishedAt == "" {
 		r.FinishedAt, r.Status, r.Pending = now(), outcome, ""
 	}

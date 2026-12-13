@@ -90,8 +90,15 @@ func (a *App) create(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Mode must be interactive or one-shot", http.StatusBadRequest)
 		return
 	}
-	if input.Policy != "" && input.Policy != session.PolicyAsk && input.Policy != session.PolicyUnattended {
-		http.Error(w, "Policy must be ask or unattended", http.StatusBadRequest)
+	switch input.Policy {
+	case "", session.PolicyAsk:
+	case session.PolicyBypass:
+		if input.Mode != session.ModeOneShot {
+			http.Error(w, "Bypass requires one-shot mode", http.StatusBadRequest)
+			return
+		}
+	default:
+		http.Error(w, "Policy must be ask or bypass", http.StatusBadRequest)
 		return
 	}
 	key := r.Header.Get("Idempotency-Key")

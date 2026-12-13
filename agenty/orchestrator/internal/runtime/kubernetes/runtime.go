@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"strconv"
+	"strings"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
@@ -17,7 +18,6 @@ import (
 )
 
 var _ runtime.WorkerRuntime = (*Runtime)(nil)
-var _ runtime.Directory = (*Runtime)(nil)
 
 type Runtime struct {
 	config   Config
@@ -27,7 +27,15 @@ type Runtime struct {
 	changed  func(string)
 }
 
-func New(config Config, changed func(string)) (*Runtime, error) {
+func podSelector(shards []int) string {
+	ids := make([]string, len(shards))
+	for i, v := range shards {
+		ids[i] = strconv.Itoa(v)
+	}
+	return managedLabel + ",agenty.local/shard in (" + strings.Join(ids, ",") + ")"
+}
+
+func New(config Config, shards []int, changed func(string)) (*Runtime, error) {
 	kubeConfig, err := rest.InClusterConfig()
 	if err != nil {
 		return nil, err
@@ -37,7 +45,7 @@ func New(config Config, changed func(string)) (*Runtime, error) {
 		return nil, err
 	}
 	source := cache.NewFilteredListWatchFromClient(client.RESTClient(), "pods", config.Namespace,
-		func(options *metav1.ListOptions) { options.LabelSelector = managedLabel })
+		func(options *metav1.ListOptions) { options.LabelSelector = podSelector(shards) })
 	informer := cache.NewSharedIndexInformer(source, &core.Pod{}, 0, cache.Indexers{})
 
 	r := &Runtime{
@@ -79,14 +87,6 @@ func (a *Runtime) cached(id string) (*core.Pod, error) {
 		return nil, err
 	}
 	return object.(*core.Pod), nil
-}
-
-func (a *Runtime) Endpoint(sess session.Session) (string, error) {
-	pod, err := a.cached(sess.ID)
-	if err != nil || pod == nil || !matchingPod(pod, sess) {
-		return "", err
-	}
-	return describe(pod).Address, nil
 }
 
 func (a *Runtime) Observe(ctx context.Context, sess session.Session) (*runtime.Worker, error) {

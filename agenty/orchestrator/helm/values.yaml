@@ -1,3 +1,7 @@
+api:
+  replicas: 2
+controller:
+  replicas: 2
 imagePullPolicy: Always
 image: localhost:5001/agenty-coordinator:dev
 worker:

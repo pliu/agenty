@@ -23,6 +23,16 @@ type Reconciler struct {
 	Sender         Sender
 	StartupTimeout time.Duration
 	RetryAfter     func(string, time.Duration)
+	Check          func(context.Context, string) error
+}
+
+// Recheck ownership just before an external side effect. Read-only scans
+// of healthy workers need no extra round trip to the database.
+func (r *Reconciler) check(ctx context.Context, id string) error {
+	if r.Check != nil {
+		return r.Check(ctx, id)
+	}
+	return ctx.Err()
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, s session.Session) error {
@@ -49,6 +59,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, s session.Session) error {
 			if w.Deleting {
 				return nil
 			}
+			if err := r.check(ctx, s.ID); err != nil {
+				return err
+			}
 			return r.Runtime.Stop(ctx, s, w.ID)
 		}
 		switch s.State {
@@ -72,6 +85,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, s session.Session) error {
 }
 
 func (r *Reconciler) deleteState(ctx context.Context, s session.Session) error {
+	if err := r.check(ctx, s.ID); err != nil {
+		return err
+	}
 	gone, err := r.Runtime.DeleteState(ctx, s)
 	if err != nil || !gone {
 		return err
@@ -99,6 +115,9 @@ func (r *Reconciler) ensure(ctx context.Context, s session.Session) error {
 		}
 		return err
 	}
+	if err := r.check(ctx, s.ID); err != nil {
+		return err
+	}
 	volume, err := r.Runtime.EnsureVolume(ctx, s)
 	if err != nil {
 		return rejected(err)
@@ -111,6 +130,9 @@ func (r *Reconciler) ensure(ctx context.Context, s session.Session) error {
 			return err
 		}
 		s.Revision++
+	}
+	if err := r.check(ctx, s.ID); err != nil {
+		return err
 	}
 	w, err := r.Runtime.Ensure(ctx, s)
 	if err != nil {
@@ -168,6 +190,12 @@ func (r *Reconciler) observe(ctx context.Context, s session.Session, w *runtime.
 		case s.State == session.StateReady:
 			// A transient readiness failure can precede a terminal outcome.
 			if !w.UnreadySince.IsZero() && time.Since(w.UnreadySince) < 30*time.Second {
+				if s.Run.Address != "" {
+					s.Run.Address = ""
+					if _, err := r.Sessions.Save(ctx, s); err != nil {
+						return err
+					}
+				}
 				if r.RetryAfter != nil {
 					r.RetryAfter(s.ID, 5*time.Second)
 				}
@@ -182,7 +210,8 @@ func (r *Reconciler) observe(ctx context.Context, s session.Session, w *runtime.
 		s.Run.Finish("failed")
 		return r.Sessions.Transition(ctx, s, session.StateStopping, reason, w.ID)
 	}
-	if s.State != state || s.Reason != reason || s.Run.WorkerID != w.ID {
+	if s.State != state || s.Reason != reason || s.Run.WorkerID != w.ID || s.Run.Address != w.Address {
+		s.Run.Address = w.Address
 		return r.Sessions.Transition(ctx, s, state, reason, w.ID)
 	}
 	if state == session.StateReady && s.Run.Pending != "" {
@@ -200,6 +229,9 @@ func (r *Reconciler) dispatch(ctx context.Context, s session.Session, address st
 			return err
 		}
 		s.Revision++
+	}
+	if err := r.check(ctx, s.ID); err != nil {
+		return err
 	}
 	turn, err := r.Sender.Send(ctx, address, s.Run.WorkerID, s.Run.ID, s.Run.Pending)
 	if errors.Is(err, worker.ErrRejected) {

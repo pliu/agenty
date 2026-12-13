@@ -3,25 +3,32 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/api"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/controller"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/coordination"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/metrics"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime/kubernetes"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/storage/postgres"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/worker"
 )
 
+var role = flag.String("role", "all", "coordinator role: api, controller, or all")
+
 func main() {
+	flag.Parse()
 	if err := run(); err != nil {
 		log.Fatal(err)
 	}
@@ -46,54 +53,90 @@ func run() error {
 	if listen == "" {
 		listen = ":8080"
 	}
-	timeout, err := startupTimeout(os.Getenv("WORKER_STARTUP_TIMEOUT"))
-	if err != nil {
-		return err
-	}
-	config, err := kubernetes.ConfigFromEnv()
-	if err != nil {
-		return err
+	if *role != "api" && *role != "controller" && *role != "all" {
+		return errors.New("invalid --role")
 	}
 	store, err := postgres.Open(os.Getenv("DATABASE_URL"))
 	if err != nil {
 		return err
 	}
 	defer store.Close()
-
-	updates := &api.Updates{}
 	client := worker.New()
 	defer client.Transport.CloseIdleConnections()
-
-	control := controller.NewQueue()
-	defer control.Close()
-	monitor := metrics.New(control.Depth)
-	monitor.Reported = updates.Publish
-	control.OnProcessed = monitor.Reconciled
-	measured := monitor.Store(store)
-	sessions := session.New(measured, func(id string) {
-		control.Enqueue(id)
-		updates.Publish(id)
+	var queue atomic.Pointer[controller.Queue]
+	monitor := metrics.New(func() int {
+		if q := queue.Load(); q != nil {
+			return q.Depth()
+		}
+		return 0
 	})
-	sessions.OnTransition = monitor.Transition
-	workers, err := kubernetes.New(config, control.Enqueue)
-	if err != nil {
-		return err
-	}
-	reconciler := controller.Reconciler{Sessions: sessions, Runtime: workers, StartupTimeout: timeout, Sender: client}
-	app := &api.App{Sessions: sessions, Runtime: workers, Worker: client, Updates: updates}
 
 	var group sync.WaitGroup
-	group.Go(func() { workers.Run(ctx) })
-	group.Go(func() {
-		if workers.WaitForSync(ctx) {
-			control.Run(ctx, reconciler)
-		}
-	})
 	defer func() { stop(); group.Wait() }()
+	var apiReady, controllerReady atomic.Bool
+	var public http.Handler
+	var reports session.Store
+	if *role != "controller" {
+		measured := monitor.Store(store)
+		sessions := session.New(measured, nil)
+		sessions.OnTransition = monitor.Transition
+		updates := &api.Updates{}
+		group.Go(func() {
+			err := store.Listen(ctx, nil, updates.Publish, func() {
+				updates.Reset()
+				apiReady.Store(true)
+			})
+			if ctx.Err() == nil {
+				log.Printf("API listener stopped: %v", err)
+				stop()
+			}
+		})
+		directory := runtime.StoredDirectory{Catalog: kubernetes.Providers(), Synced: apiReady.Load}
+		app := api.App{Sessions: sessions, Runtime: directory, Worker: client, Updates: updates}
+		public = app.Handler()
+		reports = measured
+	}
+	if *role != "api" {
+		config, err := kubernetes.ConfigFromEnv()
+		if err != nil {
+			return err
+		}
+		timeout, err := startupTimeout(os.Getenv("WORKER_STARTUP_TIMEOUT"))
+		if err != nil {
+			return err
+		}
+		manager, err := coordination.New(config.Namespace, config.CoordinatorService, os.Getenv("POD_NAME"), os.Getenv("POD_UID"))
+		if err != nil {
+			return err
+		}
+		pool := controllerPool{config: config, timeout: timeout, store: store, verify: manager.Verify, client: client, monitor: monitor, current: &queue}
+		group.Go(func() { manager.Run(ctx, pool.serve, controllerReady.Store) })
+	}
+	if *role == "controller" {
+		probes := http.NewServeMux()
+		probes.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+		probes.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+			if !controllerReady.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
+		})
+		public = probes
+	}
 
+	handler := monitor.Handler(reports, public)
 	server := &http.Server{
-		Addr:              listen,
-		Handler:           monitor.Handler(measured, app.Handler()),
+		Addr: listen,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/readyz" {
+				check, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+				defer cancel()
+				if store.Ping(check) != nil {
+					http.Error(w, "Waiting for PostgreSQL", http.StatusServiceUnavailable)
+					return
+				}
+			}
+			handler.ServeHTTP(w, r)
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       75 * time.Second,
 		BaseContext:       func(_ net.Listener) context.Context { return ctx },
@@ -106,7 +149,7 @@ func run() error {
 			log.Printf("HTTP shutdown: %v", err)
 		}
 	}()
-	log.Printf("coordinator listening on %s", listen)
+	log.Printf("coordinator role=%s listening on %s", *role, listen)
 	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

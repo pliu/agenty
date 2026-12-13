@@ -9,25 +9,28 @@ For installation, see the [quick start](../README.md#quick-start). For package d
 ```mermaid
 flowchart LR
     Browser -->|HTTP and SSE| Envoy
-    Envoy -->|"/agenty/ and /api/"| Coordinator
-    Coordinator -->|metadata and pending work| DB[(PostgreSQL)]
-    Coordinator -->|watch pods and manage pods and PVCs| K8s[Kubernetes API]
-    Coordinator -->|HTTP and SSE over pod IP| Worker
-    Worker -->|turn measurements| Coordinator
-    Prometheus -->|internal metrics scrape| Coordinator
+    Envoy --> API[API replicas]
+    API <-->|sessions and notifications| DB[(PostgreSQL)]
+    Controller[Controller replicas] <-->|assigned sessions| DB
+    Controller <-->|leases, pod watches and PVCs| K8s[Kubernetes API]
+    API <-->|HTTP and SSE over pod IP| Worker
+    Worker -->|turn measurements| API
+    Controller -->|one-shot dispatch| Worker
+    Prometheus --> API
+    Prometheus --> Controller
     Worker -->|turns and approvals| Agent[Claude Code or Codex]
     Worker -->|history and workspace| State[(Session PVC)]
 ```
 
-Envoy routes the embedded UI and [session API](../orchestrator/README.md#session-api) to the coordinator. The coordinator proxies selected requests directly to worker pod IPs and forwards streaming responses immediately. Workers have no individual ingress routes. The coordinator also receives [turn reports](METRICS.md#delivery-and-limits) from workers.
+Envoy routes the embedded UI and [session API](../orchestrator/README.md#session-api) to the API Service. Any replica can proxy a chat using the worker address and UID recorded in PostgreSQL. Only ready workers with a known identity are eligible. Workers send [turn reports](METRICS.md#delivery-and-limits) to the same internal Service. They have no individual ingress routes.
 
-The coordinator watches labeled pods in its own namespace. After the watch cache synchronizes, four queue consumers reconcile different sessions concurrently. Each session ID is processed serially. Writes to session metadata and pod events both enqueue work. A startup scan and periodic scans recover missed work. Transient errors use backoff.
+Controllers own all Kubernetes operations. Each watches the worker pods for its assigned shards. Four queue consumers per controller process distinct sessions concurrently. A keyed queue serializes work on each session and backs off after transient errors. See [shard assignment and failover](SCALING.md#shard-assignment-and-failover) for membership, fencing and recovery.
 
 ## What survives a restart
 
 | Owner | Contents | Lifetime |
 | --- | --- | --- |
-| PostgreSQL database | Session settings, title, revision, worker and volume identities, run metadata, estimated session cost, report cursors, retry keys and prompt digests | PostgreSQL PVC, across pod replacements |
+| PostgreSQL database | Session settings, title, revision, worker address, worker and volume identities, run metadata, estimated session cost, report cursors, retry keys and prompt digests | PostgreSQL PVC, across pod replacements |
 | Coordinator pending run | One-shot prompt text awaiting a worker receipt | Cleared on acknowledgement or run termination |
 | Session PVC | `history.sqlite3`, workspace, provider conversation ID and provider state | Created on first start, retained on stop, removed on session deletion |
 | Worker memory | Active provider connection, pending input futures and bounded event replay | One worker process |
@@ -35,7 +38,7 @@ The coordinator watches labeled pods in its own namespace. After the watch cache
 
 Only the worker reads and writes the transcript. The coordinator can serve session metadata independently of worker availability.
 
-The chart runs one coordinator replica with a `Recreate` update strategy. The queue and event subscribers are process-local. The [scaling proposal](SCALING.md) describes how to share state, distribute session notifications and coordinate controller ownership.
+Queues and event subscribers are process-local. Reconnecting clients can reach a different API replica. Session list streams start with a fresh snapshot.
 
 These lifetimes assume the cluster still exists. See [removing a cluster](../../kind/README.md#remove-a-cluster) for the effect on local volumes.
 
@@ -89,6 +92,6 @@ The coordinator retains a digest for checking client retries. A lost one-shot wo
 
 ## Deployment boundaries
 
-The coordinator's [Role](../orchestrator/helm/templates/role.yaml) allows pod and PVC operations in its namespace. Worker pods have service account token mounting disabled. The local runtime sets `WORKER_ALLOW_UNAUTHENTICATED=true` and relies on a trusted cluster network.
+Only controller pods use the [Role](../orchestrator/helm/templates/role.yaml) for pods, claims and Leases in their namespace. API and worker pods have service account token mounting disabled. The local runtime sets `WORKER_ALLOW_UNAUTHENTICATED=true` and relies on a trusted cluster network.
 
 The provider registry selects the [credential setup](../README.md#credentials) when building a worker pod. The public provider catalog exposes only IDs and display names.

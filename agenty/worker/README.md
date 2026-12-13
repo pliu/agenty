@@ -18,7 +18,7 @@ The image starts `python -I -m agenty_worker` by default. Configure the worker p
 | `WORKER_PORT` | HTTP port, defaults to `8080` |
 | `WORKER_RUN_ID` | Coordinator-generated ID shared by turns during this worker lifetime |
 | `WORKER_METRICS_URL` | Internal turn report URL supplied by the coordinator. Leave unset for standalone workers. |
-| `WORKER_POLICY` | [`ask` or `unattended`](#tool-policies) |
+| `WORKER_POLICY` | [`ask` or `bypass`](#tool-policies) |
 | `WORKER_MODE` | `interactive` (default) or `one-shot` |
 | `WORKER_STATE_DIR` | Session PVC mount. The coordinator uses `/state` for the workspace and provider state. |
 | `WORKER_HISTORY_PATH` | SQLite file, defaults to `~/.local/state/agenty/history.sqlite3` in the worker's home |
@@ -29,12 +29,14 @@ The image installs the latest Claude Code and Codex CLI releases from npm. The C
 
 ## Tool policies
 
-Choose `WORKER_POLICY` independently of `WORKER_MODE`. See [session modes](../README.md#use-a-session) for the defaults.
+See [session modes](../README.md#use-a-session) for the defaults. Only one-shot workers accept `bypass`.
 
 | Policy | Claude permission mode | Codex sandbox and approvals | Worker behavior |
 | --- | --- | --- | --- |
 | `ask` (Ask me) | `default` | `workspace-write`, `on-request` | Sends `input.requested` with a request ID and a `kind` of `approval` or `question`. |
-| `unattended` (Decline prompts automatically) | `acceptEdits` | `workspace-write`, `never` | Declines additional approval requests and returns empty answers to questions. |
+| `bypass` (Bypass permissions) | `bypassPermissions` | `danger-full-access`, `never` | Runs tools without asking for approval. Codex disables its command sandbox. |
+
+The adapters configure the equivalent of Claude Code’s `--dangerously-skip-permissions` through the Python SDK and Codex’s `--dangerously-bypass-approvals-and-sandbox` through the app server on thread start and resume. The container still runs as the same non-root user with the same mounts and network access.
 
 ## Worker API
 

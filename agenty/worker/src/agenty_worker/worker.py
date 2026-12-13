@@ -28,10 +28,12 @@ class Worker:
         self.metrics = TurnMetrics()
         self.reporter = Reporter(os.getenv("WORKER_METRICS_URL"), run_id, os.getenv("WORKER_POD_UID"))
         if policy is None:
-            policy = "unattended" if one_shot else "ask"
-        if policy not in {"ask", "unattended"}:
-            raise ValueError("WORKER_POLICY must be ask or unattended")
-        self.unattended = policy == "unattended"
+            policy = "bypass" if one_shot else "ask"
+        if policy not in {"ask", "bypass"}:
+            raise ValueError("WORKER_POLICY must be ask or bypass")
+        if policy == "bypass" and not one_shot:
+            raise ValueError("Bypass requires one-shot mode")
+        self.policy = policy
         self.finished = asyncio.Event()
         self.outcome = None
         self.idle_timer = None
@@ -116,7 +118,7 @@ class Worker:
                 self.state = "ready"
 
     async def ask(self, kind, details):
-        if self.unattended:
+        if self.policy == "bypass":
             return {"allow": False} if kind == "approval" else {"answers": {}}
         request_id = str(uuid4())
         item = {"id": request_id, "kind": kind, "turn_id": self.turn_id, **details}

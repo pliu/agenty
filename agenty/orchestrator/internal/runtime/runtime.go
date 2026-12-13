@@ -53,3 +53,19 @@ type Directory interface {
 	Endpoint(session.Session) (address string, err error)
 	Providers() []Provider
 }
+
+// StoredDirectory lets API replicas route using the latest committed observation
+// without mounting a Kubernetes token or maintaining their own pod informers.
+type StoredDirectory struct {
+	Catalog []Provider
+	Synced  func() bool
+}
+
+func (d StoredDirectory) Ready() bool           { return d.Synced() }
+func (d StoredDirectory) Providers() []Provider { return d.Catalog }
+func (d StoredDirectory) Endpoint(s session.Session) (string, error) {
+	if s.State != session.StateReady || s.Run.WorkerID == "" || s.Run.FinishedAt != "" {
+		return "", nil
+	}
+	return s.Run.Address, nil
+}

@@ -17,7 +17,9 @@ var schema string
 var _ session.Store = (*Store)(nil)
 
 type Store struct {
-	db *sql.DB
+	db    *sql.DB
+	dsn   string
+	token string
 }
 
 func Open(dsn string) (*Store, error) {
@@ -34,15 +36,17 @@ func Open(dsn string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, dsn: dsn}, nil
 }
+
+func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
 func (s *Store) Close() error { return s.db.Close() }
 
 const selectSessions = `SELECT s.id, s.provider, s.model, s.state, s.desired_state, s.restart_count, s.reason, s.created_at,
 	s.mode, s.title, s.claim_uid, s.policy, s.revision, s.run_id, s.cost_nano_usd::double precision / 1000000000.0, s.cost_partial,
 	COALESCE(r.status,''), COALESCE(r.started_at,''), COALESCE(r.finished_at,''),
-	COALESCE(r.pod_uid,''), COALESCE(r.turn_id,0), COALESCE(r.request_key,''),
+	COALESCE(r.pod_uid,''), COALESCE(r.address,''), COALESCE(r.turn_id,0), COALESCE(r.request_key,''),
 	COALESCE(r.digest,''), COALESCE(r.pending,'')
 	FROM sessions s LEFT JOIN runs r ON r.id = s.run_id`
 
@@ -53,7 +57,7 @@ func readSession(row scanner) (session.Session, error) {
 	r := &s.Run
 	err := row.Scan(&s.ID, &s.Provider, &s.Model, &s.State, &s.DesiredState, &s.RestartCount, &s.Reason, &s.CreatedAt,
 		&s.Mode, &s.Title, &s.VolumeID, &s.Policy, &s.Revision, &r.ID, &s.EstimatedCostUSD, &s.CostPartial,
-		&r.Status, &r.StartedAt, &r.FinishedAt, &r.WorkerID, &r.TurnID, &r.Key, &r.Digest, &r.Pending)
+		&r.Status, &r.StartedAt, &r.FinishedAt, &r.WorkerID, &r.Address, &r.TurnID, &r.Key, &r.Digest, &r.Pending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return session.Session{}, session.ErrNotFound
 	}
@@ -66,11 +70,11 @@ func saveRun(ctx context.Context, tx *sql.Tx, sess session.Session) error {
 		return nil
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO runs
-		(id, session_id, status, started_at, finished_at, pod_uid, turn_id, request_key, digest, pending)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,NULLIF($8,''),$9,$10)
+		(id, session_id, status, started_at, finished_at, pod_uid, turn_id, request_key, digest, pending, address)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,NULLIF($8,''),$9,$10,$11)
 		ON CONFLICT(id) DO UPDATE SET status=excluded.status, finished_at=excluded.finished_at,
-		pod_uid=excluded.pod_uid, turn_id=excluded.turn_id, pending=excluded.pending`,
-		r.ID, sess.ID, r.Status, r.StartedAt, r.FinishedAt, r.WorkerID, r.TurnID, r.Key, r.Digest, r.Pending)
+		pod_uid=excluded.pod_uid, address=excluded.address, turn_id=excluded.turn_id, pending=excluded.pending`,
+		r.ID, sess.ID, r.Status, r.StartedAt, r.FinishedAt, r.WorkerID, r.TurnID, r.Key, r.Digest, r.Pending, r.Address)
 	return err
 }
 
@@ -81,10 +85,10 @@ func (s *Store) Insert(ctx context.Context, sess session.Session, key string) (s
 	}
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, `INSERT INTO sessions
-		(id, idempotency_key, provider, model, mode, title, state, desired_state, created_at, policy, run_id)
-		VALUES ($1,NULLIF($2,''),$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(idempotency_key) DO NOTHING`,
+		(id, idempotency_key, provider, model, mode, title, state, desired_state, created_at, policy, run_id, shard_id)
+		VALUES ($1,NULLIF($2,''),$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(idempotency_key) DO NOTHING`,
 		sess.ID, key, sess.Provider, sess.Model, sess.Mode, sess.Title, sess.State, sess.DesiredState,
-		sess.CreatedAt, sess.Policy, sess.Run.ID)
+		sess.CreatedAt, sess.Policy, sess.Run.ID, session.Shard(sess.ID))
 	if err != nil {
 		return session.Session{}, err
 	}
@@ -98,7 +102,7 @@ func (s *Store) Insert(ctx context.Context, sess session.Session, key string) (s
 	if err := saveRun(ctx, tx, sess); err != nil {
 		return session.Session{}, err
 	}
-	return sess, tx.Commit()
+	return sess, commitChange(ctx, tx, sess.ID, true)
 }
 
 func (s *Store) Get(ctx context.Context, id string) (session.Session, error) {
@@ -129,6 +133,9 @@ func (s *Store) CompareAndSwap(ctx context.Context, next session.Session) (bool,
 		return false, err
 	}
 	defer tx.Rollback()
+	if err := s.checkFence(ctx, tx, next.ID); err != nil {
+		return false, err
+	}
 	result, err := tx.ExecContext(ctx, `UPDATE sessions SET state=$1, desired_state=$2, restart_count=$3, reason=$4, title=$5, claim_uid=$6,
 		run_id=$7, revision=revision+1 WHERE id=$8 AND revision=$9`,
 		next.State, next.DesiredState, next.RestartCount, next.Reason, next.Title, next.VolumeID, next.Run.ID, next.ID, next.Revision)
@@ -142,16 +149,27 @@ func (s *Store) CompareAndSwap(ctx context.Context, next session.Session) (bool,
 	if err := saveRun(ctx, tx, next); err != nil {
 		return false, err
 	}
-	return true, tx.Commit()
+	return true, commitChange(ctx, tx, next.ID, true)
 }
 
 func (s *Store) Delete(ctx context.Context, id string, revision int64) (bool, error) {
-	result, err := s.db.ExecContext(ctx, "DELETE FROM sessions WHERE id=$1 AND revision=$2", id, revision)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if err := s.checkFence(ctx, tx, id); err != nil {
+		return false, err
+	}
+	result, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE id=$1 AND revision=$2", id, revision)
 	if err != nil {
 		return false, err
 	}
 	n, err := result.RowsAffected()
-	return n == 1, err
+	if err != nil || n == 0 {
+		return false, err
+	}
+	return true, commitChange(ctx, tx, id, false)
 }
 
 const selectRuns = `SELECT id,status,started_at,finished_at,pod_uid,turn_id,
@@ -230,7 +248,7 @@ func (s *Store) AdvanceReport(ctx context.Context, id, runID, workerID string, t
 	if err != nil {
 		return false, err
 	}
-	return true, tx.Commit()
+	return true, commitChange(ctx, tx, id, false)
 }
 
 // Population avoids materializing run metadata and queued prompts on every scrape.

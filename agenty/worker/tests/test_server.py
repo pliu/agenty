@@ -2,7 +2,7 @@ import asyncio
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
@@ -80,9 +80,57 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
                     await self.worker.agent.run()
                 self.assertEqual(self.history.snapshot()["messages"][-1]["status"], "interrupted")
 
+    def test_bypass_is_only_available_for_one_shot_workers(self):
+        with self.assertRaisesRegex(ValueError, "one-shot"):
+            Worker("codex", None, self.history, policy="bypass")
+
+    def test_removed_policy_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "WORKER_POLICY"):
+            Worker("claude", None, self.history, one_shot=True, policy="unattended")
+
+    async def test_codex_permissions_on_start_and_resume(self):
+        for one_shot, policy, sandbox, approval in [
+            (True, None, "danger-full-access", "never"),
+            (True, "ask", "workspace-write", "on-request"),
+            (False, None, "workspace-write", "on-request"),
+        ]:
+            for previous in (None, "saved"):
+                with self.subTest(one_shot=one_shot, policy=policy, previous=previous):
+                    worker = Worker("codex", None, self.history, one_shot=one_shot, policy=policy)
+                    agent = worker.agent
+                    with (
+                        patch("asyncio.create_subprocess_exec"),
+                        patch.object(agent, "read_events"),
+                        patch.object(agent, "write"),
+                        patch.object(agent, "call", return_value={"thread": {"id": "test"}}) as rpc,
+                        patch.object(worker, "provider_session", return_value=previous),
+                    ):
+                        await agent.run()
+                    worker.finish("idle")
+                    method, params = rpc.await_args.args
+                    self.assertEqual(method, "thread/resume" if previous else "thread/start")
+                    self.assertEqual(params["sandbox"], sandbox)
+                    self.assertEqual(params["approvalPolicy"], approval)
+
+    async def test_claude_permissions(self):
+        for one_shot, policy, mode in [
+            (True, None, "bypassPermissions"),
+            (True, "ask", "default"),
+            (False, None, "default"),
+        ]:
+            with self.subTest(one_shot=one_shot, policy=policy):
+                worker = Worker("claude", None, self.history, one_shot=one_shot, policy=policy)
+                with patch("claude_agent_sdk.ClaudeSDKClient") as sdk:
+                    sdk.return_value.__aenter__.return_value = MagicMock()
+                    await worker.agent.run()
+                worker.finish("idle")
+                options = sdk.call_args.args[0]
+                self.assertEqual(options.permission_mode, mode)
+                self.assertEqual(options.can_use_tool is None, mode == "bypassPermissions")
+
     async def test_submission_replay_and_policy_are_independent_of_lifetime(self):
         worker = Worker("codex", None, self.history, one_shot=True, policy="ask", run_id="first")
-        self.assertFalse(worker.unattended)
+        self.assertEqual(worker.policy, "ask")
         worker.ready()
         app = create_app(worker, "")
         app.freeze()
@@ -97,8 +145,6 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             send.assert_awaited_once_with("task")
         self.assertEqual(len(self.history.snapshot()["messages"]), 2)
         self.assertEqual(self.history.snapshot()["messages"][0]["run_id"], "first")
-        interactive = Worker("claude", None, self.history, policy="unattended")
-        self.assertEqual(await interactive.ask("approval", {}), {"allow": False})
 
     async def test_deltas_are_batched_and_completion_is_durable(self):
         self.worker.ready()

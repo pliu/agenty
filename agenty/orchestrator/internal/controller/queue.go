@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"slices"
 	"sync"
 	"time"
 
@@ -13,26 +14,39 @@ import (
 
 type Queue struct {
 	OnProcessed func(elapsed time.Duration, retry, failed bool)
+	shards      []int
+	rescan      chan struct{}
 	queue       workqueue.TypedRateLimitingInterface[string]
 }
 
-func NewQueue() *Queue {
+func NewQueue(shards []int) *Queue {
 	q := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]())
-	return &Queue{queue: q}
+	return &Queue{queue: q, shards: shards, rescan: make(chan struct{}, 1)}
 }
 
-func (a *Queue) Depth() int        { return a.queue.Len() }
-func (a *Queue) Enqueue(id string) { a.queue.Add(id) }
-func (a *Queue) Close()            { a.queue.ShutDown() }
+func (a *Queue) Depth() int { return a.queue.Len() }
+func (a *Queue) Enqueue(id string) {
+	if slices.Contains(a.shards, session.Shard(id)) {
+		a.queue.Add(id)
+	}
+}
 
-func (a *Queue) Run(ctx context.Context, r Reconciler) {
+func (a *Queue) Rescan() {
+	select {
+	case a.rescan <- struct{}{}:
+	default:
+	}
+}
+func (a *Queue) Close() { a.queue.ShutDown() }
+
+func (a *Queue) Run(ctx context.Context, r Reconciler, scan func(context.Context, []int) ([]string, error)) {
 	r.RetryAfter = a.queue.AddAfter
 	var group sync.WaitGroup
 	defer group.Wait()
 	defer a.Close()
 	for range 4 {
 		group.Go(func() {
-			for {
+			for ctx.Err() == nil {
 				id, shutdown := a.queue.Get()
 				if shutdown {
 					return
@@ -41,22 +55,26 @@ func (a *Queue) Run(ctx context.Context, r Reconciler) {
 			}
 		})
 	}
-	// Recover work after a restart, then periodically repair missed events.
+	// The listener requests the first scan as soon as LISTEN is active.
+	timer := time.NewTimer(time.Minute)
+	defer timer.Stop()
 	for {
-		active, err := r.Sessions.List(ctx, session.StateStarting, session.StateRecovering, session.StateReady, session.StateStopping, session.StateDeleting)
-		delay := time.Minute
-		if err != nil {
-			log.Printf("list active sessions: %v", err)
-			delay = 5 * time.Second
-		}
-		for _, sess := range active {
-			a.queue.Add(sess.ID)
-		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(delay):
+		case <-a.rescan:
+		case <-timer.C:
 		}
+		ids, err := scan(ctx, a.shards)
+		if err != nil {
+			log.Printf("list active sessions: %v", err)
+			timer.Reset(5 * time.Second)
+			continue
+		}
+		for _, id := range ids {
+			a.Enqueue(id)
+		}
+		timer.Reset(time.Minute)
 	}
 }
 

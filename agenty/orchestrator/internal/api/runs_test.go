@@ -66,11 +66,15 @@ func TestQueuedRunSurvivesRestartAndLostAcknowledgment(t *testing.T) {
 		}
 		return current
 	}
-	if current := get(); current.Run.Pending != "private prompt" || current.Policy != session.PolicyUnattended {
+	if current := get(); current.Run.Pending != "private prompt" || current.Policy != session.PolicyBypass {
 		t.Fatal("lost pending run")
 	}
-	if err := app.Sessions.Transition(ctx, get(), session.StateReady, "", "pod-a"); err != nil {
+	reconciler := controller.Reconciler{Sessions: app.Sessions, Sender: app.Worker, Runtime: readyWorker{}}
+	if err := reconciler.Reconcile(ctx, get()); err != nil {
 		t.Fatal(err)
+	}
+	if get().Run.Address != "127.0.0.1:8080" {
+		t.Fatal("worker endpoint not persisted")
 	}
 	var attempts int
 	app.Worker.Transport.RegisterProtocol("http", roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -87,7 +91,7 @@ func TestQueuedRunSurvivesRestartAndLostAcknowledgment(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 202, Body: io.NopCloser(strings.NewReader(`{"turn_id":17}`))}, nil
 	}))
-	reconciler := controller.Reconciler{Sessions: app.Sessions, Sender: app.Worker, Runtime: readyWorker{}}
+
 	if err := reconciler.Reconcile(ctx, get()); err == nil {
 		t.Fatal("expected lost acknowledgment")
 	}
@@ -130,3 +134,42 @@ func TestQueuedRunSurvivesRestartAndLostAcknowledgment(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestOtherReplicaProxiesByPersistedIdentity(t *testing.T) {
+	ctx := t.Context()
+	dsn := testdb.URL(t)
+	svc := session.New(database(t, dsn), nil)
+	s, err := svc.Create(ctx, session.Options{Provider: "claude", Mode: session.ModeInteractive}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := worker.New()
+	defer client.Transport.CloseIdleConnections()
+	api := App{Sessions: session.New(database(t, dsn), nil), Runtime: runtime.StoredDirectory{}, Worker: client}
+	client.Transport.RegisterProtocol("http", roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Header.Get("Agenty-Worker-UID") != "pod-a" || req.URL.Host != "127.0.0.1:8080" {
+			t.Fatal("stale endpoint")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+	}))
+	h := api.Handler()
+	check := func(suffix string, code int) {
+		t.Helper()
+		resp := httptest.NewRecorder()
+		h.ServeHTTP(resp, httptest.NewRequest("GET", "/api/sessions/"+s.ID+suffix, nil))
+		if resp.Code != code || strings.Contains(resp.Body.String(), "127.0.0.1") || strings.Contains(resp.Body.String(), "pod-a") {
+			t.Fatal(resp.Code, resp.Body)
+		}
+	}
+	check("/messages", 409)
+	r := controller.Reconciler{Sessions: svc, Runtime: readyWorker{}}
+	if err := r.Reconcile(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	check("", 200)
+	check("/messages", 200)
+	if _, err := svc.Stop(ctx, s.ID); err != nil {
+		t.Fatal(err)
+	}
+	check("/messages", 409)
+}

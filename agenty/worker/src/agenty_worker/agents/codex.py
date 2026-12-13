@@ -43,8 +43,9 @@ class CodexAgent(Agent):
             })
             await self.write({"method": "initialized"})
             params = {
-                "cwd": os.getcwd(), "sandbox": "workspace-write",
-                "approvalPolicy": "never" if self.worker.unattended else "on-request",
+                "cwd": os.getcwd(),
+                "sandbox": "danger-full-access" if self.worker.policy == "bypass" else "workspace-write",
+                "approvalPolicy": "never" if self.worker.policy == "bypass" else "on-request",
             }
             if self.model:
                 params["model"] = self.model

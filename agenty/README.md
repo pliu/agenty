@@ -19,7 +19,7 @@ Run this command from the repository root.
 make coordinator_install
 ```
 
-Make [creates or reuses the cluster](../kind/README.md#create-or-reuse-a-cluster), selects its kubectl context, builds and publishes both images, and installs or upgrades the coordinator with Helm. Open [Agenty](http://127.0.0.1:8080/agenty/) or the URL printed by Make. Existing workers pick up the new image on their next start.
+Make [creates or reuses the cluster](../kind/README.md#create-or-reuse-a-cluster), selects its kubectl context, builds and publishes both images, and installs or upgrades PostgreSQL, API servers and controllers with Helm. Open [Agenty](http://127.0.0.1:8080/agenty/) or the URL printed by Make. Existing workers pick up the new image on their next start.
 
 ## Use a session
 
@@ -28,9 +28,9 @@ Select a provider, choose a mode, optionally enter a model, and click **New sess
 | Mode | When to use it | Default tool policy |
 | --- | --- | --- |
 | **Interactive** | Keep the worker running between prompts. Use **Stop session** to release it and **Start** to resume. | Ask me |
-| **One-shot** | Start a worker for each prompt and release it when the turn ends. Send a follow-up in the same session to reuse the workspace. | Decline prompts automatically |
+| **One-shot** | Start a worker for each prompt and release it when the turn ends. Send a follow-up in the same session to reuse the workspace. | Bypass permissions |
 
-You can change the [tool policy](worker/README.md#tool-policies) before creating a session. A one-shot job with **Ask me** may pause for input.
+**Only run trusted tasks with Bypass permissions.** Tools can access the worker’s files, credentials and network without approval. Choose a different [tool policy](worker/README.md#tool-policies) before creating a session to restrict tools. A one-shot job with **Ask me** may pause for input. Follow-ups keep the session’s original policy.
 
 The sidebar uses the first prompt as a title until you rename the session. The [cost estimate](docs/METRICS.md#session-cost) remains available while the worker is stopped. A one-shot result stays visible on the page that received it. A fresh page needs a running worker to load the transcript. **Delete** permanently removes the session, workspace and history.
 
@@ -41,6 +41,6 @@ The sidebar uses the first prompt as a title until you rename the session. The [
 | Request flow, storage ownership and recovery | [Architecture](docs/ARCHITECTURE.md) |
 | Package map, local tests and adding providers or storage backends | [Module guide](docs/MODULES.md) |
 | Scrape discovery, PromQL, cost estimates and reporting limits | [Metrics](docs/METRICS.md) |
-| Capacity measurements and proposed horizontal scaling | [Scaling proposal](docs/SCALING.md) |
+| Shard ownership, failover and capacity measurements | [Scaling](docs/SCALING.md) |
 | Helm settings, public session API and job submissions | [Coordinator](orchestrator/README.md) |
 | Worker image, environment, tool permissions and internal API | [Worker](worker/README.md) |

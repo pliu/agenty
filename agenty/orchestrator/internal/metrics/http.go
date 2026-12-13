@@ -14,7 +14,9 @@ import (
 func (m *Metrics) Handler(store session.Store, public http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{}))
-	mux.HandleFunc("POST /internal/turns/{id}", m.receive(store))
+	if store != nil {
+		mux.HandleFunc("POST /internal/turns/{id}", m.receive(store))
+	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rw := &response{ResponseWriter: w}

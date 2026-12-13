@@ -2,12 +2,12 @@
 
 ## Scraping and queries
 
-The [kind monitoring stack](../../kind/README.md#monitoring-and-alert-routing) discovers the [coordinator Service](../orchestrator/helm/templates/service.yaml) through its `prometheus.io/scrape: "true"` and `prometheus.io/path: /metrics` annotations. The Prometheus chart supplies the discovery job, so the coordinator chart needs no ServiceMonitor.
+The [kind monitoring stack](../../kind/README.md#monitoring-and-alert-routing) discovers the [API](../orchestrator/helm/templates/service.yaml) and [controller](../orchestrator/helm/templates/controller-service.yaml) Services through their `prometheus.io/scrape: "true"` and `prometheus.io/path: /metrics` annotations. The Prometheus chart supplies the discovery job, so the coordinator chart needs no ServiceMonitor.
 
-Run these queries individually in [Prometheus](http://127.0.0.1:8080/prometheus/query) after a few turns.
+Each API replica exports the full persisted session population. Use `max` to avoid double counting that gauge. Counters are local to each replica. Run these queries individually in [Prometheus](http://127.0.0.1:8080/prometheus/query) after a few turns.
 
 ```promql
-sum by (provider, mode, state) (agenty_sessions)
+max by (provider, mode, state) (agenty_sessions)
 sum by (provider, model, mode, outcome) (agenty_turns_total)
 sum by (provider, model, type) (agenty_tokens_total)
 ```

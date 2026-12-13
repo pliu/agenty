@@ -1,14 +1,35 @@
 # Scaling Agenty
 
-**Status — proposal.** Keep the single coordinator and PostgreSQL for local development. For a larger deployment, first measure the workload, then share session state and scale the HTTP API independently. Start with one active controller. Add controller shards only if a single controller cannot meet measured startup and recovery targets.
+The [chart](../orchestrator/README.md#helm-configuration) runs two API pods and two controller pods by default. Scale the API for HTTP traffic and concurrent streams. Scale controllers for worker startup, recovery and lifecycle work. The bundled PostgreSQL instance is a single point of failure. Increasing replicas also increases connection demand.
 
-The [current architecture](ARCHITECTURE.md) assumes one active coordinator. Increasing the Helm replica count today would leave replicas with independent queues and browser subscriptions, competing for the same workers.
+## Shard assignment and failover
+
+Each session has one stable shard, the first byte of SHA-256 of its ID modulo 16. The database records the shard and both worker pods and PVCs carry `agenty.local/shard`. Changing the replica count leaves session assignments and running workers intact. Changing the shard count requires migrating labels and rows.
+
+1. Every five seconds each controller lists the release's [Kubernetes Leases](https://kubernetes.io/docs/concepts/architecture/leases/) and renews its pod's membership Lease. Membership uses a fresh process identity on restart. The pod owns the membership Lease for garbage collection.
+2. Rendezvous hashing ranks live members for each shard. Only the preferred member tries to claim or renew the shard Lease. Kubernetes resource versions protect concurrent updates. A contender waits until it has observed an unchanged Lease for 15 seconds before taking it over. Failover also includes polling, cache synchronization and database recovery time.
+3. On an assignment change the controller cancels the previous queue, subscriptions and watch. It builds a combined label selector such as `agenty.local/session,agenty.local/shard in (1,4,9)` for the initial pod list and subsequent watch. The API server filters those events before delivery.
+4. After cache sync the controller installs a new write token in each assigned PostgreSQL `shard_fences` row. It rechecks the Kubernetes Lease holders while holding those row locks and commits only if it still owns the shards. Controller lifecycle writes lock the matching token for the transaction. A former owner cannot commit after takeover even with a fresh session revision. API requests continue to use revision and idempotency checks.
+5. A failed renewal stops reconciliation. A local watchdog cancels the assignment after ten seconds without a successful renewal. Controllers also check their token before issuing external mutations. An in-flight Kubernetes or worker request cannot be rolled back by PostgreSQL. UID preconditions, stable pod names and durable run receipts protect retries.
+
+The 16 Leases cap the number of active controllers. Rendezvous hashing can leave controllers idle even below that limit. Inspect the actual holders after a rollout.
+
+```sh
+kubectl -n agenty get leases -l agenty.local/lease=shard
+kubectl -n agenty get pods -l agenty.local/session -L agenty.local/shard
+```
+
+## Session notifications
+
+The store calls [`pg_notify`](https://www.postgresql.org/docs/current/sql-notify.html) inside the modifying transaction. API replicas subscribe to `agenty_sessions`. Controllers subscribe only to `agenty_work_<shard>` channels for owned shards. Reports update the UI without triggering reconciliation. Only session IDs travel over these channels.
+
+After [`LISTEN`](https://www.postgresql.org/docs/current/sql-listen.html) is active and after each reconnect, the controller scans active IDs for its shards. It repeats the scan every minute to repair missed work. API replicas close session list streams on listener reconnect so clients fetch a new snapshot. An open chat stream stays on one API replica until the client reconnects.
 
 ## What one coordinator can handle
 
 Track ready workers, worker starts per second, completed turns per second and connected browsers separately. A thousand idle workers produce very different load from a thousand simultaneous one-shot submissions. Stopped sessions consume storage and increase session-list size even when there is no worker pod.
 
-### Measured baseline
+### Historical SQLite baseline
 
 At [`b53f2dd`](https://github.com/pliu/agenty/commit/b53f2dd9a53a47590e83145638856f4bfb64df1e), a local Go test took **35.2–36.5 ms** to list and reconcile **1,000 already-ready sessions** in each of five passes. The median was 36.1 ms. All five passes completed without reconciliation errors.
 
@@ -30,7 +51,7 @@ The resulting **27 pods** is a scheduling estimate for that snapshot. Each worke
 
 Adding worker nodes requires the `agenty.local/worker=true` label, enough storage, and a credential source on every eligible node. The current Codex bootstrap reads a node-local file. Local session volumes can also pin a restarted worker to the original node. Test volume reattachment and credential availability before relying on cross-node recovery.
 
-## First improvements on a single coordinator
+## Tuning bottlenecks
 
 | Symptom | Current behavior | Proposed change |
 | --- | --- | --- |
@@ -39,55 +60,7 @@ Adding worker nodes requires the `agenty.local/worker=true` label, enough storag
 | Writes or snapshots delay requests | Each browser reconnect loads all sessions. | Measure store latency and snapshot size. Page older stopped sessions, then tune database connections. |
 | Live chat saturates the process | The coordinator proxies worker HTTP and server-sent events (SSE). | Track open streams, bytes per second, memory and file descriptors. Scale API replicas independently of lifecycle work. |
 
-Tune one limit at a time. Increasing queue concurrency while the Kubernetes client is throttled can simply move the wait into the client. Increasing API replicas also multiplies database pools and informer caches.
-
-## Proposed deployment
-
-Keep one Go binary with three proposed roles. `all` retains the current local setup. `api` serves the UI, session API, SSE, worker proxy and turn reports. `controller` manages worker pods, claims, recovery and one-shot dispatch. These roles are proposed interfaces and are not available as flags today.
-
-```mermaid
-flowchart LR
-    Browser --> Envoy --> Service[API Service]
-    Service --> A[API replica A]
-    Service --> B[API replica B]
-    A <--> DB[(PostgreSQL)]
-    B <--> DB
-    C[Active controller] <--> DB
-    C --> K[Kubernetes API]
-    C --> L[Leadership Lease]
-    Standby[Standby controller] --> L
-    A <-->|HTTP and SSE| W[Worker pods]
-    B <-->|HTTP and SSE| W
-    W -->|Turn reports| Service
-    C -->|One-shot dispatch| W
-    W --> PVC[(Session volumes)]
-```
-
-### 1. Share metadata and notifications
-
-PostgreSQL implements the [storage contract](MODULES.md#add-a-storage-backend). Verify that a request retried through a different API replica cannot create a duplicate run or charge for a turn twice.
-
-Use PostgreSQL [`NOTIFY`](https://www.postgresql.org/docs/current/sql-notify.html) in the transaction to signal changed session IDs. Subscribe on a dedicated connection in each process. Commit [`LISTEN`](https://www.postgresql.org/docs/current/sql-listen.html) before loading the initial snapshot. On reconnect, resubscribe and refresh from the database. Notifications can be missed, so the controller also scans persisted active work at startup and periodically. Keep report-only changes out of the lifecycle queue.
-
-### 2. Scale the API
-
-Route Envoy and internal worker reports to an API-only Service. Start with two API replicas. Each replica can resolve a ready worker using a read-only pod cache, check its recorded UID and proxy requests. Give pod and claim mutation permissions only to controllers. Keep metrics and report endpoints off the public HTTPRoute.
-
-An open SSE stream stays with its serving replica. After a disconnect, any replica can serve a fresh session list and reconnect to the same worker. Reuse the worker event cursor where available and reload the transcript snapshot when replay has expired. Drain streams during rollouts and test reconnects without sticky sessions.
-
-Scrape replicas separately. Sum rates of per-process counters and aggregate histogram buckets before calculating percentiles. A database-wide gauge such as `agenty_sessions` repeats the same population on every replica. Export it from one owner or use `max by (provider, mode, state)` to avoid double counting.
-
-### 3. Add controller failover
-
-Run multiple controller pods with one active leader selected through a [Kubernetes Lease](https://kubernetes.io/docs/concepts/architecture/leases/). Grant the controller ServiceAccount access to the election Lease. After acquiring leadership, synchronize the pod cache, scan active sessions and start the queue. On leadership loss, stop accepting work and cancel in-flight operations.
-
-Election improves availability. It does not guarantee that an old controller has stopped. Guard state changes with an ownership generation checked by the store. Retain revision checks, deterministic pod names, UID preconditions for deletion and run IDs for idempotent dispatch. A stale controller must never remove a replacement worker or replay an interrupted one-shot prompt.
-
-### 4. Partition lifecycle work only if needed
-
-If queue wait grows under sustained demand while the database and Kubernetes API have headroom, assign sessions to a fixed set of logical shards. For example, use the first byte of SHA-256 of the session ID for 256 shards. Changing the replica count then moves shard ownership without changing a session's shard.
-
-Store an owner, expiry and monotonically increasing generation per shard. Renew ownership, reject stale generations on writes, and enqueue a shard's active sessions when taking it over. Filter events and periodic scans to owned shards. Moving a shard should leave healthy worker pods and their volumes in place. Track skew and rebalance hot shards before adding more replicas.
+Tune one limit at a time. Increasing queue concurrency while the Kubernetes client is throttled can simply move the wait into the client. Each replica can open ten pooled PostgreSQL connections plus a dedicated listener per role. Budget connections for rolling upgrades as well.
 
 ## How to choose the next step
 

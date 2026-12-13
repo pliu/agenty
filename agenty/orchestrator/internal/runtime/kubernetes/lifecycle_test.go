@@ -16,6 +16,7 @@ import (
 	core "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/tools/cache"
@@ -241,7 +242,7 @@ func TestConfiguredWorkerAndQueue(t *testing.T) {
 	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]())
 	app := &Runtime{config: config, changed: queue.Add}
 	defer queue.ShutDown()
-	sess := session.Session{ID: "example", Provider: "claude", Policy: session.PolicyUnattended, Mode: session.ModeInteractive}
+	sess := session.Session{ID: "example", Provider: "claude", Policy: session.PolicyAsk, Mode: session.ModeInteractive}
 	pod, err := app.workerPod(sess)
 	if err != nil {
 		t.Fatal(err)
@@ -249,6 +250,16 @@ func TestConfiguredWorkerAndQueue(t *testing.T) {
 	if app.workerClaim(sess).Spec.Resources.Requests.Storage().String() != "5Gi" ||
 		pod.Spec.Containers[0].Resources.Limits.Cpu().String() != "3" {
 		t.Fatal("worker settings ignored")
+	}
+	shard := session.Shard(sess.ID)
+	for _, test := range []struct {
+		shards  []int
+		matches bool
+	}{{[]int{shard}, true}, {[]int{(shard + 1) % session.ShardCount}, false}} {
+		selector, err := labels.Parse(podSelector(test.shards))
+		if err != nil || selector.Matches(labels.Set(pod.Labels)) != test.matches || selector.Matches(labels.Set(app.workerClaim(sess).Labels)) != test.matches {
+			t.Fatal("incorrect shard selector", selector, err)
+		}
 	}
 	app.podChanged(pod)
 	app.podChanged(pod)

@@ -144,6 +144,36 @@ func TestProviderCatalogDrivesValidation(t *testing.T) {
 	}
 }
 
+func TestSessionPolicy(t *testing.T) {
+	app := App{Sessions: session.New(database(t, testdb.URL(t)), nil), Runtime: catalog{}}
+	handler := app.Handler()
+	for _, tc := range []struct {
+		mode, policy, want string
+	}{
+		{"interactive", "", "ask"},
+		{"interactive", "bypass", ""},
+		{"one-shot", "", "bypass"},
+		{"one-shot", "bypass", "bypass"},
+		{"one-shot", "ask", "ask"},
+		{"one-shot", "unattended", ""},
+		{"one-shot", "invalid", ""},
+	} {
+		body := `{"provider":"fixture","mode":"` + tc.mode + `","policy":"` + tc.policy + `"}`
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, httptest.NewRequest("POST", "/api/sessions", strings.NewReader(body)))
+		if tc.want == "" {
+			if res.Code != http.StatusBadRequest {
+				t.Errorf("%s should be rejected, got %d", body, res.Code)
+			}
+			continue
+		}
+		var got sessionResponse
+		if res.Code != http.StatusAccepted || json.Unmarshal(res.Body.Bytes(), &got) != nil || got.Policy != tc.want {
+			t.Errorf("%s expected policy %s, got %d %s", body, tc.want, res.Code, res.Body)
+		}
+	}
+}
+
 func TestEmbeddedUIAssets(t *testing.T) {
 	handler := (&App{}).Handler()
 	for _, path := range []string{"", "app.js", "state.js", "api.js", "render.js", "streams.js", "style.css", "vendor/markdown-it-15.0.3.min.js"} {

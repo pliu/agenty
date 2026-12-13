@@ -32,6 +32,16 @@ func (u *Updates) subscribe() (<-chan string, func()) {
 	}
 }
 
+// Reset forces a fresh session snapshot after the database listener reconnects.
+func (u *Updates) Reset() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for ch := range u.listeners {
+		delete(u.listeners, ch)
+		close(ch)
+	}
+}
+
 func (u *Updates) Publish(id string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()

@@ -15,10 +15,10 @@ const (
 	DesiredStopped = "stopped"
 	DesiredDeleted = "deleted"
 
-	ModeInteractive  = "interactive"
-	ModeOneShot      = "one-shot"
-	PolicyAsk        = "ask"
-	PolicyUnattended = "unattended"
+	ModeInteractive = "interactive"
+	ModeOneShot     = "one-shot"
+	PolicyAsk       = "ask"
+	PolicyBypass    = "bypass"
 )
 
 var (
@@ -61,6 +61,7 @@ type Run struct {
 	StartedAt  string `json:"started_at"`
 	FinishedAt string `json:"finished_at,omitempty"`
 	TurnID     int64  `json:"turn_id,omitempty"`
+	Address    string `json:"-"`
 	WorkerID   string `json:"-"`
 	Key        string `json:"-"`
 	Digest     string `json:"-"`

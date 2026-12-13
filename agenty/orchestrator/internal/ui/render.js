@@ -32,7 +32,7 @@ export function updateControls() {
   const mode = session?.mode === "one-shot" ? "One-shot" : "Interactive";
   element("title").textContent = session ? session.title || providerName(session.provider) : "Choose a session";
   const provider = session?.title ? providerName(session.provider) : "";
-  const policy = session?.policy === "unattended" ? "Unattended" : "Ask for approval";
+  const policy = { ask: "Ask for approval", bypass: "Bypass permissions" }[session?.policy];
   const runStatus = session?.mode === "one-shot" && session.run?.status;
   const status = idle && runStatus ? "Last run " + runStatus.replaceAll("_", " ") : session?.state;
   element("status").textContent = session
