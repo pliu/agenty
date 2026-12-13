@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-Install Docker Desktop, kind v0.27 or newer, kubectl, Helm and curl 7.76 or newer. Start Docker Desktop and run the Make targets from the repository root. The [Agenty quick start](../agenty/README.md#quick-start) includes cluster creation.
+Install Docker Desktop, kind v0.27 or newer, kubectl, Helm, OpenSSL and curl 7.76 or newer. Start Docker Desktop and run the Make targets from the repository root. The [Agenty quick start](../agenty/README.md#quick-start) includes cluster creation.
 
 ## Create or reuse a cluster
 
@@ -97,25 +97,19 @@ The included `AgentyCoordinatorUnavailable` rule covers an existing coordinator 
 
 ## Container logs
 
-Cluster creation installs [Elasticsearch](logging/elasticsearch/), [Vector](logging/vector.yaml) and the [Prometheus exporter](logging/exporter.yaml) in the `logging` namespace. Use `make logging_apply` to reapply Envoy and logging independently of the monitoring stack.
+Open [Kibana Discover](http://127.0.0.1:8080/kibana/app/discover) to browse container logs. Select the `logs-kubernetes-kind` data view and adjust the time range. To filter by namespace and message, try this KQL query.
+
+```kql
+kubernetes.pod_namespace : "kube-system" and message : "error"
+```
+
+Envoy serves [Kibana](http://127.0.0.1:8080/kibana/) under `/kibana`. For a custom port, use the URL printed by Make. Elasticsearch is internal to the cluster. Kibana has no login and includes administrative tools, so keep it on a trusted local cluster.
+
+Cluster creation installs [Elasticsearch](logging/elasticsearch/), [Kibana](logging/kibana/), [Vector](logging/vector.yaml) and the [Prometheus exporter](logging/exporter.yaml) in the `logging` namespace. Use `make logging_apply` to reapply Envoy and logging. Make generates a `kibana-encryption` Secret once per cluster for encrypted saved objects. The [setup script](logging/configure-kibana.sh) creates the data view on first use and preserves edits on subsequent runs.
 
 Vector runs on every node, including the control plane. It reads container stdout and stderr from `/var/log/pods`, excludes its own pods and keeps checkpoints in `/var/lib/vector` on each node. Elasticsearch stores the `logs-kubernetes-kind` data stream on a 5 GiB claim. The [index template](logging/template.json) sets two-day retention. Cleanup runs after backing indices roll over, so older messages can remain visible.
 
-Envoy strips `/elasticsearch` before forwarding requests to the [Elasticsearch REST API](http://127.0.0.1:8080/elasticsearch/). The API allows unauthenticated reads and writes. Keep it on a trusted local cluster and avoid logging sensitive data.
-
-Check node coverage and search for the latest messages from a namespace. Adjust the port and namespace as needed.
-
-```sh
-kubectl -n logging get daemonset vector
-es=http://127.0.0.1:8080/elasticsearch
-curl -fsS "$es/_cluster/health?pretty"
-curl -fsS "$es/logs-kubernetes-kind/_search?pretty" -H 'Content-Type: application/json' -d '{
-  "size": 10,
-  "sort": [{"@timestamp": "desc"}],
-  "query": {"term": {"kubernetes.pod_namespace": "kube-system"}},
-  "_source": ["@timestamp", "kubernetes.pod_node_name", "kubernetes.pod_name", "message"]
-}'
-```
+To query the Elasticsearch API directly, run `kubectl -n logging port-forward svc/elasticsearch 9200:9200` and use `http://127.0.0.1:9200` while the command is running.
 
 Prometheus discovers the exporter's annotated Service and scrapes its internal `/metrics` endpoint. Run these queries individually in [Prometheus](http://127.0.0.1:8080/prometheus/query).
 

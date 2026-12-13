@@ -104,15 +104,21 @@ monitoring_apply: envoy_apply
 
 logging_apply: envoy_apply
 	$(KUBECTL) create namespace "$(LOGGING_NAMESPACE)" --dry-run=client -o yaml | $(KUBECTL) apply -f -
+	# Remove the public API route from clusters created before Kibana was installed.
+	$(KUBECTL) -n "$(LOGGING_NAMESPACE)" delete httproute/elasticsearch --ignore-not-found
 	$(KUBECTL) -n "$(LOGGING_NAMESPACE)" apply -f kind/logging/elasticsearch/
 	$(KUBECTL) -n "$(LOGGING_NAMESPACE)" rollout status deployment/elasticsearch --timeout=10m
-	$(KUBECTL) -n "$(LOGGING_NAMESPACE)" wait --timeout=1m \
-		--for='jsonpath={.status.parents[0].conditions[?(@.type=="Accepted")].status}=True' httproute/elasticsearch
-	@address="$$(docker port "$(CLUSTER_NAME)-worker" 30000/tcp)" && \
-		curl --fail-with-body --silent --show-error --retry 10 --retry-all-errors --retry-delay 2 --max-time 40 \
-			-X PUT -H 'Content-Type: application/json' --data-binary @kind/logging/template.json \
-			"http://$$address/elasticsearch/_index_template/kind-logs" && \
-		printf '\nElasticsearch: http://%s/elasticsearch/\n' "$$address"
+	$(KUBECTL) -n "$(LOGGING_NAMESPACE)" exec -i deployment/elasticsearch -- \
+		curl --fail-with-body --silent --show-error --retry 5 --max-time 40 -w '\n' \
+			-X PUT -H 'Content-Type: application/json' --data-binary @- \
+			http://localhost:9200/_index_template/kind-logs < kind/logging/template.json
+	@set -e; \
+	secret="$$( $(KUBECTL) -n "$(LOGGING_NAMESPACE)" get secret kibana-encryption --ignore-not-found -o name )"; \
+	if [ -z "$$secret" ]; then \
+		key="$$(openssl rand -hex 32)"; \
+		printf '%s' "$$key" | $(KUBECTL) -n "$(LOGGING_NAMESPACE)" create secret generic kibana-encryption --from-file=key=/dev/stdin; \
+	fi
+	$(KUBECTL) -n "$(LOGGING_NAMESPACE)" apply -f kind/logging/kibana/
 	helm upgrade --install vector vector --repo https://helm.vector.dev \
 		--version "$(VECTOR_CHART_VERSION)" --namespace "$(LOGGING_NAMESPACE)" \
 		--kubeconfig "$(KIND_KUBECONFIG)" --values kind/logging/vector.yaml --wait --timeout 5m
@@ -120,6 +126,11 @@ logging_apply: envoy_apply
 	helm upgrade --install elasticsearch-exporter oci://ghcr.io/prometheus-community/charts/prometheus-elasticsearch-exporter \
 		--version "$(ELASTICSEARCH_EXPORTER_CHART_VERSION)" --namespace "$(LOGGING_NAMESPACE)" \
 		--kubeconfig "$(KIND_KUBECONFIG)" --values kind/logging/exporter.yaml --wait --timeout 5m
+	$(KUBECTL) -n "$(LOGGING_NAMESPACE)" rollout status deployment/kibana --timeout=10m
+	$(KUBECTL) -n "$(LOGGING_NAMESPACE)" wait --timeout=1m \
+		--for='jsonpath={.status.parents[0].conditions[?(@.type=="Accepted")].status}=True' httproute/kibana
+	@address="$$(docker port "$(CLUSTER_NAME)-worker" 30000/tcp)" && \
+		sh kind/logging/configure-kibana.sh "http://$$address/kibana"
 
 alertmanager_check:
 	docker run --rm -i --network none --entrypoint /bin/amtool \
