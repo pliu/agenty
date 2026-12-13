@@ -12,13 +12,13 @@ Install Docker Desktop, kind v0.27 or newer, kubectl and Helm. Start Docker Desk
 make coordinator_install
 ```
 
-This creates or reuses the kind cluster, makes it the current kubectl context, configures Envoy and the registry, builds and pushes both images, and installs the chart. Open [Agenty](http://127.0.0.1:8080/agenty/) at the default port. The UI and API are unauthenticated. Keep this deployment local.
+This creates or reuses the kind cluster, makes it the current kubectl context, configures Envoy, the registry and monitoring, builds and pushes both images, and installs the chart. Open [Agenty](http://127.0.0.1:8080/agenty/) at the default port. The UI and API are unauthenticated. Keep this deployment local.
 
 Choose **Interactive** to keep a worker running for multiple turns. Choose **One-shot** to release it after each turn. Stop retains the session volume. Delete removes the session and its saved files.
 
 ## Run the cluster separately
 
-Run `make kind_create` to create the `agenty` cluster, start a local image registry, and install Envoy Gateway. The cluster has one control-plane node and one worker. The Mac's `127.0.0.1:8080` forwards to the worker's Envoy NodePort `30000`.
+Run `make kind_create` to create the `agenty` cluster, start a local image registry, and install Envoy Gateway, Prometheus and Alertmanager. The cluster has one control-plane node and one worker. The Mac's `127.0.0.1:8080` forwards to the worker's Envoy NodePort `30000`.
 
 ```sh
 make kind_create
@@ -27,7 +27,26 @@ kubectl get nodes
 
 Cluster startup adds the Kind context to `~/.kube/config` and makes it current. Run `make kind_use_context` to switch back to this cluster later. If your shell sets `KUBECONFIG`, unset it to use `~/.kube/config`.
 
-`make kind_create` can be rerun to finish setup or reapply Envoy. Set `CLUSTER_NAME` to choose a separate cluster and `HTTP_PORT` to change the Mac port. The port and host directory are set when kind creates the worker. To change them on an existing cluster, create a cluster with a different name or delete and recreate it. `make kind_destroy` deletes the cluster and its Kubernetes resources.
+`make kind_create` can be rerun to finish setup or reapply Envoy and monitoring. Set `CLUSTER_NAME` to choose a separate cluster and `HTTP_PORT` to change the Mac port. The port and host directory are set when kind creates the worker. To change them on an existing cluster, create a cluster with a different name or delete and recreate it. `make kind_destroy` deletes the cluster and its Kubernetes resources.
+
+## Monitoring and alert routing
+
+Prometheus, kube-state-metrics and Alertmanager run in the `monitoring` namespace. The commands below use the default `agenty` cluster. For a different cluster, pass `CLUSTER_NAME=<name>` to the apply targets. Make uses the cluster-specific kubeconfig, independently of the current kubectl context.
+
+Edit [alertmanager.yml](kind/monitoring/alertmanager.yml) to change receivers, grouping and routing. The default `local` receiver keeps alerts visible in Alertmanager without sending notifications. Keep credentials and private webhook URLs out of this file. It is tracked in Git and published in a ConfigMap.
+
+```sh
+make alertmanager_check
+make alertmanager_apply
+```
+
+The first command runs `amtool check-config` in Docker. It checks the YAML and routing configuration locally, including references to undefined receivers. It needs no cluster and sends no notifications. The second command repeats validation before updating the `alertmanager-config` ConfigMap. Kubernetes projects it into the pod and the reload sidecar applies the new routing in place. This can take a minute or two after Make returns. Saving a local edit alone has no effect.
+
+Edit [values.yaml](kind/monitoring/values.yaml) for Prometheus settings and alert rules, then run `make monitoring_apply`. This also reapplies the routing file. The included `AgentyCoordinatorUnavailable` rule checks for an existing coordinator Deployment with no available replicas for two minutes.
+
+Envoy serves [Prometheus](http://127.0.0.1:8080/prometheus/) and [Alertmanager](http://127.0.0.1:8080/alertmanager/) through two HTTPRoutes on the same local port as Agenty. If you chose a different `HTTP_PORT`, use the URLs printed by Make. The monitoring UIs and APIs are unauthenticated. The [Alertmanager status page](http://127.0.0.1:8080/alertmanager/#/status) shows the active configuration.
+
+Monitoring data uses cluster-local volumes and is cleared by `make kind_destroy`.
 
 ## Build and pull local images
 

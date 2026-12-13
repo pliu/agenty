@@ -1,0 +1,10 @@
+# Keep alerts visible locally without sending external notifications.
+route:
+  receiver: local
+  group_by: [namespace, alertname]
+  group_wait: 10s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: local

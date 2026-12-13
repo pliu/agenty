@@ -5,10 +5,14 @@ HTTP_PORT ?= 8080
 REGISTRY_PORT ?= 5001
 CODEX_HOST_DIR ?= $(HOME)/.codex
 ENVOY_GATEWAY_VERSION ?= v1.10.0
+PROMETHEUS_CHART_VERSION ?= 31.2.0
+ALERTMANAGER_VERSION ?= v0.35.1
+ALERTMANAGER_CONFIG ?= kind/monitoring/alertmanager.yml
 
 KIND_KUBECONFIG := $(CURDIR)/kind/.kubeconfig-$(CLUSTER_NAME)
 KUBECTL = kubectl --kubeconfig "$(KIND_KUBECONFIG)"
 ENVOY_NAMESPACE := envoy-gateway-system
+MONITORING_NAMESPACE := monitoring
 WORKER_TAG ?= dev
 WORKER_IMAGE = localhost:$(REGISTRY_PORT)/agenty-worker:$(WORKER_TAG)
 COORDINATOR_TAG ?= dev
@@ -33,10 +37,9 @@ fi
 endef
 
 .PHONY: kind_create kind_cluster kind_config kind_use_context kind_registry envoy_apply kind_destroy worker_push coordinator_install
+.PHONY: monitoring_apply alertmanager_check alertmanager_apply
 
-kind_create: envoy_apply
-	@address="$$(docker port "$(CLUSTER_NAME)-worker" 30000/tcp)" && \
-		printf 'Envoy HTTP is available at http://%s once an HTTPRoute is attached.\n' "$$address"
+kind_create: monitoring_apply
 	@printf 'Image registry: localhost:%s\n' "$(REGISTRY_PORT)"
 	@printf 'Kubeconfig: %s\n' "$(KIND_KUBECONFIG)"
 
@@ -80,6 +83,30 @@ envoy_apply: kind_registry
 	$(KUBECTL) wait --namespace "$(ENVOY_NAMESPACE)" --for=condition=Programmed \
 		--timeout=5m gateway/local
 
+monitoring_apply: envoy_apply
+	$(KUBECTL) create namespace "$(MONITORING_NAMESPACE)" --dry-run=client -o yaml | $(KUBECTL) apply -f -
+	$(MAKE) alertmanager_apply
+	@address="$$(docker port "$(CLUSTER_NAME)-worker" 30000/tcp)" && \
+	helm upgrade --install prometheus oci://ghcr.io/prometheus-community/charts/prometheus \
+		--version "$(PROMETHEUS_CHART_VERSION)" --namespace "$(MONITORING_NAMESPACE)" \
+		--kubeconfig "$(KIND_KUBECONFIG)" --values kind/monitoring/values.yaml \
+		--set-string "server.baseURL=http://$$address/prometheus" \
+		--set-string "alertmanager.baseURL=http://$$address/alertmanager" \
+		--set-string alertmanager.image.tag="$(ALERTMANAGER_VERSION)" --wait --timeout 5m
+	$(KUBECTL) wait --namespace "$(MONITORING_NAMESPACE)" --timeout=1m \
+		--for='jsonpath={.status.parents[0].conditions[?(@.type=="Accepted")].status}=True' \
+		httproute/prometheus-server httproute/prometheus-alertmanager
+	@address="$$(docker port "$(CLUSTER_NAME)-worker" 30000/tcp)" && \
+		printf 'Prometheus: http://%s/prometheus/\nAlertmanager: http://%s/alertmanager/\n' "$$address" "$$address"
+
+alertmanager_check:
+	docker run --rm -i --network none --entrypoint /bin/amtool \
+		quay.io/prometheus/alertmanager:$(ALERTMANAGER_VERSION) check-config /dev/stdin < "$(ALERTMANAGER_CONFIG)"
+
+alertmanager_apply: alertmanager_check
+	$(KUBECTL) --namespace "$(MONITORING_NAMESPACE)" create configmap alertmanager-config \
+		--from-file=alertmanager.yml="$(ALERTMANAGER_CONFIG)" --dry-run=client -o yaml | $(KUBECTL) apply -f -
+
 kind_destroy:
 	kind delete cluster --name "$(CLUSTER_NAME)" --kubeconfig "$(KIND_KUBECONFIG)"
 
@@ -87,7 +114,7 @@ worker_push: kind_registry
 	docker build --pull --no-cache --tag "$(WORKER_IMAGE)" agenty/worker
 	docker push "$(WORKER_IMAGE)"
 
-coordinator_install: envoy_apply worker_push
+coordinator_install: kind_create worker_push
 	docker build --tag "$(COORDINATOR_IMAGE)" agenty/orchestrator
 	docker push "$(COORDINATOR_IMAGE)"
 	@set -e; \

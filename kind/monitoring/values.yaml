@@ -1,0 +1,79 @@
+server:
+  prefixURL: /prometheus
+  route:
+    main:
+      enabled: true
+      parentRefs: &gateway
+        - name: local
+          namespace: envoy-gateway-system
+          sectionName: http
+      matches:
+        - path:
+            type: PathPrefix
+            value: /prometheus
+  retention: 2d
+  retentionSize: 1500MB
+  persistentVolume:
+    size: 2Gi
+
+scrapeConfigs:
+  prometheus:
+    metrics_path: /prometheus/metrics
+
+serverFiles:
+  alerting_rules.yml:
+    groups:
+      - name: agenty
+        rules:
+          - alert: AgentyCoordinatorUnavailable
+            expr: kube_deployment_status_replicas_available{deployment="agenty-coordinator"} < 1
+            for: 2m
+            labels:
+              severity: warning
+            annotations:
+              summary: Agenty coordinator has no available replicas
+
+alertmanager:
+  enabled: true
+  # Prometheus uses prefixURL for alert delivery. The subchart needs its own probes.
+  prefixURL: /alertmanager
+  route:
+    main:
+      enabled: true
+      parentRefs: *gateway
+      matches:
+        - path:
+            type: PathPrefix
+            value: /alertmanager
+  readinessProbe:
+    httpGet:
+      path: /alertmanager/-/ready
+  livenessProbe:
+    httpGet:
+      path: /alertmanager/-/healthy
+  persistence:
+    size: 1Gi
+  # Make owns the standalone ConfigMap. Mount the directory in both containers
+  # so the reloader sees Kubernetes update the projected files.
+  config:
+    enabled: false
+  extraVolumes:
+    - name: routing
+      configMap:
+        name: alertmanager-config
+  extraVolumeMounts: &routingMounts
+    - name: routing
+      mountPath: /etc/alertmanager
+      readOnly: true
+  configmapReload:
+    enabled: true
+    extraArgs:
+      reload-url: http://127.0.0.1:9093/alertmanager/-/reload
+    extraVolumeMounts: *routingMounts
+
+kube-state-metrics:
+  enabled: true
+prometheus-node-exporter:
+  enabled: false
+prometheus-pushgateway:
+  enabled: false
