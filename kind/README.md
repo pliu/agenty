@@ -11,7 +11,7 @@ make kind_create
 kubectl get nodes
 ```
 
-This provisions one control-plane node and one worker, starts a local image registry and installs Envoy Gateway, [monitoring](#monitoring-and-alert-routing) and [centralized logging](#container-logs). Rerun the target to finish setup or reapply the infrastructure.
+This provisions one control-plane node and one worker, starts a writable registry and [image caches](#public-image-caches), and installs Envoy Gateway, [monitoring](#monitoring-and-alert-routing) and [centralized logging](#container-logs). Rerun the target to finish setup or reapply the infrastructure.
 
 The [Makefile](../Makefile) accepts these overrides. Use `make kind_config` to preview the rendered [node configuration](config.yaml.in) before creation.
 
@@ -29,6 +29,31 @@ make kind_create CLUSTER_NAME=playground HTTP_PORT=8081 CODEX_HOST_DIR="$HOME/.c
 ```
 
 Cluster startup exports the kind context to `~/.kube/config` and makes it current. Use `make kind_use_context` to switch back later. Unset `KUBECONFIG` if your shell points kubectl elsewhere. Make uses the cluster-specific kubeconfig for Helm and kubectl operations.
+
+## Public image caches
+
+`make kind_create` configures [pull-through caches](https://distribution.github.io/distribution/recipes/mirror/) before installing add-ons. Run `make kind_cache` to configure them on an existing cluster without redeploying anything. Keep using the original public image names in manifests and charts.
+
+| Upstream | Cache container and Docker volume | Images used here |
+| --- | --- | --- |
+| `docker.io` | `agenty-cache-docker-io` | Envoy Gateway, Envoy, Vector, PostgreSQL |
+| `quay.io` | `agenty-cache-quay-io` | Prometheus, Alertmanager, config reloader, Elasticsearch exporter |
+| `docker.elastic.co` | `agenty-cache-docker-elastic-co` | Elasticsearch, Kibana |
+| `registry.k8s.io` | `agenty-cache-registry-k8s-io` | kube-state-metrics |
+
+[Cache setup](image-cache.sh) starts one Registry container per upstream on Docker's `kind` network. No host ports are published. Both nodes use [containerd mirrors](https://github.com/containerd/containerd/blob/main/docs/hosts.md) to try the local cache first and retain the upstream as a fallback. Only use these anonymous HTTP mirrors on a trusted local network.
+
+The first request downloads missing layers. Clusters share the caches across resets, with a 30-day cache lifetime. Pulling by tag can still contact the upstream to check for changes. Images already present on a node do not automatically populate the cache.
+
+Docker Desktop supplies the kind node image. It bundles core Kubernetes components such as etcd, CoreDNS, kube-proxy and the scheduler. The mirrors apply to node image pulls after setup. Docker builds, host-side commands and Helm chart downloads use their own connections.
+
+To see the caches and inspect a pull, run the following with the default cluster name.
+
+```sh
+docker ps --filter label=agenty.cache.upstream
+docker logs --tail 10 agenty-cache-quay-io
+docker exec agenty-worker curl -fsS http://agenty-cache-quay-io:5000/v2/_catalog
+```
 
 ## Build and pull local images
 
@@ -121,4 +146,4 @@ Prometheus discovers the exporter's annotated Service and scrapes its internal `
 
 ## Remove a cluster
 
-**`make kind_destroy` deletes the selected cluster and its local volumes**, including sessions, monitoring data, indexed logs and Vector checkpoints. The registry and its Docker volume survive. Clusters using the same registry port share the images.
+**`make kind_destroy` deletes the selected cluster and its local volumes**, including sessions, monitoring data, indexed logs and Vector checkpoints. The writable registry, public image caches and their Docker volumes survive. Clusters using the same registry port share local builds.

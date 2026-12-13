@@ -39,7 +39,7 @@ if [ -n "$$CODEX_HOST_DIR" ]; then \
 fi
 endef
 
-.PHONY: kind_create kind_cluster kind_config kind_use_context kind_registry envoy_apply kind_destroy worker_push coordinator_install
+.PHONY: kind_create kind_cluster kind_config kind_use_context kind_cache kind_registry envoy_apply kind_destroy worker_push coordinator_install
 .PHONY: monitoring_apply alertmanager_check alertmanager_apply logging_apply
 
 kind_create: monitoring_apply logging_apply
@@ -72,7 +72,10 @@ kind_cluster:
 kind_use_context:
 	kind export kubeconfig --name "$(CLUSTER_NAME)" --kubeconfig "$$HOME/.kube/config"
 
-kind_registry: kind_cluster
+kind_cache: kind_cluster
+	sh kind/image-cache.sh "$(CLUSTER_NAME)"
+
+kind_registry: kind_cache
 	sh kind/registry.sh "$(CLUSTER_NAME)" "$(REGISTRY_PORT)" "$(KIND_KUBECONFIG)"
 
 envoy_apply: kind_registry
