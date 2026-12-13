@@ -5,8 +5,8 @@ from contextlib import suppress
 import logging
 from uuid import uuid4
 
-from agents import PROVIDERS
-from events import EventStream
+from .agents import PROVIDERS
+from .events import EventStream
 
 
 class TurnConflict(Exception):

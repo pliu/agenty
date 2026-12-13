@@ -21,14 +21,16 @@ Session state belongs in `session`. Keep Kubernetes types in `runtime/kubernetes
 
 ## Worker
 
+The [worker package](worker/src/agenty_worker) and [tests](worker/tests) have separate source trees. [pyproject.toml](worker/pyproject.toml) defines the package and its dependencies.
+
 | Module | Responsibility |
 | --- | --- |
-| [main.py](worker/main.py) | Read environment settings, prepare the workspace, select the provider and report the final outcome. |
-| [server.py](worker/server.py) | aiohttp routes, request validation, optional bearer authentication, streaming responses and server shutdown. |
-| [worker.py](worker/worker.py) | Agent lifetime, turn admission, duplicate delivery, pending questions and approvals. Implements the provider's host callbacks. |
-| [events.py](worker/events.py) | Record events, encode SSE frames, manage bounded replay and disconnect slow subscribers. |
-| [history.py](worker/history.py) | SQLite transcript, snapshots, run receipts and recovery of interrupted turns. |
-| [agents](worker/agents) | Provider registry, host protocol, Claude SDK and Codex app-server adapters. |
+| [`__main__.py`](worker/src/agenty_worker/__main__.py) | Read environment settings, prepare the workspace, select the provider and report the final outcome. |
+| [server.py](worker/src/agenty_worker/server.py) | aiohttp routes, request validation, optional bearer authentication, streaming responses and server shutdown. |
+| [worker.py](worker/src/agenty_worker/worker.py) | Agent lifetime, turn admission, duplicate delivery, pending questions and approvals. Implements the provider's host callbacks. |
+| [events.py](worker/src/agenty_worker/events.py) | Record events, encode SSE frames, manage bounded replay and disconnect slow subscribers. |
+| [history.py](worker/src/agenty_worker/history.py) | SQLite transcript, snapshots, run receipts and recovery of interrupted turns. |
+| [agents](worker/src/agenty_worker/agents) | Provider registry, host protocol, Claude SDK and Codex app-server adapters. |
 
 ## Browser
 
@@ -43,7 +45,7 @@ The UI uses native ES modules and requires no build step. [app.js](orchestrator/
 
 ### Add an agent
 
-1. Implement [Agent](worker/agents/base.py) and register the class in [PROVIDERS](worker/agents/__init__.py). Use `prepare_state` for provider-specific files. Keep provider messages and SDK details in the adapter.
+1. Implement [Agent](worker/src/agenty_worker/agents/base.py) and register the class in [PROVIDERS](worker/src/agenty_worker/agents/__init__.py). Use `prepare_state` for provider-specific files. Keep provider messages and SDK details in the adapter.
 2. Install any required SDK or CLI in the [worker image](worker/Dockerfile). Provide credentials at runtime.
 3. Register the same ID, a display name and a pod configuration function in [providers.go](orchestrator/internal/runtime/kubernetes/providers.go). Add any needed chart settings and verify credential isolation.
 4. Rebuild both images. `GET /api/providers` drives the UI picker and the API validates against the same registry. Check that the worker image supports every advertised ID.
@@ -72,8 +74,8 @@ Create a Python environment once, then run the worker suite.
 ```sh
 cd agenty/worker
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python -m unittest
+.venv/bin/python -m pip install -e .
+.venv/bin/python -m unittest discover -s tests
 ```
 
 For a live check, follow the [coordinator installation guide](orchestrator/README.md). Verify that both providers appear, an interactive session resumes after stop and start, and a one-shot worker exits while its session PVC remains. Live prompts use the configured provider account.

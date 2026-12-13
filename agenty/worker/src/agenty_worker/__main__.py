@@ -5,10 +5,10 @@ from pathlib import Path
 
 from aiohttp import web
 
-from agents import PROVIDERS
-from history import History
-from server import create_app
-from worker import Worker
+from .agents import PROVIDERS
+from .history import History
+from .server import create_app
+from .worker import Worker
 
 
 def main():

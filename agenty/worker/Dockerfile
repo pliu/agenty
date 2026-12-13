@@ -11,17 +11,17 @@ RUN npm install --global --no-audit --no-fund \
 
 RUN install -d -o node -g node /workspace
 
-COPY requirements.txt /opt/agent-worker/requirements.txt
-# The npm-installed Claude CLI is already on PATH.
-RUN python3 -m venv /opt/agent-worker/venv \
-    && /opt/agent-worker/venv/bin/pip install --no-cache-dir --no-binary claude-agent-sdk \
-        -r /opt/agent-worker/requirements.txt
-COPY agents/ /opt/agent-worker/agents/
-COPY events.py history.py main.py server.py worker.py /opt/agent-worker/
-
+WORKDIR /opt/agent-worker
+RUN python3 -m venv venv
 ENV DISABLE_AUTOUPDATER=1 \
     PATH="/opt/agent-worker/venv/bin:$PATH"
+
+COPY pyproject.toml ./
+COPY src/ ./src/
+# The npm-installed Claude CLI is already on PATH.
+RUN python -m pip install --no-cache-dir --no-binary claude-agent-sdk .
+
 USER node
 WORKDIR /workspace
 
-CMD ["python", "/opt/agent-worker/main.py"]
+CMD ["python", "-I", "-m", "agenty_worker"]

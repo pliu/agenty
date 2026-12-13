@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agenty-worker"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "aiohttp>=3.12,<4",
+    "claude-agent-sdk>=0.2,<1",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]

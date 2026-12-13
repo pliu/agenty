@@ -1,5 +1,5 @@
-claude-credential
-__pycache__/
+*
+!pyproject.toml
+!src/
+src/*.egg-info/
 **/__pycache__/
-
-.venv/

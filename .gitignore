@@ -46,3 +46,5 @@ claude-credential
 # Python bytecode and local dependencies
 __pycache__/
 .venv/
+/agenty/worker/build/
+/agenty/worker/src/*.egg-info/

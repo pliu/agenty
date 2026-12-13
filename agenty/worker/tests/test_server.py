@@ -8,9 +8,9 @@ from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from claude_agent_sdk import ResultMessage
 
-from history import History
-from server import create_app
-from worker import Worker
+from agenty_worker.history import History
+from agenty_worker.server import create_app
+from agenty_worker.worker import Worker
 
 
 class WorkerTests(unittest.IsolatedAsyncioTestCase):

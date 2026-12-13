@@ -7,8 +7,8 @@ import signal
 
 from aiohttp import web
 
-from events import CursorExpired
-from worker import AgentRejected, TurnConflict
+from .events import CursorExpired
+from .worker import AgentRejected, TurnConflict
 
 
 def create_app(worker, token):

@@ -4,9 +4,9 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from agents import PROVIDERS
-from events import CursorExpired, EventStream
-from history import History
+from agenty_worker.agents import PROVIDERS
+from agenty_worker.events import CursorExpired, EventStream
+from agenty_worker.history import History
 
 
 class ModuleTests(unittest.TestCase):
