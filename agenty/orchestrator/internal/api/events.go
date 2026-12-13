@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,16 +15,16 @@ import (
 // Slow subscribers resynchronize from a snapshot instead of blocking writers.
 type Updates struct {
 	mu        sync.Mutex
-	listeners map[chan string]struct{}
+	listeners map[chan update]struct{}
 }
 
-func (u *Updates) subscribe() (<-chan string, func()) {
+func (u *Updates) subscribe() (<-chan update, func()) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.listeners == nil {
-		u.listeners = make(map[chan string]struct{})
+		u.listeners = make(map[chan update]struct{})
 	}
-	ch := make(chan string, 64)
+	ch := make(chan update, 64)
 	u.listeners[ch] = struct{}{}
 	return ch, func() {
 		u.mu.Lock()
@@ -42,12 +43,41 @@ func (u *Updates) Reset() {
 	}
 }
 
-func (u *Updates) Publish(id string) {
+type update struct {
+	kind  string
+	value any
+}
+
+// A single listener serializes changes per API replica. Capture the audience
+// before reading so a new subscriber cannot receive a pre-snapshot lookup.
+func (u *Updates) Publish(ctx context.Context, svc *session.Service, id string) {
+	u.mu.Lock()
+	audience := make([]chan update, 0, len(u.listeners))
+	for ch := range u.listeners {
+		audience = append(audience, ch)
+	}
+	u.mu.Unlock()
+	if len(audience) == 0 {
+		return
+	}
+	call, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	s, err := svc.Summary(call, id)
+	event := update{"session", s}
+	if errors.Is(err, session.ErrNotFound) {
+		event = update{"removed", id}
+	} else if err != nil {
+		u.Reset()
+		return
+	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	for ch := range u.listeners {
+	for _, ch := range audience {
+		if _, ok := u.listeners[ch]; !ok {
+			continue
+		}
 		select {
-		case ch <- id:
+		case ch <- event:
 		default:
 			delete(u.listeners, ch)
 			close(ch)
@@ -76,7 +106,7 @@ func (a *App) sessionEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		return controller.Flush() == nil
 	}
-	if !send("snapshot", sessionSnapshot(items)) {
+	if !send("snapshot", items) {
 		return
 	}
 	ticker := time.NewTicker(15 * time.Second)
@@ -89,16 +119,8 @@ func (a *App) sessionEvents(w http.ResponseWriter, r *http.Request) {
 			if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil || controller.Flush() != nil {
 				return
 			}
-		case id, ok := <-updates:
-			if !ok {
-				return
-			}
-			sess, err := a.Sessions.Get(r.Context(), id)
-			if errors.Is(err, session.ErrNotFound) {
-				if !send("removed", id) {
-					return
-				}
-			} else if err != nil || !send("session", sessionForAPI(sess)) {
+		case event, ok := <-updates:
+			if !ok || !send(event.kind, event.value) {
 				return
 			}
 		}

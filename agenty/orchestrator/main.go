@@ -22,6 +22,7 @@ import (
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime/kubernetes"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/storage/postgres"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/turns"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/worker"
 )
 
@@ -75,26 +76,28 @@ func run() error {
 	defer func() { stop(); group.Wait() }()
 	var apiReady, controllerReady atomic.Bool
 	var public http.Handler
-	var reports session.Store
+
 	if *role != "controller" {
 		measured := monitor.Store(store)
-		sessions := session.New(measured, nil)
+		sessions := session.New(measured)
 		sessions.OnTransition = monitor.Transition
 		updates := &api.Updates{}
 		group.Go(func() {
-			err := store.Listen(ctx, nil, updates.Publish, func() {
+			err := store.Listen(ctx, nil, func(id string) { updates.Publish(ctx, sessions, id) }, func(ok bool) {
 				updates.Reset()
-				apiReady.Store(true)
+				apiReady.Store(ok)
 			})
 			if ctx.Err() == nil {
 				log.Printf("API listener stopped: %v", err)
 				stop()
 			}
 		})
-		directory := runtime.StoredDirectory{Catalog: kubernetes.Providers(), Synced: apiReady.Load}
+		directory := runtime.StoredDirectory{Catalog: kubernetes.Providers(), Synced: func() bool { return apiReady.Load() && (*role != "all" || controllerReady.Load()) }}
 		app := api.App{Sessions: sessions, Runtime: directory, Worker: client, Updates: updates}
-		public = app.Handler()
-		reports = measured
+		mux := http.NewServeMux()
+		mux.HandleFunc("POST /internal/turns/{id}", turns.Handler(measured, monitor.Record))
+		mux.Handle("/", app.Handler())
+		public = mux
 	}
 	if *role != "api" {
 		config, err := kubernetes.ConfigFromEnv()
@@ -105,7 +108,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		manager, err := coordination.New(config.Namespace, config.CoordinatorService, os.Getenv("POD_NAME"), os.Getenv("POD_UID"))
+		manager, err := coordination.New(config.Namespace, config.LeaseGroup, os.Getenv("POD_NAME"), os.Getenv("POD_UID"))
 		if err != nil {
 			return err
 		}
@@ -123,7 +126,7 @@ func run() error {
 		public = probes
 	}
 
-	handler := monitor.Handler(reports, public)
+	handler := monitor.Handler(public)
 	server := &http.Server{
 		Addr: listen,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

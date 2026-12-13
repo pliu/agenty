@@ -5,3 +5,20 @@
 {{- define "agenty-coordinator.postgresSecret" -}}
 {{- .Values.postgres.existingSecret | default (printf "%s-postgres" .Release.Name) -}}
 {{- end -}}
+
+{{- define "agenty-coordinator.service" -}}
+apiVersion: v1
+kind: Service
+metadata:
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/path: /metrics
+  name: {{ . }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ . }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+{{- end -}}

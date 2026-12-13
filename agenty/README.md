@@ -21,6 +21,8 @@ make coordinator_install
 
 Make [creates or reuses the cluster](../kind/README.md#create-or-reuse-a-cluster), selects its kubectl context, builds and publishes both images, and installs or upgrades PostgreSQL, API servers and controllers with Helm. Open [Agenty](http://127.0.0.1:8080/agenty/) or the URL printed by Make. Existing workers pick up the new image on their next start.
 
+For coordinator-only changes on an existing installation, run `make coordinator_upgrade`. It builds and pushes the coordinator and upgrades the chart using the existing worker image. It skips the kind, monitoring and logging setup. Run `make coordinator_install` when worker code changes.
+
 ## Use a session
 
 Select a provider, choose a mode, optionally enter a model, and click **New session**.

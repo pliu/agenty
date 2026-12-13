@@ -1,13 +1,13 @@
 import asyncio
-import json
 import os
 from pathlib import Path
 
 from .base import Agent
+from .rpc import JsonRPC
 from .usage import CodexUsage, codex_error
 
 
-class CodexAgent(Agent):
+class CodexAgent(Agent, JsonRPC):
     @staticmethod
     def prepare_state(state_dir: Path) -> None:
         home = Path(os.environ["CODEX_HOME"])
@@ -21,14 +21,19 @@ class CodexAgent(Agent):
         super().__init__(worker, model)
         self.thread_id = None
         self.usage = CodexUsage()
-        self.next_id = 0
-        self.calls = {}
-        self.requests = {}
+        self.init_rpc()
         self.turn_id = None
         self.turns_started = 0
         self.streamed_message_ids = set()
         self.final_answer = None
         self.unphased_answer = None
+
+    async def initialize(self):
+        await self.call("initialize", {
+            "clientInfo": {"name": "agenty_worker", "version": "0.1.0"},
+            "capabilities": {"experimentalApi": True},
+        })
+        await self.write({"method": "initialized"})
 
     async def run(self):
         self.process = await asyncio.create_subprocess_exec(
@@ -37,11 +42,7 @@ class CodexAgent(Agent):
         )
         reader = asyncio.create_task(self.read_events())
         try:
-            await self.call("initialize", {
-                "clientInfo": {"name": "agenty_worker", "version": "0.1.0"},
-                "capabilities": {"experimentalApi": True},
-            })
-            await self.write({"method": "initialized"})
+            await self.initialize()
             params = {
                 "cwd": os.getcwd(),
                 "sandbox": "danger-full-access" if self.worker.policy == "bypass" else "workspace-write",
@@ -72,47 +73,20 @@ class CodexAgent(Agent):
                     self.process.kill()
                     await self.process.wait()
 
-    async def write(self, message):
-        self.process.stdin.write(json.dumps(message).encode() + b"\n")
-        await self.process.stdin.drain()
-
-    async def call(self, method, params):
-        self.next_id += 1
-        request_id = self.next_id
-        future = asyncio.get_running_loop().create_future()
-        self.calls[request_id] = future
-        try:
-            await self.write({"id": request_id, "method": method, "params": params})
-            return await asyncio.wait_for(future, timeout=30)
-        finally:
-            self.calls.pop(request_id, None)
-
-    async def read_events(self):
-        try:
-            async for line in self.process.stdout:
-                message = json.loads(line)
-                method = message.get("method")
-                params = message.get("params", {})
-                request_id = message.get("id")
-                if method is not None and request_id is not None:
-                    task = asyncio.create_task(self.handle_request(request_id, method, params))
-                    self.requests[request_id] = task
-                elif request_id is not None:
-                    future = self.calls.get(request_id)
-                    if future and not future.done():
-                        if "error" in message:
-                            future.set_exception(RuntimeError(message["error"]["message"]))
-                        else:
-                            future.set_result(message.get("result"))
-                else:
-                    self.notification(method, params)
-        finally:
-            for future in self.calls.values():
-                if not future.done():
-                    future.set_exception(RuntimeError("Codex connection closed"))
-
     def notification(self, method, params):
         if self.thread_id and params.get("threadId", self.thread_id) != self.thread_id:
+            return
+        # Never let delayed messages close or charge a subsequent turn.
+        if method == "turn/started":
+            if self.turn_id is not None or self.worker.turn_id is None:
+                return
+        elif method == "turn/completed":
+            if not self.turn_id or params["turn"]["id"] != self.turn_id:
+                return
+        elif params.get("turnId") is not None and params["turnId"] != self.turn_id:
+            if self.turn_id or method != "thread/tokenUsage/updated":
+                return
+        if method and method.startswith("item/") and not self.turn_id:
             return
         metrics = self.worker.metrics
         if method == "turn/started":
@@ -172,6 +146,9 @@ class CodexAgent(Agent):
 
     async def handle_request(self, request_id, method, params):
         try:
+            if not self.turn_id or params.get("threadId", self.thread_id) != self.thread_id or params.get("turnId", self.turn_id) != self.turn_id:
+                await self.write({"id": request_id, "error": {"code": -32602, "message": "Inactive turn"}})
+                return
             if method in {"item/commandExecution/requestApproval", "item/fileChange/requestApproval"}:
                 reply = await self.worker.ask("approval", {"tool": method.split("/")[1], "input": params})
                 result = {"decision": "accept" if reply["allow"] else "decline"}
@@ -199,6 +176,9 @@ class CodexAgent(Agent):
             # A turn/started notification can precede the RPC response. An
             # acknowledged turn is still running or has already completed.
             if self.turns_started == before:
+                # Acceptance is ambiguous. Never admit another turn on this connection.
+                self.worker.metrics.errors.add("timeout")
+                self.worker.fail_provider()
                 raise
 
     async def interrupt(self):

@@ -1,6 +1,9 @@
 package session
 
-import "errors"
+import (
+	"errors"
+	"slices"
+)
 
 const (
 	StateStarting   = "starting"
@@ -43,6 +46,7 @@ type Session struct {
 	Model            string   `json:"model,omitempty"`
 	State            string   `json:"state"`
 	DesiredState     string   `json:"desired_state"`
+	RecoveryStarted  string   `json:"-"`
 	RestartCount     int      `json:"-"`
 	Reason           string   `json:"reason,omitempty"`
 	CreatedAt        string   `json:"created_at"`
@@ -56,14 +60,42 @@ type Session struct {
 
 // A run owns one worker lifetime. Its turns and responses live on the worker volume.
 type Run struct {
-	ID         string `json:"id"`
-	Status     string `json:"status"`
-	StartedAt  string `json:"started_at"`
-	FinishedAt string `json:"finished_at,omitempty"`
-	TurnID     int64  `json:"turn_id,omitempty"`
-	Address    string `json:"-"`
-	WorkerID   string `json:"-"`
-	Key        string `json:"-"`
-	Digest     string `json:"-"`
-	Pending    string `json:"-"`
+	ID         string    `json:"id"`
+	Status     RunStatus `json:"status"`
+	StartedAt  string    `json:"started_at"`
+	FinishedAt string    `json:"finished_at,omitempty"`
+	TurnID     int64     `json:"turn_id,omitempty"`
+	Address    string    `json:"-"`
+	WorkerID   string    `json:"-"`
+	Key        string    `json:"-"`
+	Digest     string    `json:"-"`
+	Pending    string    `json:"-"`
+}
+
+type RunStatus string
+
+const (
+	RunStarting      RunStatus = "starting"
+	RunQueued        RunStatus = "queued"
+	RunDispatching   RunStatus = "dispatching"
+	RunRunning       RunStatus = "running"
+	RunFailed        RunStatus = "failed"
+	RunInterrupted   RunStatus = "interrupted"
+	RunCancelled     RunStatus = "cancelled"
+	RunCompleted     RunStatus = "completed"
+	RunIdle          RunStatus = "idle"
+	RunStartupFailed RunStatus = "startup_failed"
+)
+
+func ActiveStates() []string {
+	return []string{StateStarting, StateRecovering, StateStopping, StateDeleting, StateReady}
+}
+func (s Session) Active() bool { return slices.Contains(ActiveStates(), s.State) }
+
+// CostUpdate carries either a provider session total or an incremental turn
+// estimate. A missing price is different from a known zero-cost turn.
+type CostUpdate struct {
+	NanoUSD    *int64
+	Cumulative bool
+	Partial    bool
 }

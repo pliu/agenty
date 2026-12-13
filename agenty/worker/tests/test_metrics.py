@@ -9,6 +9,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from claude_agent_sdk import AssistantMessage, ResultMessage, ToolResultBlock, ToolUseBlock
 
+from agenty_worker.agents import PROVIDERS
 from agenty_worker.history import History
 from agenty_worker.metrics import Reporter
 from agenty_worker.worker import Worker
@@ -23,6 +24,30 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         worker = Worker(provider, kwargs.pop("model", None), history, **kwargs)
         worker.ready()
         return worker
+
+    async def test_coordinator_contract(self):
+        fixture = Path(__file__).resolve().parents[2] / "contracts" / "worker.json"
+        contract = json.loads(fixture.read_text())
+        self.assertEqual(sorted(PROVIDERS), contract["providers"])
+        worker = self.worker(model="gpt-6.2-sol")
+        with patch("agenty_worker.metrics.time") as clock:
+            clock.monotonic.return_value = 0
+            worker.start_turn("private")
+            agent = worker.agent
+            agent.notification("turn/started", {"turn": {"id": "t"}})
+            counts = {"inputTokens": 11, "cachedInputTokens": 2, "cacheWriteInputTokens": 1,
+                      "outputTokens": 4, "reasoningOutputTokens": 1}
+            agent.notification("thread/tokenUsage/updated", {
+                "turnId": "t", "tokenUsage": {"total": counts, "last": counts}})
+            worker.metrics.tool_start("tool", "commandExecution")
+            clock.monotonic.return_value = 1
+            worker.metrics.text()
+            worker.metrics.tool_end("tool", "completed")
+            agent.notification("error", {"error": {"codexErrorInfo": "rateLimitExceeded"}})
+            clock.monotonic.return_value = 2
+            for outcome in contract["outcomes"]:
+                report = dict(worker.metrics.report(7, outcome), run_id="run", worker_id="pod")
+                self.assertEqual(report, dict(contract["report"], outcome=outcome))
 
     async def test_overlapping_input_wait_is_subtracted_once(self):
         worker = self.worker()
@@ -77,6 +102,18 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         agent.notification("turn/started", {"turn": {"id": "b"}})
         usage({"inputTokens": 1073, "cachedInputTokens": 12, "outputTokens": 23, "reasoningOutputTokens": 8}, {})
         self.assertEqual(worker.metrics.tokens, {"gpt-test": {"input": 3}})
+
+    async def test_codex_missing_usage_and_explicit_zero(self):
+        for last, expected in [({}, {}), ({"inputTokens": 0, "outputTokens": 0},
+                                          {"gpt-test": {"input": 0, "output": 0}})]:
+            worker = self.worker(model="gpt-test")
+            worker.start_turn("task")
+            agent = worker.agent
+            agent.notification("turn/started", {"turn": {"id": "t"}})
+            agent.notification("thread/tokenUsage/updated", {
+                "turnId": "t", "tokenUsage": {"total": last, "last": last},
+            })
+            self.assertEqual(worker.metrics.report(1, "completed")["tokens"], expected)
 
     async def test_claude_resumed_snapshot_and_repeated_blocks(self):
         worker = self.worker("claude")

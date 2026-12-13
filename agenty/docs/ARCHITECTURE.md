@@ -59,6 +59,7 @@ stateDiagram-v2
     recovering --> stopping: Stop
     ready --> stopping: Stop or one-shot exit
     starting --> stopping: Stop
+    failed --> starting: Retry after correcting setup
     failed --> stopping: Stop
     stopping --> stopped: Worker gone
     stopped --> deleting: Delete
@@ -71,6 +72,8 @@ The diagram shows typical paths. A session can have only one active run. The coo
 
 When an interactive worker disappears or exits while the target is `running`, the coordinator records the interrupted run and enters `recovering`. It waits for the previous pod to disappear before starting a new run on the same volume. The adapter resumes saved provider state. The worker marks unfinished turns interrupted and cancels pending approvals. It never resubmits the prompt.
 
+A provider crash ends the worker process. An interactive worker that remains unready for 30 seconds also enters recovery. If a Codex start request times out before the adapter can establish whether it was accepted, the worker retires the connection before another prompt can be submitted. Late messages for a different provider turn are ignored. Startup timeouts and permanent setup errors retire the verified pod and retain the session volume.
+
 The first replacement is immediate. Repeated short-lived runs trigger exponential backoff from two seconds to one minute. A run lasting at least a minute resets the delay on its next interruption. The recovery state and delay survive a coordinator restart. An explicit Stop or Delete supersedes recovery. Resource identity mismatches and permanent provisioning errors still require intervention.
 
 ### One-shot dispatch
@@ -81,13 +84,15 @@ The first replacement is immediate. Repeated short-lived runs trigger exponentia
 4. The worker records the turn before handing it to the agent. A retry with the same key and text returns the same turn ID. The coordinator clears the pending text when it records that receipt.
 5. The worker records the result and reports its outcome through the container termination message. The controller records the outcome, removes the pod and returns the session to `stopped`.
 
+Every delivery attempt checks the current revision, run, worker UID, address and controller fence under a session row lock. Stop or Delete committed first prevents delivery. An in-flight admission holds the lock for up to three seconds. After admission, Stop terminates the worker and cannot undo external effects. A pending prompt that reaches the worker idle timeout ends the run as failed.
+
 The coordinator retains a digest for checking client retries. A lost one-shot worker ends the run as interrupted. Because external tool calls may already have taken effect, only a new submission can start another run.
 
 ## Consistency and streaming
 
 - A session update and the associated run change commit together. A stale revision cannot overwrite a newer stop or delete request.
-- Kubernetes resource names are reusable. The runtime checks session labels and recorded UIDs, applies UID preconditions to deletes, and rejects a missing or replaced session volume on restart.
-- The coordinator sends `Agenty-Worker-UID` to guard against a recycled pod IP. A mismatched worker rejects the request. Client authentication is separate from this routing check.
+- Kubernetes resource names are reusable. The runtime checks session and run labels plus recorded UIDs, applies UID preconditions to deletes, and rejects a missing or replaced session volume on restart.
+- The coordinator sends `Agenty-Worker-UID` to guard against a recycled pod IP. A mismatched worker rejects the request. On a one-shot routing conflict the controller reads the pod directly from Kubernetes. A corrected address is eligible only for the same verified run and UID. A pod left over from a finished run can be removed only when the recorded UID matches. Unknown identities require operator intervention. Client authentication is separate from this routing check.
 - The browser subscribes separately to [session updates](../orchestrator/README.md#session-api) and the selected [worker's conversation stream](../worker/README.md#stream-a-conversation). This lets the sidebar stay live while workers come and go.
 
 ## Deployment boundaries

@@ -26,7 +26,7 @@ func TestQueuedRunSurvivesRestartAndLostAcknowledgment(t *testing.T) {
 	ctx := context.Background()
 	dsn := testdb.URL(t)
 	db := database(t, dsn)
-	s := session.New(db, nil)
+	s := session.New(db)
 	sess, err := s.Create(ctx, session.Options{Provider: "codex", Mode: session.ModeOneShot, Title: "example"}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +57,7 @@ func TestQueuedRunSurvivesRestartAndLostAcknowledgment(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	app.Sessions = session.New(database(t, dsn), nil)
+	app.Sessions = session.New(database(t, dsn))
 	get := func() session.Session {
 		t.Helper()
 		current, err := app.Sessions.Get(ctx, sess.ID)
@@ -138,14 +138,14 @@ func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { re
 func TestOtherReplicaProxiesByPersistedIdentity(t *testing.T) {
 	ctx := t.Context()
 	dsn := testdb.URL(t)
-	svc := session.New(database(t, dsn), nil)
+	svc := session.New(database(t, dsn))
 	s, err := svc.Create(ctx, session.Options{Provider: "claude", Mode: session.ModeInteractive}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	client := worker.New()
 	defer client.Transport.CloseIdleConnections()
-	api := App{Sessions: session.New(database(t, dsn), nil), Runtime: runtime.StoredDirectory{}, Worker: client}
+	api := App{Sessions: session.New(database(t, dsn)), Runtime: runtime.StoredDirectory{}, Worker: client}
 	client.Transport.RegisterProtocol("http", roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.Header.Get("Agenty-Worker-UID") != "pod-a" || req.URL.Host != "127.0.0.1:8080" {
 			t.Fatal("stale endpoint")
@@ -172,4 +172,29 @@ func TestOtherReplicaProxiesByPersistedIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("/messages", 409)
+}
+
+func TestOneShotOnlyUsesDurableSubmission(t *testing.T) {
+	svc := session.New(database(t, testdb.URL(t)))
+	s, err := svc.Create(t.Context(), session.Options{Provider: "codex", Mode: session.ModeOneShot}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := (&App{Sessions: svc}).Handler()
+	old := httptest.NewRecorder()
+	h.ServeHTTP(old, httptest.NewRequest("DELETE", "/api/sessions/"+s.ID, nil))
+	if old.Code != http.StatusMethodNotAllowed {
+		t.Fatal(old.Code)
+	}
+	for _, path := range []string{"/start", "/messages"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", "/api/sessions/"+s.ID+path, nil))
+		if w.Code != http.StatusConflict {
+			t.Fatal(path, w.Code)
+		}
+	}
+	s, err = svc.Get(t.Context(), s.ID)
+	if err != nil || s.Run.ID != "" || s.State != session.StateStopped {
+		t.Fatal(s, err)
+	}
 }

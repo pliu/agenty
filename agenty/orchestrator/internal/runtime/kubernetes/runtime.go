@@ -32,7 +32,7 @@ func podSelector(shards []int) string {
 	for i, v := range shards {
 		ids[i] = strconv.Itoa(v)
 	}
-	return managedLabel + ",agenty.local/shard in (" + strings.Join(ids, ",") + ")"
+	return managedLabel + "," + shardLabel + " in (" + strings.Join(ids, ",") + ")"
 }
 
 func New(config Config, shards []int, changed func(string)) (*Runtime, error) {
@@ -95,18 +95,26 @@ func (a *Runtime) Observe(ctx context.Context, sess session.Session) (*runtime.W
 		return nil, err
 	}
 	// Confirm cache misses and identity changes before acting on them.
-	if pod == nil || sess.Run.WorkerID == "" || !matchingPod(pod, sess) ||
+	if pod == nil || sess.Run.WorkerID == "" || sess.Run.Status == session.RunDispatching || !matchingPod(pod, sess) ||
 		sess.State == session.StateRecovering || sess.State == session.StateStopping || sess.State == session.StateDeleting {
-		pod, err = a.pods.Get(ctx, podName(sess.ID), metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, err
-		}
+		return a.Refresh(ctx, sess)
+	}
+	return describe(pod), nil
+}
+
+func (a *Runtime) Refresh(ctx context.Context, sess session.Session) (*runtime.Worker, error) {
+	pod, err := a.pods.Get(ctx, podName(sess.ID), metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	if pod.Labels[managedLabel] != sess.ID {
 		return nil, runtime.ErrForeignWorker
+	}
+	if run := podRun(pod); run == "" || run != sess.Run.ID {
+		return nil, &runtime.OtherRun{RunID: run, UID: string(pod.UID)}
 	}
 	if sess.Run.WorkerID != "" && !matchingPod(pod, sess) {
 		return nil, runtime.ErrIdentity
@@ -161,9 +169,9 @@ func describe(pod *core.Pod) *runtime.Worker {
 		if exit := status.State.Terminated; status.Name == "worker" && exit != nil {
 			worker.Outcome = "interrupted"
 			if exit.ExitCode == 0 {
-				switch exit.Message {
-				case "completed", "failed", "idle", "startup_failed":
-					worker.Outcome = exit.Message
+				switch session.RunStatus(exit.Message) {
+				case session.RunCompleted, session.RunFailed, session.RunIdle, session.RunStartupFailed:
+					worker.Outcome = session.RunStatus(exit.Message)
 				}
 			}
 		}
@@ -213,6 +221,26 @@ func podState(pod *core.Pod) (string, string) {
 	return session.StateStarting, ""
 }
 
+// Older pods had only the immutable worker environment. Accept it for
+// upgrades, but never accept a conflicting label and environment.
+func podRun(pod *core.Pod) string {
+	label := pod.Labels[runLabel]
+	for _, c := range pod.Spec.Containers {
+		if c.Name != "worker" {
+			continue
+		}
+		for _, env := range c.Env {
+			if env.Name == "WORKER_RUN_ID" {
+				if label != "" && label != env.Value {
+					return ""
+				}
+				return env.Value
+			}
+		}
+	}
+	return label
+}
+
 func matchingPod(pod *core.Pod, sess session.Session) bool {
-	return pod.UID == types.UID(sess.Run.WorkerID) && pod.Labels[managedLabel] == sess.ID
+	return sess.Run.ID != "" && podRun(pod) == sess.Run.ID && pod.UID == types.UID(sess.Run.WorkerID) && pod.Labels[managedLabel] == sess.ID
 }

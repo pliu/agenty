@@ -21,7 +21,7 @@ The coordinator stores a running USD estimate for each session alongside its met
 Stopping or replacing a worker preserves the total. Deleting the session removes it. Prometheus keeps aggregate token counters by model and token type.
 
 - Claude workers forward the [SDK's cumulative USD estimate](https://code.claude.com/docs/en/agent-sdk/cost-tracking). This includes restored spend on resume. The coordinator uses the highest reported total and marks a lower reading partial.
-- Codex workers report disjoint token counts. The coordinator prices each turn using the resolved models and the [rate table](../orchestrator/internal/session/cost.go). Rates use [standard short-context API pricing](https://developers.openai.com/api/docs/pricing), with 30-minute cache writes where supported, and output pricing for reasoning tokens. Unknown rates leave a partial estimate. Update the table and rebuild the coordinator when prices change. Stored amounts keep their original rates.
+- Codex workers report disjoint token counts. The coordinator prices each turn using the resolved models and the [rate table](../orchestrator/internal/pricing/cost.go). Rates use [standard short-context API pricing](https://developers.openai.com/api/docs/pricing), with 30-minute cache writes where supported, and output pricing for reasoning tokens. An explicit zero token count costs zero. Missing counts or nonzero tokens without a known price mark the estimate partial. Previously priced spend remains visible. A session without any priced usage shows “Cost unavailable” after an incomplete report. Update the table and rebuild the coordinator when prices change. Stored amounts keep their original rates.
 
 Use estimates to compare workloads. Actual subscription charges, special service tiers, long-context adjustments and separate tool fees can differ. An abrupt worker loss or exhausted delivery retries can leave unreported usage out of the estimate. Earlier Codex turns cannot be reconstructed from aggregate Prometheus counters.
 
@@ -50,7 +50,7 @@ Claude reports cumulative usage by model. The first turn after resuming uses ded
 | `agenty_worker_startup_duration_seconds` | Start request to first readiness by provider and mode. |
 | `agenty_worker_startup_failures_total` | Failed startup attempts by provider and reason. |
 | `agenty_worker_restarts_total` | Automatic replacements after interruption by provider and reason. |
-| `agenty_worker_recovery_duration_seconds` | Observed interruption to replacement readiness, including retry delays. |
+| `agenty_worker_recovery_duration_seconds` | Observed interruption to replacement readiness, including retry delays across controller handoffs. |
 | `agenty_reconcile_queue_depth` | Sessions awaiting a consumer, excluding delayed retries and active work. |
 | `agenty_reconcile_duration_seconds`, `agenty_reconcile_errors_total`, `agenty_reconcile_retries_total` | Processing time, failed attempts and retries processed. |
 | `agenty_storage_operation_duration_seconds`, `agenty_storage_errors_total` | Store latency and unexpected failures by operation. |

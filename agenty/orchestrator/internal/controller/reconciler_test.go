@@ -32,6 +32,9 @@ type memoryRuntime struct {
 func (m *memoryRuntime) Observe(context.Context, session.Session) (*runtime.Worker, error) {
 	return m.worker, nil
 }
+func (m *memoryRuntime) Refresh(context.Context, session.Session) (*runtime.Worker, error) {
+	return m.worker, nil
+}
 func (m *memoryRuntime) EnsureVolume(context.Context, session.Session) (string, error) {
 	m.volume = "saved"
 	return m.volume, nil
@@ -53,7 +56,7 @@ func (m *memoryRuntime) DeleteState(context.Context, session.Session) (bool, err
 func TestCompletedOneShotRetainsVolume(t *testing.T) {
 	store := &record{current: session.Session{ID: "s", Mode: session.ModeOneShot, State: session.StateStarting, Run: session.Run{ID: "run"}}}
 	workers := &memoryRuntime{}
-	r := Reconciler{Sessions: session.New(store, nil), Runtime: workers}
+	r := Reconciler{Sessions: session.New(store), Runtime: workers}
 	reconcile := func() {
 		t.Helper()
 		if err := r.Reconcile(t.Context(), store.current); err != nil {
@@ -80,7 +83,7 @@ func TestLostWorkerNeverReplaysPrompt(t *testing.T) {
 			DesiredState: session.DesiredRunning, VolumeID: "saved",
 			Run: session.Run{ID: "run", WorkerID: "lost", Pending: "task"}}}
 		workers := &memoryRuntime{volume: "saved"}
-		r := Reconciler{Sessions: session.New(store, nil), Runtime: workers}
+		r := Reconciler{Sessions: session.New(store), Runtime: workers}
 		for range 4 {
 			if err := r.Reconcile(t.Context(), store.current); err != nil {
 				t.Fatal(err)
@@ -104,7 +107,7 @@ func TestRecoveryWaitsForPodAndBacksOffRepeatedFailures(t *testing.T) {
 	store := &record{current: session.Session{ID: "s", Mode: session.ModeInteractive, State: session.StateReady,
 		DesiredState: session.DesiredRunning, VolumeID: "saved", Run: session.Run{ID: "old", WorkerID: "dying"}}}
 	workers := &memoryRuntime{worker: &runtime.Worker{ID: "dying", Deleting: true}}
-	r := Reconciler{Sessions: session.New(store, nil), Runtime: workers}
+	r := Reconciler{Sessions: session.New(store), Runtime: workers}
 	reconcile := func() {
 		t.Helper()
 		if err := r.Reconcile(t.Context(), store.current); err != nil {
@@ -134,5 +137,100 @@ func TestRecoveryWaitsForPodAndBacksOffRepeatedFailures(t *testing.T) {
 	reconcile()
 	if store.current.State != session.StateReady || workers.starts != 2 {
 		t.Fatal(store.current)
+	}
+}
+
+func TestLateStartupCleansUpWithoutAdoptingReadyWorker(t *testing.T) {
+	s := session.Session{ID: "s", Mode: session.ModeInteractive, State: session.StateStarting, DesiredState: session.DesiredRunning,
+		Run: session.Run{ID: "run", WorkerID: "pod", StartedAt: time.Now().Add(-5 * time.Minute).Format(time.RFC3339Nano)}}
+	st := &record{current: s}
+	rt := &memoryRuntime{worker: &runtime.Worker{ID: "pod", State: session.StateStarting}, volume: "state"}
+	r := Reconciler{Runtime: rt, Sessions: session.New(st)}
+	if err := r.Reconcile(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	rt.worker.State = session.StateReady
+	for range 2 {
+		if err := r.Reconcile(t.Context(), st.current); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rt.worker != nil || rt.volume != "state" || st.current.State != session.StateStopped || st.current.Run.Status != session.RunFailed || st.current.Reason == "" {
+		t.Fatal(st.current, rt)
+	}
+}
+
+func TestUnreadyInteractiveWorkerRecovers(t *testing.T) {
+	s := session.Session{ID: "s", Mode: session.ModeInteractive, State: session.StateReady, DesiredState: session.DesiredRunning,
+		Run: session.Run{ID: "run", WorkerID: "pod", Address: "addr", Status: session.RunRunning}}
+	st := &record{current: s}
+	rt := &memoryRuntime{worker: &runtime.Worker{ID: "pod", State: session.StateStarting, UnreadySince: time.Now().Add(-time.Minute)}}
+	r := Reconciler{Runtime: rt, Sessions: session.New(st)}
+	if err := r.Reconcile(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	if st.current.State != session.StateRecovering || st.current.Run.Address != "" || st.current.RecoveryStarted == "" {
+		t.Fatal(st.current)
+	}
+}
+
+func TestIdleBeforeDeliveryIsFailure(t *testing.T) {
+	s := session.Session{ID: "s", Mode: session.ModeOneShot, State: session.StateReady, DesiredState: session.DesiredRunning,
+		Run: session.Run{ID: "run", WorkerID: "pod", Status: session.RunQueued, Pending: "task", Key: "key"}}
+	st := &record{current: s}
+	rt := &memoryRuntime{worker: &runtime.Worker{ID: "pod", State: session.StateFailed, Outcome: session.RunIdle, Exited: true}}
+	r := Reconciler{Runtime: rt, Sessions: session.New(st)}
+	for range 3 {
+		if err := r.Reconcile(t.Context(), st.current); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if st.current.State != session.StateStopped || st.current.Run.Status != session.RunFailed || st.current.Reason == "" || st.current.Run.Key != "key" {
+		t.Fatal(st.current)
+	}
+}
+
+type routingConflict struct {
+	memoryRuntime
+	live             runtime.Worker
+	sends, refreshes int
+}
+
+func (rt *routingConflict) Refresh(context.Context, session.Session) (*runtime.Worker, error) {
+	rt.refreshes++
+	return &rt.live, nil
+}
+
+func (rt *routingConflict) Send(context.Context, string, string, string, string) (int64, error) {
+	rt.sends++
+	return 0, session.ErrEndpointChanged
+}
+func (st *record) WithDispatch(ctx context.Context, s session.Session, send func(context.Context) (int64, error)) (int64, error) {
+	if s.Revision != st.current.Revision {
+		return 0, nil
+	}
+	return send(ctx)
+}
+func TestWorkerConflictRevalidatesIdentityBeforeRetry(t *testing.T) {
+	for _, tc := range []struct{ uid, address, state string }{
+		{"expected", "new", session.StateReady},
+		{"expected", "old", session.StateStopping},
+		{"different", "new", session.StateStopping},
+	} {
+		s := session.Session{ID: "s", Mode: session.ModeOneShot, State: session.StateReady, DesiredState: session.DesiredRunning,
+			Run: session.Run{ID: "run", WorkerID: "expected", Address: "old", Status: session.RunQueued, Pending: "task"}}
+		st := &record{current: s}
+		rt := &routingConflict{live: runtime.Worker{ID: tc.uid, Address: tc.address, State: session.StateReady}}
+		rt.worker = &runtime.Worker{ID: "expected", Address: "old", State: session.StateReady}
+		r := Reconciler{Runtime: rt, Sessions: session.New(st), Sender: rt}
+		if err := r.Reconcile(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+		if rt.sends != 1 || rt.refreshes != 1 || st.current.State != tc.state || st.current.Run.WorkerID != "expected" {
+			t.Fatal(rt, st.current)
+		}
+		if tc.state == session.StateReady && (st.current.Run.Address != "new" || st.current.Run.Pending != "task") {
+			t.Fatal(st.current)
+		}
 	}
 }

@@ -76,6 +76,8 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.uid
+            - name: LEASE_GROUP
+              value: {{ $name | quote }}
             - name: COORDINATOR_SERVICE
               value: {{ $name | quote }}
             - name: POD_NAMESPACE

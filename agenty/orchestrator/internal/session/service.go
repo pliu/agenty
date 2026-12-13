@@ -12,12 +12,11 @@ import (
 
 type Service struct {
 	store        Store
-	changed      func(string)
 	OnTransition func(before, after Session)
 }
 
-func New(store Store, changed func(string)) *Service {
-	return &Service{store: store, changed: changed}
+func New(store Store) *Service {
+	return &Service{store: store}
 }
 
 func (s *Service) Get(ctx context.Context, id string) (Session, error) {
@@ -40,12 +39,6 @@ func newID() string {
 
 func now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
-func (s *Service) notify(id string) {
-	if s.changed != nil {
-		s.changed(id)
-	}
-}
-
 func (s *Service) Create(ctx context.Context, opts Options, key string) (Session, error) {
 	if opts.Policy == "" {
 		opts.Policy = PolicyAsk
@@ -65,19 +58,16 @@ func (s *Service) Create(ctx context.Context, opts Options, key string) (Session
 	if result.Provider != opts.Provider || result.Mode != opts.Mode || result.Model != opts.Model || result.Policy != opts.Policy {
 		return Session{}, ErrIdempotencyConflict
 	}
-	if result.ID == session.ID {
-		s.notify(result.ID)
-	}
 	return result, nil
 }
 
 func (session *Session) start() {
 	session.DesiredState = DesiredRunning
 	session.State, session.Reason = StateStarting, ""
-	session.Run = Run{ID: newID(), StartedAt: now(), Status: "starting"}
+	session.Run = Run{ID: newID(), StartedAt: now(), Status: RunStarting}
 }
 
-func (r *Run) Finish(outcome string) {
+func (r *Run) Finish(outcome RunStatus) {
 	r.Address = ""
 	if r.ID != "" && r.FinishedAt == "" {
 		r.FinishedAt, r.Status, r.Pending = now(), outcome, ""
@@ -85,11 +75,7 @@ func (r *Run) Finish(outcome string) {
 }
 
 func (s *Service) Save(ctx context.Context, next Session) (bool, error) {
-	ok, err := s.store.CompareAndSwap(ctx, next)
-	if ok && err == nil {
-		s.notify(next.ID)
-	}
-	return ok, err
+	return s.store.CompareAndSwap(ctx, next)
 }
 
 // Retry user edits against the latest revision. Runtime observations use
@@ -118,7 +104,7 @@ func (s *Service) update(ctx context.Context, id string, edit func(*Session)) (S
 
 func (s *Service) Start(ctx context.Context, id string) (Session, error) {
 	return s.update(ctx, id, func(session *Session) {
-		if session.State == StateStopped {
+		if session.Mode == ModeInteractive && (session.State == StateStopped || session.State == StateFailed) {
 			session.start()
 		}
 	})
@@ -133,7 +119,8 @@ func (s *Service) Stop(ctx context.Context, id string) (Session, error) {
 		session.DesiredState = DesiredStopped
 		session.RestartCount = 0
 		session.State, session.Reason = StateStopping, ""
-		session.Run.Finish("cancelled")
+		session.RecoveryStarted = ""
+		session.Run.Finish(RunCancelled)
 	})
 }
 
@@ -141,7 +128,8 @@ func (s *Service) MarkDeleting(ctx context.Context, id string) (Session, error) 
 	return s.update(ctx, id, func(session *Session) {
 		session.DesiredState = DesiredDeleted
 		session.State = StateDeleting
-		session.Run.Finish("cancelled")
+		session.RecoveryStarted = ""
+		session.Run.Finish(RunCancelled)
 	})
 }
 
@@ -149,10 +137,7 @@ func (s *Service) Remove(ctx context.Context, session Session) error {
 	if session.State != StateDeleting {
 		return nil
 	}
-	ok, err := s.store.Delete(ctx, session.ID, session.Revision)
-	if ok && err == nil {
-		s.notify(session.ID)
-	}
+	_, err := s.store.Delete(ctx, session.ID, session.Revision)
 	return err
 }
 
@@ -167,23 +152,31 @@ func (s *Service) SetTitle(ctx context.Context, id, title string, onlyIfEmpty bo
 func (s *Service) Transition(ctx context.Context, session Session, state, reason, uid string) error {
 	before := session
 	session.State, session.Reason = state, reason
+	if state != StateRecovering && state != StateStarting {
+		session.RecoveryStarted = ""
+	}
 	if uid != "" {
 		session.Run.WorkerID = uid
 	}
 	switch state {
 	case StateReady:
 		if session.Run.Pending == "" {
-			session.Run.Status = "running"
+			session.Run.Status = RunRunning
 		}
 	case StateFailed:
-		session.Run.Finish("failed")
+		session.DesiredState = DesiredStopped
+		session.RestartCount = 0
+		session.Run.Finish(RunFailed)
 	case StateRecovering:
-		session.Run.Finish("interrupted")
+		session.Run.Finish(RunInterrupted)
+		if session.RecoveryStarted == "" {
+			session.RecoveryStarted = session.Run.FinishedAt
+		}
 		session.RestartCount++
 	case StateStopping, StateStopped:
 		session.DesiredState = DesiredStopped
 		session.RestartCount = 0
-		session.Run.Finish("interrupted")
+		session.Run.Finish(RunInterrupted)
 	}
 	_, err := s.transition(ctx, before, session)
 	return err
@@ -228,17 +221,18 @@ func (s *Service) Submit(ctx context.Context, id, key, text string) (Run, error)
 			}
 			return previous, nil
 		}
-		if session.State != StateStopped {
+		if session.State != StateStopped && session.State != StateFailed {
 			return Run{}, ErrBusy
 		}
+		before := session
 		session.start()
 		session.Run.Key, session.Run.Digest, session.Run.Pending = key, digest, text
-		session.Run.Status = "queued"
+		session.Run.Status = RunQueued
 		if session.Title == "" {
 			title := []rune(strings.Join(strings.Fields(text), " "))
 			session.Title = string(title[:min(len(title), 80)])
 		}
-		ok, err := s.Save(ctx, session)
+		ok, err := s.transition(ctx, before, session)
 		if err != nil {
 			return Run{}, err
 		}
@@ -254,4 +248,8 @@ func (s *Service) transition(ctx context.Context, before, after Session) (bool, 
 		s.OnTransition(before, after)
 	}
 	return ok, err
+}
+
+func (s *Service) Summary(ctx context.Context, id string) (Session, error) {
+	return s.store.Summary(ctx, id)
 }

@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"time"
+
+	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 )
 
 // Client speaks the worker HTTP protocol. Address resolution and run state
@@ -23,8 +24,6 @@ func New() *Client {
 		IdleConnTimeout:       60 * time.Second,
 	}}
 }
-
-var ErrRejected = errors.New("worker rejected the queued prompt")
 
 func (c *Client) Send(ctx context.Context, address, workerID, runID, text string) (int64, error) {
 	var body bytes.Buffer
@@ -45,8 +44,11 @@ func (c *Client) Send(ctx context.Context, address, workerID, runID, text string
 		return 0, err
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusConflict && response.Header.Get("Agenty-Identity-Mismatch") == "true" {
+		return 0, session.ErrEndpointChanged
+	}
 	if response.StatusCode >= 400 && response.StatusCode < 500 {
-		return 0, ErrRejected
+		return 0, session.ErrRejected
 	}
 	if response.StatusCode != http.StatusAccepted {
 		return 0, fmt.Errorf("worker dispatch returned %s", response.Status)

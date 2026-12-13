@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	_ "embed"
 	"errors"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lib/pq"
@@ -32,7 +34,7 @@ func Open(dsn string) (*Store, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	// PostgreSQL runs the multi-statement schema in one implicit transaction.
-	if _, err := db.ExecContext(ctx, schema); err != nil {
+	if _, err := db.ExecContext(ctx, strings.ReplaceAll(schema, "@shard_count@", strconv.Itoa(session.ShardCount))); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -43,21 +45,29 @@ func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
 func (s *Store) Close() error { return s.db.Close() }
 
-const selectSessions = `SELECT s.id, s.provider, s.model, s.state, s.desired_state, s.restart_count, s.reason, s.created_at,
+const summaryColumns = `SELECT s.id, s.provider, s.model, s.state, s.desired_state, s.restart_count, s.recovery_started, s.reason, s.created_at,
 	s.mode, s.title, s.claim_uid, s.policy, s.revision, s.run_id, s.cost_nano_usd::double precision / 1000000000.0, s.cost_partial,
 	COALESCE(r.status,''), COALESCE(r.started_at,''), COALESCE(r.finished_at,''),
-	COALESCE(r.pod_uid,''), COALESCE(r.address,''), COALESCE(r.turn_id,0), COALESCE(r.request_key,''),
-	COALESCE(r.digest,''), COALESCE(r.pending,'')
-	FROM sessions s LEFT JOIN runs r ON r.id = s.run_id`
+	COALESCE(r.turn_id,0)`
+const sessionJoin = ` FROM sessions s LEFT JOIN runs r ON r.id = s.run_id`
+const selectSessions = summaryColumns + `, COALESCE(r.pod_uid,''), COALESCE(r.address,''), COALESCE(r.request_key,''), COALESCE(r.digest,''), COALESCE(r.pending,'')` + sessionJoin
+const selectSummaries = summaryColumns + sessionJoin
 
 type scanner interface{ Scan(...any) error }
 
 func readSession(row scanner) (session.Session, error) {
+	return scanSession(row, true)
+}
+func scanSession(row scanner, private bool) (session.Session, error) {
 	var s session.Session
 	r := &s.Run
-	err := row.Scan(&s.ID, &s.Provider, &s.Model, &s.State, &s.DesiredState, &s.RestartCount, &s.Reason, &s.CreatedAt,
+	dest := []any{&s.ID, &s.Provider, &s.Model, &s.State, &s.DesiredState, &s.RestartCount, &s.RecoveryStarted, &s.Reason, &s.CreatedAt,
 		&s.Mode, &s.Title, &s.VolumeID, &s.Policy, &s.Revision, &r.ID, &s.EstimatedCostUSD, &s.CostPartial,
-		&r.Status, &r.StartedAt, &r.FinishedAt, &r.WorkerID, &r.Address, &r.TurnID, &r.Key, &r.Digest, &r.Pending)
+		&r.Status, &r.StartedAt, &r.FinishedAt, &r.TurnID}
+	if private {
+		dest = append(dest, &r.WorkerID, &r.Address, &r.Key, &r.Digest, &r.Pending)
+	}
+	err := row.Scan(dest...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return session.Session{}, session.ErrNotFound
 	}
@@ -109,16 +119,19 @@ func (s *Store) Get(ctx context.Context, id string) (session.Session, error) {
 	return readSession(s.db.QueryRowContext(ctx, selectSessions+" WHERE s.id = $1", id))
 }
 
+func (s *Store) Summary(ctx context.Context, id string) (session.Session, error) {
+	return scanSession(s.db.QueryRowContext(ctx, selectSummaries+" WHERE s.id=$1", id), false)
+}
 func (s *Store) List(ctx context.Context, states ...string) ([]session.Session, error) {
-	rows, err := s.db.QueryContext(ctx, selectSessions+
-		" WHERE ($1::text[] IS NULL OR s.state = ANY($1)) ORDER BY s.created_at DESC, s.id", pq.Array(states))
+	rows, err := s.db.QueryContext(ctx, selectSummaries+
+		" WHERE ($1::text[] IS NULL OR s.state = ANY($1)) ORDER BY s.created_at::timestamptz DESC, s.id", pq.Array(states))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	items := []session.Session{}
 	for rows.Next() {
-		sess, err := readSession(rows)
+		sess, err := scanSession(rows, false)
 		if err != nil {
 			return nil, err
 		}
@@ -137,8 +150,8 @@ func (s *Store) CompareAndSwap(ctx context.Context, next session.Session) (bool,
 		return false, err
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE sessions SET state=$1, desired_state=$2, restart_count=$3, reason=$4, title=$5, claim_uid=$6,
-		run_id=$7, revision=revision+1 WHERE id=$8 AND revision=$9`,
-		next.State, next.DesiredState, next.RestartCount, next.Reason, next.Title, next.VolumeID, next.Run.ID, next.ID, next.Revision)
+		run_id=$7, recovery_started=$10, revision=revision+1 WHERE id=$8 AND revision=$9`,
+		next.State, next.DesiredState, next.RestartCount, next.Reason, next.Title, next.VolumeID, next.Run.ID, next.ID, next.Revision, next.RecoveryStarted)
 	if err != nil {
 		return false, err
 	}
@@ -190,7 +203,7 @@ func (s *Store) FindRun(ctx context.Context, id, key string) (session.Run, error
 }
 
 func (s *Store) Runs(ctx context.Context, id string) ([]session.Run, error) {
-	rows, err := s.db.QueryContext(ctx, selectRuns+" ORDER BY started_at DESC", id)
+	rows, err := s.db.QueryContext(ctx, selectRuns+" ORDER BY started_at::timestamptz DESC", id)
 	if err != nil {
 		return nil, err
 	}

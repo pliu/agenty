@@ -105,6 +105,13 @@ class CodexUsage:
             delta = _counts(snapshot.get("last"), _CODEX)
         else:
             delta = total - previous
+        last = snapshot.get("last")
+        if not delta and isinstance(last, dict) and all(
+            type(last.get(k)) is int and last[k] == 0 for k in ("inputTokens", "outputTokens")
+        ) and not _counts(last, _CODEX):
+            # Preserve an explicit zero through Counter filtering. Absence of a
+            # snapshot or an empty object is insufficient evidence of zero.
+            metrics.tokens[metrics.model].update({"input": 0, "output": 0})
         if delta:
             delta["input"] = max(0, delta["input"] - delta["cache_read"] - delta["cache_write"])
             delta["output"] = max(0, delta["output"] - delta["reasoning"])

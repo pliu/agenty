@@ -18,8 +18,8 @@ type Worker struct {
 	ID           string
 	State        string
 	Reason       string
-	Address      string // host:port, only valid when ready
-	Outcome      string // terminal result, if reported
+	Address      string            // host:port, only valid when ready
+	Outcome      session.RunStatus // terminal result, if reported
 	UnreadySince time.Time
 	Deleting     bool
 	Exited       bool // terminal even if the runtime lost the process exit details
@@ -29,6 +29,11 @@ var (
 	ErrForeignWorker = errors.New("worker belongs to a different session")
 	ErrIdentity      = errors.New("worker identity changed")
 )
+
+// OtherRun identifies a same-session pod whose lifetime must be checked.
+type OtherRun struct{ RunID, UID string }
+
+func (*OtherRun) Error() string { return "worker belongs to another run" }
 
 // Rejected indicates a permanent provisioning error safe to display to the user.
 // Other provisioning errors are retried with backoff.
@@ -41,6 +46,8 @@ func (e *Rejected) Error() string { return e.Reason }
 // An existing identity must match before any destructive operation.
 type WorkerRuntime interface {
 	Observe(context.Context, session.Session) (*Worker, error)
+	// Refresh bypasses cached routing data after a worker identity conflict.
+	Refresh(context.Context, session.Session) (*Worker, error)
 	EnsureVolume(context.Context, session.Session) (string, error)
 	Ensure(context.Context, session.Session) (*Worker, error)
 	Stop(context.Context, session.Session, string) error

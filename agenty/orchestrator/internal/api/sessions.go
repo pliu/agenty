@@ -23,23 +23,6 @@ func jsonResponse(w http.ResponseWriter, status int, result any) {
 	}
 }
 
-type sessionResponse struct {
-	session.Session
-	RunID        string `json:"run_id,omitempty"`
-	RunStartedAt string `json:"run_started_at,omitempty"`
-}
-
-func sessionForAPI(sess session.Session) sessionResponse {
-	result := sessionResponse{Session: sess}
-	if sess.Mode == session.ModeOneShot {
-		result.RunStartedAt = sess.Run.StartedAt
-		if sess.State == session.StateReady {
-			result.RunID = sess.Run.WorkerID
-		}
-	}
-	return result
-}
-
 func requestError(w http.ResponseWriter, err error) {
 	if errors.Is(err, session.ErrBusy) || errors.Is(err, session.ErrIdempotencyConflict) || errors.Is(err, session.ErrWrongMode) {
 		http.Error(w, err.Error(), http.StatusConflict)
@@ -53,21 +36,13 @@ func requestError(w http.ResponseWriter, err error) {
 	http.Error(w, "Could not load sessions", http.StatusInternalServerError)
 }
 
-func sessionSnapshot(items []session.Session) []sessionResponse {
-	response := make([]sessionResponse, 0, len(items))
-	for _, sess := range items {
-		response = append(response, sessionForAPI(sess))
-	}
-	return response
-}
-
 func (a *App) list(w http.ResponseWriter, r *http.Request) {
 	items, err := a.Sessions.List(r.Context())
 	if err != nil {
 		requestError(w, err)
 		return
 	}
-	jsonResponse(w, http.StatusOK, sessionSnapshot(items))
+	jsonResponse(w, http.StatusOK, items)
 }
 
 func (a *App) create(w http.ResponseWriter, r *http.Request) {
@@ -114,7 +89,7 @@ func (a *App) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Location", "/api/sessions/"+sess.ID)
-	jsonResponse(w, http.StatusAccepted, sessionForAPI(sess))
+	jsonResponse(w, http.StatusAccepted, sess)
 }
 
 func (a *App) get(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +98,7 @@ func (a *App) get(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
-	jsonResponse(w, http.StatusOK, sessionForAPI(sess))
+	jsonResponse(w, http.StatusOK, sess)
 }
 
 func (a *App) stop(w http.ResponseWriter, r *http.Request) {
@@ -132,7 +107,7 @@ func (a *App) stop(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
-	jsonResponse(w, http.StatusAccepted, sessionForAPI(sess))
+	jsonResponse(w, http.StatusAccepted, sess)
 }
 
 func (a *App) start(w http.ResponseWriter, r *http.Request) {
@@ -141,11 +116,15 @@ func (a *App) start(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
+	if sess.Mode == session.ModeOneShot {
+		http.Error(w, "Submit one-shot prompts through /runs", http.StatusConflict)
+		return
+	}
 	if sess.State != session.StateStarting && sess.State != session.StateReady {
 		http.Error(w, "Worker is "+sess.State, http.StatusConflict)
 		return
 	}
-	jsonResponse(w, http.StatusAccepted, sessionForAPI(sess))
+	jsonResponse(w, http.StatusAccepted, sess)
 }
 
 func (a *App) delete(w http.ResponseWriter, r *http.Request) {
@@ -154,7 +133,7 @@ func (a *App) delete(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
-	jsonResponse(w, http.StatusAccepted, sessionForAPI(sess))
+	jsonResponse(w, http.StatusAccepted, sess)
 }
 
 func (a *App) rename(w http.ResponseWriter, r *http.Request) {
@@ -179,7 +158,7 @@ func (a *App) rename(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
-	jsonResponse(w, http.StatusOK, sessionForAPI(sess))
+	jsonResponse(w, http.StatusOK, sess)
 }
 
 func (a *App) proxy(workerPath string) http.HandlerFunc {
@@ -193,9 +172,8 @@ func (a *App) proxy(workerPath string) http.HandlerFunc {
 			http.Error(w, "Worker is "+sess.State, http.StatusConflict)
 			return
 		}
-		if sess.Mode == session.ModeOneShot && workerPath == "/messages" && r.Method == http.MethodPost &&
-			(sess.Run.Key != "" || r.Header.Get("Agenty-Run-ID") != sess.Run.WorkerID) {
-			http.Error(w, "One-shot run has changed", http.StatusConflict)
+		if sess.Mode == session.ModeOneShot && workerPath == "/messages" && r.Method == http.MethodPost {
+			http.Error(w, "Submit one-shot prompts through /runs", http.StatusConflict)
 			return
 		}
 

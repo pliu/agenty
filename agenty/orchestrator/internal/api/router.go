@@ -41,7 +41,6 @@ func (a *App) Handler() http.Handler {
 	router.HandleFunc("GET /api/sessions/{id}/runs", a.runs)
 	router.HandleFunc("POST /api/sessions", a.create)
 	router.HandleFunc("GET /api/sessions/{id}", a.get)
-	router.HandleFunc("DELETE /api/sessions/{id}", a.stop)
 	router.HandleFunc("POST /api/sessions/{id}/delete", a.delete)
 	router.HandleFunc("POST /api/sessions/{id}/stop", a.stop)
 	router.HandleFunc("POST /api/sessions/{id}/start", a.start)

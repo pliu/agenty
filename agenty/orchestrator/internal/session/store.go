@@ -14,8 +14,13 @@ type Population struct {
 type Store interface {
 	Insert(ctx context.Context, session Session, key string) (Session, error)
 	Get(ctx context.Context, id string) (Session, error)
+	// Summary and List exclude private worker addresses and queued prompts.
+	Summary(ctx context.Context, id string) (Session, error)
 	Population(ctx context.Context) ([]Population, error)
 	List(ctx context.Context, states ...string) ([]Session, error)
+	// WithDispatch serializes a bounded worker admission request against Stop, Delete and takeover.
+	// Return zero without calling send when the snapshot is obsolete.
+	WithDispatch(ctx context.Context, expected Session, send func(context.Context) (int64, error)) (int64, error)
 	CompareAndSwap(ctx context.Context, next Session) (bool, error)
 	Delete(ctx context.Context, id string, revision int64) (bool, error)
 	// AdvanceReport atomically records the highest turn and applies its cost once.
@@ -23,4 +28,19 @@ type Store interface {
 	AdvanceReport(ctx context.Context, id, runID, workerID string, turn int64, cost CostUpdate) (bool, error)
 	FindRun(ctx context.Context, id, key string) (Run, error)
 	Runs(ctx context.Context, id string) ([]Run, error)
+}
+
+// ScopedStore holds a controller's current write fence. The plain Store used
+// by API replicas does not acquire or validate shard ownership.
+type ScopedStore interface {
+	Store
+	Check(context.Context, string) error
+}
+type Changes interface {
+	Listen(context.Context, []int, func(string), func(bool)) error
+}
+type ControllerStore interface {
+	Changes
+	Fence(context.Context, []int, func(context.Context, []int) error) (ScopedStore, error)
+	ActiveIDs(context.Context, []int) ([]string, error)
 }

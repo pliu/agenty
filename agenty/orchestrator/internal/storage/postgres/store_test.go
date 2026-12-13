@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/pliu/agenty/agenty/orchestrator/internal/pricing"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/testdb"
 )
@@ -17,7 +18,7 @@ func testSessions(t *testing.T, dsn string) (*session.Service, *Store) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	return session.New(db, nil), db
+	return session.New(db), db
 }
 
 func TestSessionCreationIsIdempotentAcrossRestart(t *testing.T) {
@@ -197,7 +198,7 @@ func TestSessionCostSurvivesReplacementAndRestart(t *testing.T) {
 			}
 			report := func(turn int64, amount float64, inputs int64, fresh bool) {
 				t.Helper()
-				cost := session.EstimateCost(provider, &amount, map[string]map[string]int64{"gpt-6.2-sol": {"input": inputs}})
+				cost := pricing.EstimateCost(provider, &amount, map[string]map[string]int64{"gpt-6.2-sol": {"input": inputs}})
 				ok, err := db.AdvanceReport(ctx, s.ID, s.Run.ID, s.Run.WorkerID, turn, cost)
 				if err != nil || ok != fresh {
 					t.Fatalf("report accepted=%t, error=%v", ok, err)
@@ -242,5 +243,35 @@ func TestSessionCostSurvivesReplacementAndRestart(t *testing.T) {
 			report(6, 0.3, 25000, true)
 			check(0.3, provider == "codex")
 		})
+	}
+}
+
+func TestZeroThenMissingUsageSurvivesStop(t *testing.T) {
+	ctx := t.Context()
+	svc, db := testSessions(t, testdb.URL(t))
+	s, err := svc.Create(ctx, session.Options{Provider: "codex", Mode: session.ModeInteractive}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.Transition(ctx, s, session.StateReady, "", "pod"); err != nil {
+		t.Fatal(err)
+	}
+	for i, counts := range []map[string]map[string]int64{
+		{"gpt-6.2-sol": {"input": 0, "output": 0}}, nil, {"gpt-6.2-sol": {"input": 1}},
+	} {
+		ok, err := db.AdvanceReport(ctx, s.ID, s.Run.ID, "pod", int64(i+1), pricing.EstimateCost("codex", nil, counts))
+		if !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+		if i == 2 {
+			if _, err = svc.Stop(ctx, s.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		summary, err := svc.Summary(ctx, s.ID)
+		want := []float64{0, 0, .000002}[i]
+		if err != nil || summary.EstimatedCostUSD == nil || *summary.EstimatedCostUSD != want || summary.CostPartial != (i > 0) {
+			t.Fatal(summary, err)
+		}
 	}
 }

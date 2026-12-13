@@ -1,9 +1,12 @@
 package worker
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 )
 
 type transportFunc func(*http.Request) (*http.Response, error)
@@ -33,5 +36,22 @@ func TestProxyRoutesToResolvedWorker(t *testing.T) {
 	client.Proxy(rec, req, "worker:8080", "current", "/events")
 	if rec.Code != 200 {
 		t.Fatal(rec.Code)
+	}
+}
+
+func TestDeliveryConflictRequiresRevalidation(t *testing.T) {
+	for _, tc := range []struct {
+		identity string
+		want     error
+	}{{"true", session.ErrEndpointChanged}, {"", session.ErrRejected}} {
+		c := New()
+		c.Transport.RegisterProtocol("http", transportFunc(func(req *http.Request) (*http.Response, error) {
+			hdr := http.Header{}
+			hdr.Set("Agenty-Identity-Mismatch", tc.identity)
+			return &http.Response{StatusCode: 409, Header: hdr, Body: http.NoBody}, nil
+		}))
+		if _, err := c.Send(t.Context(), "pod:8080", "uid", "run", "task"); !errors.Is(err, tc.want) {
+			t.Fatal(err)
+		}
 	}
 }

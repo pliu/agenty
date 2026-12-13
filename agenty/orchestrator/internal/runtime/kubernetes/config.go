@@ -17,6 +17,7 @@ const (
 )
 
 type Config struct {
+	LeaseGroup         string
 	CoordinatorService string
 	Namespace          string
 	WorkerImage        string
@@ -36,6 +37,7 @@ func ConfigFromEnv() (Config, error) {
 		ClaudeKey:          env("CLAUDE_SECRET_KEY", "ANTHROPIC_API_KEY"),
 		CodexAuthPath:      env("CODEX_AUTH_PATH", "/mnt/codex/auth.json"),
 	}
+	config.LeaseGroup = env("LEASE_GROUP", config.CoordinatorService)
 	if config.Namespace == "" || config.WorkerImage == "" || config.ClaudeSecret == "" {
 		return Config{}, errors.New("set POD_NAMESPACE, WORKER_IMAGE, and CLAUDE_SECRET_NAME")
 	}

@@ -16,7 +16,7 @@ var ErrFenced = errors.New("controller no longer holds the shard write token")
 // Fence returns a controller-only view of the same connection pool. Serialize
 // takeovers before rechecking Kubernetes so a delayed old owner can't install
 // its token after the new owner. Never publish the token until commit succeeds.
-func (s *Store) Fence(ctx context.Context, shards []int, verify func(context.Context, []int) error) (*Store, error) {
+func (s *Store) Fence(ctx context.Context, shards []int, verify func(context.Context, []int) error) (session.ScopedStore, error) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -74,4 +74,31 @@ func (s *Store) Check(ctx context.Context, id string) error {
 		return ErrFenced
 	}
 	return nil
+}
+
+// Lock only the session being dispatched, only until the worker acknowledges
+// admission (never through agent execution). A committed stop wins over a
+// blocked retry. An already admitted turn is cancelled via pod teardown.
+func (s *Store) WithDispatch(ctx context.Context, expected session.Session, send func(context.Context) (int64, error)) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if err = s.checkFence(ctx, tx, expected.ID); err != nil {
+		return 0, err
+	}
+	var ok bool
+	err = tx.QueryRowContext(ctx, `SELECT true FROM sessions s JOIN runs r ON r.id=s.run_id
+ WHERE s.id=$1 AND s.revision=$2 AND s.run_id=$3 AND s.state=$4 AND s.desired_state=$5
+ AND r.pod_uid=$6 AND r.address=$7 AND r.status=$8 AND r.finished_at='' AND r.pending<>''
+ FOR UPDATE OF s`, expected.ID, expected.Revision, expected.Run.ID, session.StateReady, session.DesiredRunning,
+		expected.Run.WorkerID, expected.Run.Address, session.RunDispatching).Scan(&ok)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return send(ctx)
 }

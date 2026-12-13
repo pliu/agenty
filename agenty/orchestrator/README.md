@@ -20,6 +20,8 @@ The [chart](helm/) uses [these defaults](helm/values.yaml). When installing thro
 
 The [Deployments](helm/templates/deployment.yaml) run the same binary with `--role=api` and `--role=controller`. The API Deployment and Service use the release name for Envoy and worker callbacks. The controller Deployment and its metrics Service add `-controller`. A combined process can use `--role=all` with the same Kubernetes identity and environment as a controller.
 
+**Uninstalling the release** deletes the chart-managed database claim and password Secret. Worker pods and session claims created by controllers are outside the release. Stop and delete sessions before uninstalling to clean them up. To reuse a database across installs, supply both `storage.existingClaim` and `postgres.existingSecret` with the original database password. Destroying kind resets all in-cluster storage.
+
 The chart installs a single PostgreSQL 17 StatefulSet and generates its password once per release. PostgreSQL owns the state PVC. Coordinators use the internal Service and libpq environment variables. For local development set `DATABASE_URL` to a PostgreSQL URL. Startup initializes the schema. Use a fresh installation for the switch from SQLite. Existing SQLite files are not imported.
 
 ## Session API
@@ -36,11 +38,15 @@ Use the same origin as the browser UI. A session's `state` describes the observe
 | `GET /api/sessions/{id}/runs` | List run metadata and outcomes, newest first. |
 | `GET /api/sessions/{id}` | Get the session and its latest run. Wait for `ready` before sending interactive messages. |
 | `PATCH /api/sessions/{id}` | Update the session's title. |
-| `POST /api/sessions/{id}/start` | Restart an interactive session. Legacy clients that manually start a one-shot worker can still send its `run_id` in `Agenty-Run-ID` when posting a message. |
-| `POST /api/sessions/{id}/stop` | Stop the worker and retain the PVC. The legacy `DELETE /api/sessions/{id}` route still stops the worker. |
+| `POST /api/sessions/{id}/start` | Restart an interactive session. One-shot prompts use the runs endpoint. |
+| `POST /api/sessions/{id}/stop` | Stop the worker and retain the PVC. The old `DELETE /api/sessions/{id}` stop alias now returns 405. Use the explicit stop or delete endpoint. |
 | `POST /api/sessions/{id}/delete` | Permanently delete the session and its PVC. |
 
 For live chat, prefix the [worker API](../worker/README.md#worker-api) paths `/messages`, `/events`, `/requests`, `/requests/{request}` and `/interrupt` with `/api/sessions/{id}`. For example, send decisions to `POST /api/sessions/{id}/requests/{request}`.
+
+## Upgrading one-shot clients
+
+Submit the prompt directly with `POST /api/sessions/{id}/runs`. Manual `/start` and `POST /messages` return 409 for one-shot sessions. Read `run.id` and `run.started_at` on the session, or `id` and `started_at` on the returned run. The old top-level `run_id` contained a pod UID and has been removed.
 
 ## Submitting one-shot work
 

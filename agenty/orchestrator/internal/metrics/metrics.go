@@ -1,4 +1,4 @@
-// Package metrics owns the coordinator's Prometheus registry and worker reports.
+// Package metrics owns the coordinator's Prometheus registry.
 package metrics
 
 import (
@@ -14,7 +14,6 @@ import (
 )
 
 type Metrics struct {
-	Reported                                                    func(sessionID string)
 	registry                                                    *prometheus.Registry
 	created, startupFailures, restarts, storageErrors, requests *prometheus.CounterVec
 	startup, recovery, storage, latency                         *prometheus.HistogramVec
@@ -24,9 +23,8 @@ type Metrics struct {
 	turns, tokens, tools, providerErrors                        *prometheus.CounterVec
 	duration, first, toolDuration                               *prometheus.HistogramVec
 
-	mu         sync.Mutex
-	recovering map[string]time.Time
-	models     map[string]bool
+	mu     sync.Mutex
+	models map[string]bool
 }
 
 var seconds = []float64{.1, .25, .5, 1, 2, 5, 10, 20, 30, 60, 120, 180, 300, 600, 1800, 3600}
@@ -43,7 +41,7 @@ func New(depth func() int) *Metrics {
 	}
 	f.NewGaugeFunc(prometheus.GaugeOpts{Name: "agenty_reconcile_queue_depth", Help: "Sessions waiting for a reconciliation consumer, excluding delayed retries."}, func() float64 { return float64(depth()) })
 	return &Metrics{
-		registry: registry, recovering: make(map[string]time.Time), models: make(map[string]bool),
+		registry: registry, models: make(map[string]bool),
 		created:         counter("sessions_created_total", "New sessions committed.", "provider", "mode"),
 		startup:         hist("worker_startup_duration", "Start request to first worker readiness.", seconds, "provider", "mode"),
 		startupFailures: counter("worker_startup_failures_total", "Worker attempts that failed before readiness.", "provider", "reason"),
@@ -58,10 +56,10 @@ func New(depth func() int) *Metrics {
 		latency:         hist("http_request_duration", "Public HTTP request latency excluding event streams.", nil, "route"),
 		streams:         f.NewGauge(prometheus.GaugeOpts{Name: "agenty_sse_connections", Help: "Open session and worker event streams."}),
 		turns:           counter("turns_total", "Reported terminal turns.", "provider", "model", "mode", "outcome"),
-		duration:        hist("turn_duration", "Turn wall time excluding pending user input.", seconds, "provider", "model", "mode"),
-		first:           hist("time_to_first_response", "Active time to first assistant text for turns with text.", seconds, "provider", "model", "mode"),
 		tokens:          counter("tokens_total", "Reported tokens in mutually exclusive categories.", "provider", "model", "type"),
 		tools:           counter("tool_calls_total", "Reported tool calls by normalized tool category.", "provider", "tool", "outcome"),
+		duration:        hist("turn_duration", "Turn wall time excluding pending user input.", seconds, "provider", "model", "mode"),
+		first:           hist("time_to_first_response", "Active time to first assistant text for turns with text.", seconds, "provider", "model", "mode"),
 		toolDuration:    hist("tool_duration", "Observed active tool duration.", seconds, "provider", "tool"),
 		providerErrors:  counter("provider_errors_total", "Turns affected by a provider error, once per reason.", "provider", "reason"),
 	}
@@ -79,20 +77,8 @@ func (m *Metrics) Reconciled(elapsed time.Duration, retry, failed bool) {
 
 // Transition is called only after a successful conditional write.
 func (m *Metrics) Transition(before, after session.Session) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if before.State == session.StateRecovering && after.State == session.StateStarting {
 		m.restarts.WithLabelValues(after.Provider, "interrupted").Inc()
-		if _, ok := m.recovering[after.ID]; !ok {
-			if t, err := time.Parse(time.RFC3339Nano, before.Run.FinishedAt); err == nil {
-				m.recovering[after.ID] = t
-			}
-		}
-	}
-	if after.State == session.StateRecovering {
-		if _, ok := m.recovering[after.ID]; !ok {
-			m.recovering[after.ID] = time.Now()
-		}
 	}
 	if before.State == session.StateStarting {
 		switch after.State {
@@ -100,17 +86,14 @@ func (m *Metrics) Transition(before, after session.Session) {
 			if t, err := time.Parse(time.RFC3339Nano, after.Run.StartedAt); err == nil {
 				m.startup.WithLabelValues(after.Provider, after.Mode).Observe(max(0, time.Since(t).Seconds()))
 			}
-			if t, ok := m.recovering[after.ID]; ok {
+			if t, err := time.Parse(time.RFC3339Nano, before.RecoveryStarted); err == nil {
 				m.recovery.WithLabelValues(after.Provider).Observe(max(0, time.Since(t).Seconds()))
 			}
 		case session.StateFailed, session.StateRecovering, session.StateStopping, session.StateStopped:
-			if after.Run.Status != "cancelled" {
+			if after.Run.Status != session.RunCancelled {
 				m.startupFailures.WithLabelValues(after.Provider, startupReason(before.Reason+" "+after.Reason)).Inc()
 			}
 		}
-	}
-	if after.State != session.StateRecovering && after.State != session.StateStarting {
-		delete(m.recovering, after.ID)
 	}
 }
 

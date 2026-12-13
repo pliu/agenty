@@ -1,4 +1,4 @@
-package session
+package pricing
 
 import (
 	"math"
@@ -39,5 +39,27 @@ func TestEstimateCost(t *testing.T) {
 	}
 	if c := EstimateCost("claude", nil, nil); !c.Partial || c.NanoUSD != nil {
 		t.Fatal(c)
+	}
+}
+
+func TestExplicitZeroAndMissing(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		counts         map[string]map[string]int64
+		known, partial bool
+	}{
+		{"no report", nil, false, true},
+		{"no models", map[string]map[string]int64{}, false, true},
+		{"empty model", map[string]map[string]int64{"gpt-6.2-sol": {}}, false, true},
+		{"explicit zero", map[string]map[string]int64{"gpt-6.2-sol": {"input": 0, "output": 0}}, true, false},
+		{"unpriced", map[string]map[string]int64{"unknown": {"input": 10, "output": 0}}, false, true},
+		{"mixed", map[string]map[string]int64{"unknown": {"input": 10}, "gpt-6.2-sol": {"input": 1}}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := EstimateCost("codex", nil, tc.counts)
+			if (got.NanoUSD != nil) != tc.known || got.Partial != tc.partial || tc.known && !tc.partial && *got.NanoUSD != 0 {
+				t.Fatal(got)
+			}
+		})
 	}
 }

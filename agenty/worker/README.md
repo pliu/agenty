@@ -25,7 +25,7 @@ The image starts `python -I -m agenty_worker` by default. Configure the worker p
 
 The [image](Dockerfile) runs as a non-root user in `/workspace`. Set the pod's `workingDir` to use another checkout. If `WORKER_STATE_DIR` is set, the worker changes to `$WORKER_STATE_DIR/workspace` on startup.
 
-The image installs the latest Claude Code and Codex CLI releases from npm. The Claude Python SDK uses `claude` from `PATH` when available and can fall back to the binary bundled with its platform wheel. Supply [credentials](../README.md#credentials) at runtime.
+The image installs the latest Claude Code and Codex CLI releases from npm. The offline [build check](src/agenty_worker/smoke.py) checks Claude CLI flags, constructs the SDK client, performs a Codex app-server handshake and records the installed versions in `/workspace/cli-versions.json`. The Claude Python SDK uses `claude` from `PATH` when available and can fall back to the binary bundled with its platform wheel. Supply [credentials](../README.md#credentials) at runtime.
 
 ## Tool policies
 
@@ -53,7 +53,7 @@ Keep this endpoint internal. Standalone workers require `WORKER_TOKEN` unless `W
 | `POST /requests/{id}` | Replies with `{"allow":true}` or `{"answers":{"<question id>":["<answer>"]}}` |
 | `POST /interrupt` | Interrupts the active turn |
 
-A one-shot worker waits up to 90 seconds for its first prompt. For coordinator retries, see [one-shot dispatch](../docs/ARCHITECTURE.md#one-shot-dispatch).
+A one-shot worker waits up to 90 seconds for its first prompt. The coordinator reports a delivery failure if the worker exits idle with a pending prompt. For coordinator retries, see [one-shot dispatch](../docs/ARCHITECTURE.md#one-shot-dispatch).
 
 ### Stream a conversation
 

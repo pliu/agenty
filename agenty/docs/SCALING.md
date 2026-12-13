@@ -12,6 +12,8 @@ Each session has one stable shard, the first byte of SHA-256 of its ID modulo 16
 4. After cache sync the controller installs a new write token in each assigned PostgreSQL `shard_fences` row. It rechecks the Kubernetes Lease holders while holding those row locks and commits only if it still owns the shards. Controller lifecycle writes lock the matching token for the transaction. A former owner cannot commit after takeover even with a fresh session revision. API requests continue to use revision and idempotency checks.
 5. A failed renewal stops reconciliation. A local watchdog cancels the assignment after ten seconds without a successful renewal. Controllers also check their token before issuing external mutations. An in-flight Kubernetes or worker request cannot be rolled back by PostgreSQL. UID preconditions, stable pod names and durable run receipts protect retries.
 
+Readiness for an assigned controller requires informer sync, a successful fence and the first active-session scan after subscription. If initialization stalls for 30 seconds, the controller cancels its assignment and pauses renewals for 30 seconds so peers can take over. Controllers with no shards can be ready. `LEASE_GROUP` identifies membership independently of the `COORDINATOR_SERVICE` address used for worker reports. Keep the group stable across upgrades.
+
 The 16 Leases cap the number of active controllers. Rendezvous hashing can leave controllers idle even below that limit. Inspect the actual holders after a rollout.
 
 ```sh
@@ -56,7 +58,7 @@ Adding worker nodes requires the `agenty.local/worker=true` label, enough storag
 | Symptom | Current behavior | Proposed change |
 | --- | --- | --- |
 | New pods appear slowly during bursts | The [client-go defaults](https://github.com/kubernetes/client-go/blob/v0.36.1/rest/config.go) allow 5 requests per second with a burst of 10. A cold start can require a pod lookup, claim lookup, claim creation and pod creation. | Measure client throttling separately from scheduling and image pull time. Make client QPS, burst and queue concurrency configurable. Cap outstanding starts and budget API traffic across replicas. |
-| Database reads grow with open tabs | [Session events](../orchestrator/internal/api/events.go) trigger one database read per subscriber per update. At 100 updates/s and 100 subscribers this can mean 10,000 reads/s. | Coalesce updates by session, fetch once per API process and distribute an immutable summary to local subscribers. Retain bounded queues and snapshot recovery for slow clients. |
+| Session updates slow down | Each API replica with subscribers loads one [session summary](../orchestrator/internal/api/events.go) per change and shares it with local browsers. Slow subscribers reconnect for a snapshot. | Measure notification delay and coalesce bursts for the same session if necessary. |
 | Writes or snapshots delay requests | Each browser reconnect loads all sessions. | Measure store latency and snapshot size. Page older stopped sessions, then tune database connections. |
 | Live chat saturates the process | The coordinator proxies worker HTTP and server-sent events (SSE). | Track open streams, bytes per second, memory and file descriptors. Scale API replicas independently of lifecycle work. |
 

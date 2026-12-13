@@ -24,4 +24,7 @@ RUN python -m pip install --no-cache-dir --no-binary claude-agent-sdk .
 USER node
 WORKDIR /workspace
 
+# Validate the actual latest CLIs without credentials or a provider request.
+RUN --network=none python -I -m agenty_worker.smoke
+
 CMD ["python", "-I", "-m", "agenty_worker"]

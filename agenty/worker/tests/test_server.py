@@ -10,7 +10,7 @@ from claude_agent_sdk import ResultMessage
 
 from agenty_worker.history import History
 from agenty_worker.server import create_app
-from agenty_worker.worker import Worker
+from agenty_worker.worker import AgentRejected, TurnConflict, Worker
 
 
 class WorkerTests(unittest.IsolatedAsyncioTestCase):
@@ -63,6 +63,37 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             await agent.send("test")
         self.assertEqual(worker.state, "running")
         self.assertEqual(agent.turn_id, "provider-turn")
+
+    async def test_provider_crash_retires_interactive_worker(self):
+        self.worker.ready()
+        with self.assertLogs(level="ERROR"), patch.object(self.worker.agent, "run", side_effect=RuntimeError):
+            await self.worker.run()
+        self.assertTrue(self.worker.finished.is_set())
+        self.assertEqual(self.worker.outcome, "interrupted")
+
+    async def test_ambiguous_timeout_does_not_admit_a_second_turn(self):
+        worker = Worker("codex", None, self.history)
+        worker.ready()
+        with self.assertLogs(level="ERROR"), patch.object(worker.agent, "call", side_effect=TimeoutError):
+            with self.assertRaises(AgentRejected):
+                await worker.submit("first")
+        worker.agent.notification("turn/started", {"turn": {"id": "old"}})
+        with self.assertRaises(TurnConflict):
+            await worker.submit("second")
+        self.assertTrue(worker.finished.is_set())
+
+    async def test_stale_codex_completion_is_ignored(self):
+        worker = Worker("codex", None, self.history)
+        worker.ready()
+        worker.start_turn("new turn")
+        agent = worker.agent
+        agent.notification("turn/started", {"turn": {"id": "new"}})
+        agent.notification("item/completed", {"turnId": "old", "item": {
+            "type": "agentMessage", "id": "m", "phase": "final_answer", "text": "wrong"}})
+        agent.notification("turn/completed", {"turn": {"id": "old", "status": "completed"}})
+        self.assertEqual(worker.state, "running")
+        self.assertIsNone(agent.final_answer)
+        self.assertEqual(agent.turn_id, "new")
 
     async def test_claude_interrupt_during_streaming_or_tool_use(self):
         for reason in ("aborted_streaming", "aborted_tools"):

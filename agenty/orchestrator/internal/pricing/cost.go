@@ -1,17 +1,11 @@
-package session
+package pricing
 
 import (
 	"math"
 	"regexp"
-)
 
-// CostUpdate carries either a provider session total or an incremental turn
-// estimate. A missing price is different from a known zero-cost turn.
-type CostUpdate struct {
-	NanoUSD    *int64
-	Cumulative bool
-	Partial    bool
-}
+	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
+)
 
 // Standard short-context text pricing in nanodollars per token (USD per
 // million × 1000). Use 30-minute cache writes where retention isn't reported.
@@ -39,21 +33,26 @@ var codexRates = map[string]rates{
 var datedModel = regexp.MustCompile(`-\d{4}-\d{2}-\d{2}$`)
 
 // EstimateCost consumes the same disjoint token counts that feed Prometheus.
-func EstimateCost(provider string, totalUSD *float64, tokens map[string]map[string]int64) CostUpdate {
+func EstimateCost(provider string, totalUSD *float64, tokens map[string]map[string]int64) session.CostUpdate {
 	switch provider {
 	case "claude":
 		// Claude restores the prior spend when resuming a session.
 		if totalUSD != nil && *totalUSD >= 0 && *totalUSD < float64(math.MaxInt64)/1e9 {
 			n := int64(math.Round(*totalUSD * 1e9))
-			return CostUpdate{NanoUSD: &n, Cumulative: true}
+			return session.CostUpdate{NanoUSD: &n, Cumulative: true}
 		}
 	case "codex":
 		var total int64
-		var estimate CostUpdate
+		var estimate session.CostUpdate
+		var explicitZero bool
 		for model, counts := range tokens {
 			price := codexRates[datedModel.ReplaceAllString(model, "")]
+			if len(counts) == 0 {
+				estimate.Partial = true
+			}
 			for kind, count := range counts {
 				if count == 0 {
+					explicitZero = true
 					continue
 				}
 				var rate int64
@@ -75,9 +74,12 @@ func EstimateCost(provider string, totalUSD *float64, tokens map[string]map[stri
 				estimate.NanoUSD = &total
 			}
 		}
+		if explicitZero && !estimate.Partial {
+			estimate.NanoUSD = &total
+		}
 		if estimate.NanoUSD != nil {
 			return estimate
 		}
 	}
-	return CostUpdate{Partial: true}
+	return session.CostUpdate{Partial: true}
 }

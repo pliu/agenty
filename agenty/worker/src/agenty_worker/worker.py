@@ -93,6 +93,8 @@ class Worker:
         try:
             await self.agent.send(text)
         except Exception as exc:
+            if self.finished.is_set():
+                return
             if isinstance(exc, TimeoutError):
                 self.metrics.errors.add("timeout")
             logging.exception("Agent rejected a message")
@@ -141,6 +143,16 @@ class Worker:
         self.metrics.waiting(bool(self.pending))
         future.set_result(response)
 
+    def fail_provider(self):
+        """Retire this process when the provider connection cannot be reused."""
+        if self.outcome is not None:
+            return
+        starting = self.state == "starting"
+        self.complete({"status": "failed", "error": "The agent process stopped"})
+        if self.outcome is None:
+            self.finish("startup_failed" if starting else "interrupted")
+        self.emit("agent.error", {"message": "The agent process stopped"})
+
     async def run(self):
         try:
             await self.agent.run()
@@ -150,13 +162,7 @@ class Worker:
                 return
             logging.exception("Agent session failed")
             self.metrics.errors.add("process")
-            self.complete({"status": "failed", "error": "The agent process stopped"})
-            if self.one_shot:
-                if self.outcome is None:
-                    self.finish("startup_failed")
-            else:
-                self.state = "failed"
-            self.emit("agent.error", {"message": "The agent process stopped"})
+            self.fail_provider()
 
     async def submit(self, text, key=None):
         if self.one_shot and self.run_id:

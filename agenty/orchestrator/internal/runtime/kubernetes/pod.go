@@ -10,6 +10,13 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
+const runLabel = "agenty.local/run"
+const shardLabel = "agenty.local/shard"
+
+func sessionLabels(id string) map[string]string {
+	return map[string]string{managedLabel: id, shardLabel: strconv.Itoa(session.Shard(id))}
+}
+
 func (a *Runtime) workerPod(sess session.Session) (*core.Pod, error) {
 	worker := core.Container{
 		Name:            "worker",
@@ -43,7 +50,7 @@ func (a *Runtime) workerPod(sess session.Session) (*core.Pod, error) {
 	pod := &core.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: podName(sess.ID), Namespace: a.config.Namespace,
-			Labels: map[string]string{managedLabel: sess.ID, "agenty.local/shard": strconv.Itoa(session.Shard(sess.ID))},
+			Labels: sessionLabels(sess.ID),
 		},
 		Spec: core.PodSpec{
 			NodeSelector:  map[string]string{workerNode: "true"},
@@ -57,6 +64,7 @@ func (a *Runtime) workerPod(sess session.Session) (*core.Pod, error) {
 		},
 	}
 
+	pod.Labels[runLabel] = sess.Run.ID
 	for _, provider := range providers {
 		if provider.ID == sess.Provider {
 			provider.configure(a.config, pod)
@@ -74,7 +82,7 @@ func (a *Runtime) workerClaim(sess session.Session) *core.PersistentVolumeClaim 
 	return &core.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: claimName(sess.ID), Namespace: a.config.Namespace,
-			Labels: map[string]string{managedLabel: sess.ID, "agenty.local/shard": strconv.Itoa(session.Shard(sess.ID))},
+			Labels: sessionLabels(sess.ID),
 		},
 		Spec: core.PersistentVolumeClaimSpec{
 			AccessModes: []core.PersistentVolumeAccessMode{core.ReadWriteOnce},

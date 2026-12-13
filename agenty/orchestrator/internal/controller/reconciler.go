@@ -7,7 +7,6 @@ import (
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
-	"github.com/pliu/agenty/agenty/orchestrator/internal/worker"
 )
 
 const DefaultStartupTimeout = 3 * time.Minute
@@ -37,10 +36,24 @@ func (r *Reconciler) check(ctx context.Context, id string) error {
 
 func (r *Reconciler) Reconcile(ctx context.Context, s session.Session) error {
 	w, err := r.Runtime.Observe(ctx, s)
+	var other *runtime.OtherRun
+	if errors.As(err, &other) {
+		obsolete, checkErr := r.Sessions.Obsolete(ctx, s, other.RunID, other.UID)
+		if checkErr != nil {
+			return checkErr
+		}
+		if obsolete {
+			if err := r.check(ctx, s.ID); err != nil {
+				return err
+			}
+			return r.Runtime.Stop(ctx, s, other.UID)
+		}
+		err = runtime.ErrIdentity
+	}
 	if errors.Is(err, runtime.ErrIdentity) || errors.Is(err, runtime.ErrForeignWorker) {
 		switch s.State {
 		case session.StateStopping:
-			return r.Sessions.Transition(ctx, s, session.StateStopped, s.Reason, "")
+			return r.Sessions.Transition(ctx, s, session.StateFailed, "Worker identity changed during stop, refusing to delete an unverified pod", "")
 		case session.StateDeleting:
 			if errors.Is(err, runtime.ErrForeignWorker) {
 				return r.deleteState(ctx, s)
@@ -101,7 +114,7 @@ func (r *Reconciler) ensure(ctx context.Context, s session.Session) error {
 			return r.Sessions.Transition(ctx, s, session.StateStopped, "Run interrupted", "")
 		}
 		if s.WantsRecovery() {
-			return r.interrupted(ctx, s, s.Run.WorkerID)
+			return r.Sessions.Interrupt(ctx, s, s.Run.WorkerID)
 		}
 		return r.Sessions.Transition(ctx, s, session.StateFailed, "Worker pod was removed", "")
 	}
@@ -144,15 +157,6 @@ func (r *Reconciler) ensure(ctx context.Context, s session.Session) error {
 	return r.observe(ctx, s, w)
 }
 
-// Persist the terminal run before removing any remaining worker. A replacement
-// receives a new run ID and never inherits the original prompt.
-func (r *Reconciler) interrupted(ctx context.Context, s session.Session, workerID string) error {
-	if started, err := time.Parse(time.RFC3339Nano, s.Run.StartedAt); err == nil && time.Since(started) >= time.Minute {
-		s.RestartCount = 0
-	}
-	return r.Sessions.Transition(ctx, s, session.StateRecovering, "Worker interrupted", workerID)
-}
-
 // The first replacement is immediate. Bound the rate of repeated crashes,
 // including across coordinator restarts, using the saved interruption time.
 func restartDelay(s session.Session) time.Duration {
@@ -177,12 +181,14 @@ func (r *Reconciler) startupExpired(s session.Session) bool {
 }
 
 func (r *Reconciler) observe(ctx context.Context, s session.Session, w *runtime.Worker) error {
+	if w.Outcome == session.RunStartupFailed {
+		return r.Sessions.Retire(ctx, s, w.Outcome, "Worker provider failed to initialize", w.ID)
+	}
 	if s.WantsRecovery() && (w.Deleting || w.Outcome != "" || w.Exited) {
-		return r.interrupted(ctx, s, w.ID)
+		return r.Sessions.Interrupt(ctx, s, w.ID)
 	}
 	if s.Mode == session.ModeOneShot && w.Outcome != "" {
-		s.Run.Finish(w.Outcome)
-		return r.Sessions.Transition(ctx, s, session.StateStopping, "", w.ID)
+		return r.Sessions.Retire(ctx, s, w.Outcome, "", w.ID)
 	}
 	state, reason := w.State, w.Reason
 	if state == session.StateStarting {
@@ -191,8 +197,7 @@ func (r *Reconciler) observe(ctx context.Context, s session.Session, w *runtime.
 			// A transient readiness failure can precede a terminal outcome.
 			if !w.UnreadySince.IsZero() && time.Since(w.UnreadySince) < 30*time.Second {
 				if s.Run.Address != "" {
-					s.Run.Address = ""
-					if _, err := r.Sessions.Save(ctx, s); err != nil {
+					if err := r.Sessions.Observe(ctx, s, s.State, s.Reason, w.ID, ""); err != nil {
 						return err
 					}
 				}
@@ -201,18 +206,19 @@ func (r *Reconciler) observe(ctx context.Context, s session.Session, w *runtime.
 				}
 				return nil
 			}
+			if s.WantsRecovery() {
+				return r.Sessions.Interrupt(ctx, s, w.ID)
+			}
 			state, reason = session.StateFailed, "Worker lost readiness"
 		case r.startupExpired(s):
 			state, reason = session.StateFailed, "Worker startup timed out"
 		}
 	}
-	if s.Mode == session.ModeOneShot && state == session.StateFailed {
-		s.Run.Finish("failed")
-		return r.Sessions.Transition(ctx, s, session.StateStopping, reason, w.ID)
+	if state == session.StateFailed {
+		return r.Sessions.Retire(ctx, s, session.RunFailed, reason, w.ID)
 	}
 	if s.State != state || s.Reason != reason || s.Run.WorkerID != w.ID || s.Run.Address != w.Address {
-		s.Run.Address = w.Address
-		return r.Sessions.Transition(ctx, s, state, reason, w.ID)
+		return r.Sessions.Observe(ctx, s, state, reason, w.ID, w.Address)
 	}
 	if state == session.StateReady && s.Run.Pending != "" {
 		return r.dispatch(ctx, s, w.Address)
@@ -222,28 +228,28 @@ func (r *Reconciler) observe(ctx context.Context, s session.Session, w *runtime.
 
 // The prompt stays in the durable queue until the worker commits its turn.
 func (r *Reconciler) dispatch(ctx context.Context, s session.Session, address string) error {
-	if s.Run.Status == "queued" {
-		s.Run.Status = "dispatching"
-		ok, err := r.Sessions.Save(ctx, s)
-		if err != nil || !ok {
-			return err
-		}
-		s.Revision++
-	}
 	if err := r.check(ctx, s.ID); err != nil {
 		return err
 	}
-	turn, err := r.Sender.Send(ctx, address, s.Run.WorkerID, s.Run.ID, s.Run.Pending)
-	if errors.Is(err, worker.ErrRejected) {
-		s.Run.Finish("failed")
-		return r.Sessions.Transition(ctx, s, session.StateStopping, "Worker rejected the queued prompt", s.Run.WorkerID)
+	err := r.Sessions.Dispatch(ctx, &s, func(call context.Context) (int64, error) {
+		return r.Sender.Send(call, address, s.Run.WorkerID, s.Run.ID, s.Run.Pending)
+	})
+	if errors.Is(err, session.ErrEndpointChanged) {
+		// Bypass the informer on a routing conflict. Never send to a replacement.
+		observed, lookupErr := r.Runtime.Refresh(ctx, s)
+		if lookupErr != nil && !errors.Is(lookupErr, runtime.ErrIdentity) && !errors.Is(lookupErr, runtime.ErrForeignWorker) {
+			var other *runtime.OtherRun
+			if !errors.As(lookupErr, &other) {
+				return lookupErr
+			}
+		}
+		if observed != nil && observed.ID == s.Run.WorkerID && observed.State == session.StateReady && observed.Address != address {
+			return r.Sessions.Observe(ctx, s, observed.State, observed.Reason, observed.ID, observed.Address)
+		}
+		return r.Sessions.Retire(ctx, s, session.RunFailed, "Worker identity could not be verified", s.Run.WorkerID)
 	}
-	if err != nil {
-		return err
+	if errors.Is(err, session.ErrRejected) {
+		return r.Sessions.Retire(ctx, s, session.RunFailed, "Worker rejected the queued prompt", s.Run.WorkerID)
 	}
-	s.Run.Pending = ""
-	s.Run.TurnID = turn
-	s.Run.Status = "running"
-	_, err = r.Sessions.Save(ctx, s)
 	return err
 }

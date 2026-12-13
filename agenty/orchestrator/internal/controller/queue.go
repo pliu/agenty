@@ -13,6 +13,7 @@ import (
 )
 
 type Queue struct {
+	OnSynced    func()
 	OnProcessed func(elapsed time.Duration, retry, failed bool)
 	shards      []int
 	rescan      chan struct{}
@@ -74,6 +75,9 @@ func (a *Queue) Run(ctx context.Context, r Reconciler, scan func(context.Context
 		for _, id := range ids {
 			a.Enqueue(id)
 		}
+		if a.OnSynced != nil {
+			a.OnSynced()
+		}
 		timer.Reset(time.Minute)
 	}
 }
@@ -84,14 +88,11 @@ func (a *Queue) process(ctx context.Context, r *Reconciler, id string) {
 	call, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	sess, err := r.Sessions.Get(call, id)
-	if err == nil {
-		switch sess.State {
-		case session.StateStarting, session.StateRecovering, session.StateStopping, session.StateDeleting, session.StateReady:
-			err = r.Reconcile(call, sess)
-			// Check deadlines and asynchronous volume deletion even without worker events.
-			if err == nil && (sess.State != session.StateReady || sess.Run.Pending != "") {
-				a.queue.AddAfter(id, 2*time.Second)
-			}
+	if err == nil && sess.Active() {
+		err = r.Reconcile(call, sess)
+		// Check deadlines and asynchronous volume deletion even without worker events.
+		if err == nil && (sess.State != session.StateReady || sess.Run.Pending != "") {
+			a.queue.AddAfter(id, 2*time.Second)
 		}
 	}
 	failed := err != nil && !errors.Is(err, session.ErrNotFound) && ctx.Err() == nil

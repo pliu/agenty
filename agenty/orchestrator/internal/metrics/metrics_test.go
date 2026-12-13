@@ -12,6 +12,7 @@ import (
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/storage/postgres"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/testdb"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/turns"
 )
 
 func setup(t *testing.T) (*Metrics, *session.Service, session.Store) {
@@ -23,7 +24,7 @@ func setup(t *testing.T) (*Metrics, *session.Service, session.Store) {
 	t.Cleanup(func() { raw.Close() })
 	m := New(func() int { return 3 })
 	store := m.Store(raw)
-	service := session.New(store, nil)
+	service := session.New(store)
 	service.OnTransition = m.Transition
 	return m, service, store
 }
@@ -46,8 +47,8 @@ func scrape(t *testing.T, h http.Handler, expected ...string) string {
 
 func TestLifecycle(t *testing.T) {
 	ctx := t.Context()
-	m, svc, store := setup(t)
-	handler := m.Handler(store, http.NotFoundHandler())
+	m, svc, _ := setup(t)
+	handler := m.Handler(http.NotFoundHandler())
 	opts := session.Options{Provider: "claude", Mode: session.ModeInteractive}
 	s, err := svc.Create(ctx, opts, "key")
 	if err != nil {
@@ -106,8 +107,9 @@ func TestOrderedReports(t *testing.T) {
 			ctx := t.Context()
 			m, svc, store := setup(t)
 			updates := make(chan string, 6)
-			m.Reported = func(id string) { updates <- id }
-			h := m.Handler(store, http.NotFoundHandler())
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /internal/turns/{id}", turns.Handler(store, func(s session.Session, r turns.Report) { m.Record(s, r); updates <- s.ID }))
+			h := m.Handler(mux)
 			s, err := svc.Create(ctx, session.Options{Provider: "codex", Mode: mode}, "")
 			if err != nil {
 				t.Fatal(err)
@@ -174,7 +176,7 @@ func TestOrderedReports(t *testing.T) {
 }
 
 func TestHTTPAndSSE(t *testing.T) {
-	m, _, store := setup(t)
+	m, _, _ := setup(t)
 	public := http.NewServeMux()
 	var h http.Handler
 	public.HandleFunc("GET /sessions/{id}/events", func(w http.ResponseWriter, r *http.Request) {
@@ -185,7 +187,7 @@ func TestHTTPAndSSE(t *testing.T) {
 		}
 		scrape(t, h, "agenty_sse_connections 1")
 	})
-	h = m.Handler(store, public)
+	h = m.Handler(public)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/sessions/private-id/events", nil))
 	if !w.Flushed {
@@ -196,5 +198,42 @@ func TestHTTPAndSSE(t *testing.T) {
 		`agenty_http_request_duration_seconds_count{route="unmatched"} 1`)
 	if strings.Contains(body, "private-id") || strings.Contains(body, `agenty_http_request_duration_seconds_count{route="GET /sessions/{id}/events"}`) {
 		t.Fatal("invalid HTTP metrics")
+	}
+}
+
+func TestRecoveryTimerSurvivesControllerChange(t *testing.T) {
+	a, svc, store := setup(t)
+	ctx := t.Context()
+	s, err := svc.Create(ctx, session.Options{Mode: session.ModeInteractive, Provider: "codex"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.Interrupt(ctx, s, "worker"); err != nil {
+		t.Fatal(err)
+	}
+	s, err = svc.Get(ctx, s.ID)
+	if err != nil || s.RecoveryStarted == "" {
+		t.Fatal(s, err)
+	}
+	if err = svc.Restart(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	b := New(func() int { return 0 })
+	replacement := session.New(store)
+	replacement.OnTransition = b.Transition
+	s, err = replacement.Get(ctx, s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = replacement.Transition(ctx, s, session.StateReady, "", "new"); err != nil {
+		t.Fatal(err)
+	}
+	scrape(t, b.Handler(http.NotFoundHandler()), `agenty_worker_recovery_duration_seconds_count{provider="codex"} 1`)
+	if strings.Contains(scrape(t, a.Handler(http.NotFoundHandler())), "agenty_worker_recovery_duration_seconds_count") {
+		t.Fatal("double counted recovery")
+	}
+	s, err = svc.Get(ctx, s.ID)
+	if err != nil || s.RecoveryStarted != "" {
+		t.Fatal(s, err)
 	}
 }

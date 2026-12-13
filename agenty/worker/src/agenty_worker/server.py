@@ -22,14 +22,14 @@ def create_app(worker, token):
             raise web.HTTPUnauthorized()
         target_uid = request.headers.get("Agenty-Worker-UID")
         if pod_uid and target_uid is not None and target_uid != pod_uid:
-            raise web.HTTPConflict(text="Worker pod has changed")
+            raise web.HTTPConflict(text="Worker pod has changed", headers={"Agenty-Identity-Mismatch": "true"})
         return await handler(request)
 
     routes = web.RouteTableDef()
 
     @routes.get("/healthz")
     async def health(_request):
-        available = worker.state in {"ready", "running", "finished"} and worker.outcome != "startup_failed"
+        available = worker.state in {"ready", "running", "finished"} and worker.outcome not in {"startup_failed", "interrupted"}
         return web.json_response({"state": worker.state}, status=200 if available else 503)
 
     @routes.get("/session")
@@ -136,7 +136,7 @@ def create_app(worker, token):
     async def disconnect_clients(_app):
         worker.stream.close()
 
-    async def stop_after_turn(_app):
+    async def stop_on_finish(_app):
         async def shutdown():
             await worker.finished.wait()
             # Give the stream time to deliver the saved terminal event and any snapshot fetch.
@@ -153,7 +153,6 @@ def create_app(worker, token):
     app = web.Application(client_max_size=64 * 1024, middlewares=[authorize])
     app.add_routes(routes)
     app.cleanup_ctx.append(run_agent)
-    if worker.one_shot:
-        app.cleanup_ctx.append(stop_after_turn)
+    app.cleanup_ctx.append(stop_on_finish)
     app.on_shutdown.append(disconnect_clients)
     return app

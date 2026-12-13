@@ -1,8 +1,10 @@
 package coordination
 
 import (
+	"context"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -81,5 +83,54 @@ func TestMembershipExpiryAndShardTakeover(t *testing.T) {
 	age(b)
 	if !slices.Equal(renew(b), all) {
 		t.Fatal("orphaned shard after expiry")
+	}
+}
+
+func TestBlockedStartupNeverReadyAndStopsRenewing(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	kube := fake.NewSimpleClientset()
+	m := Manager{identity: "a", release: "test", pod: meta.OwnerReference{UID: "pod"}, leases: kube.CoordinationV1().Leases("test")}
+	var ready atomic.Bool
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.run(ctx, func(c context.Context, shards []int, synced func()) error {
+			<-c.Done()
+			cancel()
+			return c.Err()
+		}, func(ok bool) {
+			if ok {
+				ready.Store(true)
+			}
+		}, 30*time.Millisecond)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("failed to cancel blocked startup")
+	}
+	if ready.Load() {
+		t.Fatal("ready before initial scan")
+	}
+}
+
+func TestAssignmentReadyAfterSync(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	m := Manager{identity: "a", release: "test", pod: meta.OwnerReference{UID: "pod"}, leases: fake.NewSimpleClientset().CoordinationV1().Leases("test")}
+	var ready atomic.Bool
+	m.Run(ctx, func(c context.Context, shards []int, synced func()) error {
+		synced()
+		<-c.Done()
+		return c.Err()
+	}, func(ok bool) {
+		if ok {
+			ready.Store(true)
+			cancel()
+		}
+	})
+	if !ready.Load() {
+		t.Fatal("successful assignment never ready")
 	}
 }

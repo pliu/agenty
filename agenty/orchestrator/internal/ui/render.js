@@ -28,7 +28,8 @@ export function showError(message = "") {
 
 export function updateControls() {
   const session = currentSession();
-  const idle = session?.mode === "one-shot" && session.state === "stopped";
+  const restartable = ["stopped", "failed"].includes(session?.state);
+  const idle = session?.mode === "one-shot" && restartable;
   const mode = session?.mode === "one-shot" ? "One-shot" : "Interactive";
   element("title").textContent = session ? session.title || providerName(session.provider) : "Choose a session";
   const provider = session?.title ? providerName(session.provider) : "";
@@ -38,8 +39,8 @@ export function updateControls() {
   element("status").textContent = session
     ? [provider, session.model, mode, policy, status, sessionCost(session), session.reason].filter(Boolean).join(" · ")
     : "";
-  element("start").hidden = !session || idle || session.state !== "stopped";
-  element("stop").hidden = !session || ["stopping", "stopped", "deleting"].includes(session.state);
+  element("start").hidden = !session || idle || !restartable;
+  element("stop").hidden = !session || ["stopping", "stopped", "failed", "deleting"].includes(session.state);
   element("delete").hidden = !session || session.state === "deleting";
   element("rename").hidden = !session || session.state === "deleting";
   element("interrupt").hidden = !session || session.state !== "ready" || state.turn === null;

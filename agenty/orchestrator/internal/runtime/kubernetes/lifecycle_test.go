@@ -30,7 +30,7 @@ func TestOneShotReusesClaimAndDeletesItOnlyWithSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	s := session.New(db, nil)
+	s := session.New(db)
 	client := fake.NewSimpleClientset().CoreV1()
 	app := &Runtime{
 		config: Config{Namespace: "agenty"},
@@ -147,7 +147,7 @@ func TestRestartRejectsLostOrReplacedClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	s := session.New(db, nil)
+	s := session.New(db)
 	client := fake.NewSimpleClientset().CoreV1()
 	app := &Runtime{
 		config: Config{Namespace: "agenty"},
@@ -315,7 +315,7 @@ func TestInteractiveWorkerExitObservations(t *testing.T) {
 	}{
 		{"eviction", core.Pod{Status: core.PodStatus{Phase: core.PodFailed}}, session.StateRecovering},
 		{"process exit", core.Pod{Status: core.PodStatus{ContainerStatuses: []core.ContainerStatus{{Name: "worker", State: terminated}}}}, session.StateRecovering},
-		{"setup failure", core.Pod{Status: core.PodStatus{Phase: core.PodFailed, InitContainerStatuses: []core.ContainerStatus{{Name: "setup", State: terminated}}}}, session.StateFailed},
+		{"setup failure", core.Pod{Status: core.PodStatus{Phase: core.PodFailed, InitContainerStatuses: []core.ContainerStatus{{Name: "setup", State: terminated}}}}, session.StateStopping},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -324,12 +324,12 @@ func TestInteractiveWorkerExitObservations(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			service := session.New(db, nil)
+			service := session.New(db)
 			s, err := service.Create(ctx, session.Options{Provider: "codex", Mode: session.ModeInteractive}, "")
 			if err != nil {
 				t.Fatal(err)
 			}
-			tc.pod.ObjectMeta = metav1.ObjectMeta{Name: podName(s.ID), Namespace: "agenty", Labels: map[string]string{managedLabel: s.ID}, UID: "worker-1"}
+			tc.pod.ObjectMeta = metav1.ObjectMeta{Name: podName(s.ID), Namespace: "agenty", Labels: map[string]string{managedLabel: s.ID, runLabel: s.Run.ID}, UID: "worker-1"}
 			client := fake.NewSimpleClientset(&tc.pod).CoreV1()
 			workers := &Runtime{
 				config:   Config{Namespace: "agenty"},
@@ -343,6 +343,71 @@ func TestInteractiveWorkerExitObservations(t *testing.T) {
 			current, err := service.Get(ctx, s.ID)
 			if err != nil || current.State != tc.want || current.Run.WorkerID != "worker-1" {
 				t.Fatal(current, err)
+			}
+		})
+	}
+}
+
+type runHistory struct {
+	session.Store
+	runs  []session.Run
+	saved session.Session
+}
+
+func (h *runHistory) Runs(context.Context, string) ([]session.Run, error) { return h.runs, nil }
+func (h *runHistory) CompareAndSwap(_ context.Context, s session.Session) (bool, error) {
+	h.saved = s
+	return true, nil
+}
+
+func TestRunIdentityAndObsoleteCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name, run, uid, sessionID string
+		obsolete                  bool
+	}{
+		{"confirmed old", "old", "old-uid", "s", true},
+		{"unverified uid", "old", "other-uid", "s", false},
+		{"same run changed uid", "new", "other-uid", "s", false},
+		{"foreign", "old", "old-uid", "other", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			s := session.Session{ID: "s", Mode: session.ModeOneShot, Provider: "codex", State: session.StateStarting, Run: session.Run{ID: "new"}}
+			rt := &Runtime{config: Config{Namespace: "test"}, informer: cache.NewSharedIndexInformer(&cache.ListWatch{}, &core.Pod{}, 0, cache.Indexers{})}
+			old := s
+			old.Run.ID = tc.run
+			pod, err := rt.workerPod(old)
+			if err != nil || pod.Labels[runLabel] != tc.run {
+				t.Fatal(err)
+			}
+			pod.UID = types.UID(tc.uid)
+			pod.Labels[managedLabel] = tc.sessionID
+			client := fake.NewSimpleClientset(pod)
+			rt.pods = client.CoreV1().Pods("test")
+			if tc.run == s.Run.ID {
+				s.Run.WorkerID = "expected"
+			}
+			if w, err := rt.Observe(ctx, s); w != nil || err == nil {
+				t.Fatal("adopted incorrect pod", w, err)
+			}
+			h := &runHistory{runs: []session.Run{{ID: "old", WorkerID: "old-uid", FinishedAt: "done"}}}
+			r := controller.Reconciler{Sessions: session.New(h), Runtime: rt}
+			if err = r.Reconcile(ctx, s); err != nil {
+				t.Fatal(err)
+			}
+			_, err = rt.pods.Get(ctx, pod.Name, metav1.GetOptions{})
+			if apierrors.IsNotFound(err) != tc.obsolete || (!tc.obsolete && h.saved.State != session.StateFailed) {
+				t.Fatal(err, h.saved)
+			}
+			if tc.obsolete {
+				for _, action := range client.Actions() {
+					if d, ok := action.(interface{ GetDeleteOptions() metav1.DeleteOptions }); ok {
+						opts := d.GetDeleteOptions()
+						if opts.Preconditions == nil || opts.Preconditions.UID == nil || *opts.Preconditions.UID != pod.UID {
+							t.Fatal("unsafe delete")
+						}
+					}
+				}
 			}
 		})
 	}

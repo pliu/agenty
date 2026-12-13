@@ -39,7 +39,7 @@ if [ -n "$$CODEX_HOST_DIR" ]; then \
 fi
 endef
 
-.PHONY: kind_create kind_cluster kind_config kind_use_context kind_cache kind_registry envoy_apply kind_destroy worker_push coordinator_install
+.PHONY: kind_create kind_cluster kind_config kind_use_context kind_cache kind_registry envoy_apply kind_destroy worker_push coordinator_install coordinator_upgrade
 .PHONY: monitoring_apply alertmanager_check alertmanager_apply logging_apply
 
 kind_create: monitoring_apply logging_apply
@@ -151,6 +151,10 @@ worker_push: kind_registry
 	docker push "$(WORKER_IMAGE)"
 
 coordinator_install: kind_create worker_push
+	$(MAKE) coordinator_upgrade
+
+# Reuse an existing cluster, registry and worker image during coordinator development.
+coordinator_upgrade:
 	docker build --tag "$(COORDINATOR_IMAGE)" agenty/orchestrator
 	docker push "$(COORDINATOR_IMAGE)"
 	@set -e; \

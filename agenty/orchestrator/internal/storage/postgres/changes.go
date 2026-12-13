@@ -29,8 +29,12 @@ func commitChange(ctx context.Context, tx *sql.Tx, id string, reconcile bool) er
 
 // Listen subscribes to the API stream (nil shards) or the assigned work channels.
 // Resync after subscribing and on reconnect to cover gaps in delivery.
-func (s *Store) Listen(ctx context.Context, shards []int, changed func(string), resync func()) error {
-	l := pq.NewListener(s.dsn, time.Second, 10*time.Second, nil)
+func (s *Store) Listen(ctx context.Context, shards []int, changed func(string), connected func(bool)) error {
+	l := pq.NewListener(s.dsn, time.Second, 10*time.Second, func(event pq.ListenerEventType, _ error) {
+		if event == pq.ListenerEventDisconnected {
+			connected(false)
+		}
+	})
 	stop := context.AfterFunc(ctx, func() { l.Close() })
 	defer stop()
 	defer l.Close()
@@ -45,7 +49,7 @@ func (s *Store) Listen(ctx context.Context, shards []int, changed func(string), 
 			}
 		}
 	}
-	resync()
+	connected(true)
 	tick := time.NewTicker(30 * time.Second)
 	defer tick.Stop()
 	for {
@@ -59,7 +63,7 @@ func (s *Store) Listen(ctx context.Context, shards []int, changed func(string), 
 				return ctx.Err()
 			}
 			if n == nil {
-				resync()
+				connected(true)
 			} else {
 				changed(n.Extra)
 			}
@@ -67,10 +71,10 @@ func (s *Store) Listen(ctx context.Context, shards []int, changed func(string), 
 	}
 }
 
-const active = "shard_id = ANY($1) AND state IN ('starting','ready','recovering','stopping','deleting')"
+const active = "shard_id = ANY($1) AND state = ANY($2)"
 
 func (s *Store) ActiveIDs(ctx context.Context, shards []int) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id FROM sessions WHERE "+active, pq.Array(shards))
+	rows, err := s.db.QueryContext(ctx, "SELECT id FROM sessions WHERE "+active, pq.Array(shards), pq.Array(session.ActiveStates()))
 	if err != nil {
 		return nil, err
 	}

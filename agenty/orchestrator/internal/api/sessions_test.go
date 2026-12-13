@@ -39,17 +39,17 @@ func (s sessionLookup) Get(_ context.Context, id string) (session.Session, error
 
 func TestSessionLookupThroughStoreInterface(t *testing.T) {
 	app := &App{Sessions: session.New(sessionLookup{sess: session.Session{
-		ID: "example", Mode: session.ModeOneShot, State: session.StateReady, Run: session.Run{WorkerID: "current-pod"},
-	}}, nil)}
+		ID: "example", Mode: session.ModeOneShot, State: session.StateReady, Run: session.Run{ID: "current-run", WorkerID: "current-pod"},
+	}})}
 	handler := app.Handler()
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/sessions/example", nil))
 
-	var sess sessionResponse
+	var sess session.Session
 	if err := json.Unmarshal(response.Body.Bytes(), &sess); err != nil {
 		t.Fatal(err)
 	}
-	if response.Code != http.StatusOK || sess.ID != "example" || sess.RunID != "current-pod" {
+	if response.Code != http.StatusOK || sess.ID != "example" || sess.Run.ID != "current-run" || strings.Contains(response.Body.String(), "current-pod") {
 		t.Fatalf("expected the ready session with its run ID, got %d %s", response.Code, response.Body)
 	}
 
@@ -74,7 +74,25 @@ func TestSessionEventsSnapshotUpdatesAndRemoval(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	updates := &Updates{}
-	app := &App{Sessions: session.New(database(t, testdb.URL(t)), updates.Publish), Updates: updates}
+	dsn := testdb.URL(t)
+	app := &App{Sessions: session.New(database(t, dsn)), Updates: updates}
+	listener := database(t, dsn)
+	synced := make(chan struct{}, 1)
+	doneListening := make(chan error, 1)
+	go func() {
+		doneListening <- listener.Listen(ctx, nil, func(id string) { updates.Publish(ctx, app.Sessions, id) }, func(ok bool) {
+			if ok {
+				synced <- struct{}{}
+			}
+		})
+	}()
+	defer func() { cancel(); <-doneListening }()
+	select {
+	case <-synced:
+	case <-time.After(5 * time.Second):
+		t.Fatal("listener timeout")
+	}
+
 	rec := &eventRecorder{httptest.NewRecorder(), make(chan string, 8)}
 	req := httptest.NewRequestWithContext(ctx, "GET", "/api/sessions/events", nil)
 	done := make(chan struct{})
@@ -127,7 +145,7 @@ func (catalog) Providers() []runtime.Provider {
 }
 
 func TestProviderCatalogDrivesValidation(t *testing.T) {
-	app := App{Sessions: session.New(database(t, testdb.URL(t)), nil), Runtime: catalog{}}
+	app := App{Sessions: session.New(database(t, testdb.URL(t))), Runtime: catalog{}}
 	handler := app.Handler()
 	res := httptest.NewRecorder()
 	handler.ServeHTTP(res, httptest.NewRequest("GET", "/api/providers", nil))
@@ -145,7 +163,7 @@ func TestProviderCatalogDrivesValidation(t *testing.T) {
 }
 
 func TestSessionPolicy(t *testing.T) {
-	app := App{Sessions: session.New(database(t, testdb.URL(t)), nil), Runtime: catalog{}}
+	app := App{Sessions: session.New(database(t, testdb.URL(t))), Runtime: catalog{}}
 	handler := app.Handler()
 	for _, tc := range []struct {
 		mode, policy, want string
@@ -167,7 +185,7 @@ func TestSessionPolicy(t *testing.T) {
 			}
 			continue
 		}
-		var got sessionResponse
+		var got session.Session
 		if res.Code != http.StatusAccepted || json.Unmarshal(res.Body.Bytes(), &got) != nil || got.Policy != tc.want {
 			t.Errorf("%s expected policy %s, got %d %s", body, tc.want, res.Code, res.Body)
 		}
@@ -182,5 +200,33 @@ func TestEmbeddedUIAssets(t *testing.T) {
 		if response.Code != http.StatusOK || response.Body.Len() == 0 {
 			t.Errorf("asset %q returned %d with %d bytes", path, response.Code, response.Body.Len())
 		}
+	}
+}
+
+type summaryCounter struct {
+	session.Store
+	reads int
+}
+
+func (s *summaryCounter) Summary(ctx context.Context, id string) (session.Session, error) {
+	s.reads++
+	return session.Session{ID: id}, nil
+}
+func TestUpdatesFetchOncePerChange(t *testing.T) {
+	updates := Updates{}
+	store := &summaryCounter{}
+	svc := session.New(store)
+	updates.Publish(t.Context(), svc, "idle")
+	first, closeFirst := updates.subscribe()
+	defer closeFirst()
+	second, closeSecond := updates.subscribe()
+	defer closeSecond()
+	updates.Publish(t.Context(), svc, "shared")
+	if store.reads != 1 || len(first) != 1 || len(second) != 1 || <-first != <-second {
+		t.Fatal(store.reads)
+	}
+	updates.Reset()
+	if _, ok := <-first; ok {
+		t.Fatal("subscriber survived reset")
 	}
 }

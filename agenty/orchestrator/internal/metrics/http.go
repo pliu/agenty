@@ -6,17 +6,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 // HTTPRoute forwards only the UI and public API to this service.
-func (m *Metrics) Handler(store session.Store, public http.Handler) http.Handler {
+func (m *Metrics) Handler(public http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{}))
-	if store != nil {
-		mux.HandleFunc("POST /internal/turns/{id}", m.receive(store))
-	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rw := &response{ResponseWriter: w}

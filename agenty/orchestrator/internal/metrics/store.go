@@ -44,6 +44,11 @@ func (s measuredStore) Get(ctx context.Context, id string) (result session.Sessi
 	return s.Store.Get(ctx, id)
 }
 
+func (s measuredStore) Summary(ctx context.Context, id string) (result session.Session, err error) {
+	defer s.observe("summary", time.Now(), &err)
+	return s.Store.Summary(ctx, id)
+}
+
 func (s measuredStore) List(ctx context.Context, states ...string) (result []session.Session, err error) {
 	defer s.observe("list", time.Now(), &err)
 	return s.Store.List(ctx, states...)
