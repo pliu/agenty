@@ -1,0 +1,127 @@
+import asyncio
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from claude_agent_sdk import AssistantMessage, ResultMessage, ToolResultBlock, ToolUseBlock
+
+from agenty_worker.history import History
+from agenty_worker.metrics import Reporter
+from agenty_worker.worker import Worker
+
+
+class MetricsTests(unittest.IsolatedAsyncioTestCase):
+    def worker(self, provider="codex", **kwargs):
+        state = TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        history = History(Path(state.name) / "test.db")
+        self.addCleanup(history.close)
+        worker = Worker(provider, kwargs.pop("model", None), history, **kwargs)
+        worker.ready()
+        return worker
+
+    async def test_overlapping_input_wait_is_subtracted_once(self):
+        worker = self.worker()
+        now = 100
+        with patch("agenty_worker.metrics.time") as clock:
+            clock.monotonic.side_effect = lambda: now
+            worker.start_turn("private")
+            worker.metrics.tool_start("id", "Bash")
+            now = 102
+            tasks = [asyncio.create_task(worker.ask("approval", {})) for _ in range(2)]
+            await asyncio.sleep(0)
+            now = 110
+            for pair in list(worker.pending.values()):
+                worker.answer_request(*pair, {"allow": True})
+                now += 2
+            await asyncio.gather(*tasks)
+            worker.emit("text.delta", {"text": "secret"})
+            now = 115
+            worker.metrics.tool_end("id", "completed")
+            worker.complete({"status": "completed"})
+            report = worker.metrics.report(1, "completed")
+            self.assertEqual((report["duration"], report["first"]), (5, 4))
+            self.assertEqual(report["tools"], [{"tool": "shell", "outcome": "completed", "duration": 5}])
+            self.assertNotIn("secret", json.dumps(report))
+
+    async def test_codex_resumed_thread_usage_and_rerouting(self):
+        worker = self.worker(model="gpt-test")
+        agent = worker.agent
+        agent.thread_id = "thread"
+        worker.start_turn("hello")
+        agent.notification("turn/started", {"turn": {"id": "a"}})
+        def usage(total, last):
+            agent.notification("thread/tokenUsage/updated", {
+                "turnId": agent.turn_id, "tokenUsage": {"total": total, "last": last},
+            })
+        for _ in range(2):
+            usage({"inputTokens": 1050, "cachedInputTokens": 12, "outputTokens": 20, "reasoningOutputTokens": 8},
+                  {"inputTokens": 50, "cachedInputTokens": 12, "outputTokens": 20, "reasoningOutputTokens": 8})
+        agent.notification("model/rerouted", {"turnId": "a", "toModel": "gpt-next"})
+        usage({"inputTokens": 1070, "cachedInputTokens": 12, "outputTokens": 23, "reasoningOutputTokens": 8}, {})
+        agent.notification("item/started", {"item": {"id": "x", "type": "commandExecution"}})
+        agent.notification("item/completed", {"item": {"id": "x", "type": "commandExecution", "exitCode": 1}})
+        agent.notification("error", {"error": {"codexErrorInfo": "rateLimitExceeded"}})
+        agent.notification("turn/completed", {"turn": {"id": "a", "status": "completed"}})
+        self.assertEqual(worker.metrics.tokens, {
+            "gpt-test": {"input": 38, "cache_read": 12, "output": 12, "reasoning": 8},
+            "gpt-next": {"input": 20, "output": 3},
+        })
+        self.assertEqual(worker.metrics.tools[0]["outcome"], "failed")
+        self.assertEqual(worker.metrics.errors, {"rate_limit"})
+        worker.start_turn("next")
+        agent.notification("turn/started", {"turn": {"id": "b"}})
+        usage({"inputTokens": 1073, "cachedInputTokens": 12, "outputTokens": 23, "reasoningOutputTokens": 8}, {})
+        self.assertEqual(worker.metrics.tokens, {"gpt-test": {"input": 3}})
+
+    async def test_claude_resumed_snapshot_and_repeated_blocks(self):
+        worker = self.worker("claude")
+        reports = []
+        async def messages():
+            for i in range(2):
+                worker.start_turn("private")
+                for key in ("a", "b"):
+                    yield AssistantMessage(model="claude-test", message_id="same",
+                                           usage={"input_tokens": 3, "output_tokens": 10},
+                                           content=[ToolUseBlock(id=key, name="Read", input={})])
+                from claude_agent_sdk import UserMessage
+                yield UserMessage(content=[ToolResultBlock(tool_use_id="a", content="private", is_error=True)])
+                yield ResultMessage(subtype="success", duration_ms=0, duration_api_ms=0, is_error=False,
+                                    num_turns=1, session_id="old", model_usage={
+                                        "claude-test": {"inputTokens": 100 + i, "outputTokens": 50 + i},
+                                        "other-model": {"inputTokens": 20 + i},
+                                    })
+        with patch("claude_agent_sdk.ClaudeSDKClient") as sdk, \
+                patch.object(worker, "provider_session", return_value="old"), \
+                patch.object(worker.reporter, "submit", side_effect=reports.append):
+            sdk.return_value.__aenter__.return_value.receive_messages = messages
+            await worker.agent.run()
+        self.assertEqual(reports[0]["tokens"], {"claude-test": {"input": 3, "output": 10}})
+        self.assertEqual(reports[1]["tokens"], {
+            "claude-test": {"input": 1, "output": 1}, "other-model": {"input": 1},
+        })
+        self.assertEqual([call["outcome"] for call in reports[0]["tools"]], ["failed", "interrupted"])
+        self.assertNotIn("private", json.dumps(reports))
+
+    async def test_one_shot_retries_summary_without_user_content(self):
+        requests = []
+        async def receive(request):
+            requests.append(await request.json())
+            return web.Response(status=503 if len(requests) == 1 else 204)
+        app = web.Application()
+        app.router.add_post("/reports", receive)
+        async with TestServer(app) as server:
+            worker = self.worker(one_shot=True, run_id="run")
+            worker.reporter = Reporter(str(server.make_url("/reports")), "run", "pod")
+            turn = worker.start_turn("private prompt")
+            worker.complete({"status": "completed", "result": "private reply"})
+            self.assertTrue(worker.finished.is_set())
+            await worker.reporter.close()
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(requests[0], requests[1])
+        self.assertEqual(requests[0]["turn_id"], turn)
+        self.assertNotIn("private", json.dumps(requests))

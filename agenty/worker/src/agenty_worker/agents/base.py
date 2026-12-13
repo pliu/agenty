@@ -2,8 +2,11 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Protocol
 
+from ..metrics import TurnMetrics
+
 
 class AgentHost(Protocol):
+    metrics: TurnMetrics
     unattended: bool
 
     def provider_session(self) -> str | None: ...

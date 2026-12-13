@@ -203,6 +203,9 @@ func podState(pod *core.Pod) (string, string) {
 		}
 	}
 	for _, condition := range pod.Status.Conditions {
+		if condition.Type == core.PodScheduled && condition.Status == core.ConditionFalse && condition.Reason == "Unschedulable" {
+			return session.StateStarting, condition.Reason
+		}
 		if condition.Type == core.PodReady && condition.Status == core.ConditionTrue && pod.Status.PodIP != "" {
 			return session.StateReady, ""
 		}

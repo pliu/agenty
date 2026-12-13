@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 
 from .base import Agent
+from .usage import CodexUsage, codex_error
 
 
 class CodexAgent(Agent):
@@ -18,6 +19,8 @@ class CodexAgent(Agent):
 
     def __init__(self, worker, model):
         super().__init__(worker, model)
+        self.thread_id = None
+        self.usage = CodexUsage()
         self.next_id = 0
         self.calls = {}
         self.requests = {}
@@ -49,7 +52,9 @@ class CodexAgent(Agent):
             if previous:
                 params["threadId"] = previous
             method = "thread/resume" if previous else "thread/start"
-            self.thread_id = (await self.call(method, params))["thread"]["id"]
+            response = await self.call(method, params)
+            self.thread_id = response["thread"]["id"]
+            self.model = response.get("model")
             self.worker.ready()
             await reader
         finally:
@@ -106,11 +111,22 @@ class CodexAgent(Agent):
                     future.set_exception(RuntimeError("Codex connection closed"))
 
     def notification(self, method, params):
+        if self.thread_id and params.get("threadId", self.thread_id) != self.thread_id:
+            return
+        metrics = self.worker.metrics
         if method == "turn/started":
+            metrics.model = self.model or "unknown"
             self.turns_started += 1
             self.turn_id = params["turn"]["id"]
             self.worker.save_provider_session(self.thread_id)
+        elif method == "model/rerouted" and params["turnId"] == self.turn_id:
+            metrics.model = params["toModel"]
+        elif method == "thread/tokenUsage/updated":
+            active = self.turn_id and params.get("turnId") == self.turn_id
+            self.usage.update(params.get("tokenUsage"), metrics if active else None)
         elif method == "turn/completed":
+            if params["turn"].get("error"):
+                metrics.errors.add(codex_error(params["turn"]["error"]))
             self.turn_id = None
             self.streamed_message_ids.clear()
             turn = params["turn"]
@@ -130,6 +146,13 @@ class CodexAgent(Agent):
             self.worker.emit("text.delta", {"text": params["delta"]})
         elif method in {"item/started", "item/completed"}:
             item = params["item"]
+            if item["type"] in {"commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall",
+                                "webSearch", "collabAgentToolCall", "imageView", "imageGeneration"}:
+                if method == "item/started":
+                    metrics.tool_start(item["id"], item["type"])
+                else:
+                    failed = item.get("status") in {"failed", "declined"} or bool(item.get("exitCode"))
+                    metrics.tool_end(item["id"], "failed" if failed else "completed")
             if item["type"] == "userMessage":
                 return
             if item["type"] != "agentMessage":
@@ -143,6 +166,7 @@ class CodexAgent(Agent):
                 if item["id"] not in self.streamed_message_ids:
                     self.worker.emit("text.delta", {"text": item["text"]})
         elif method == "error":
+            metrics.errors.add(codex_error(params.get("error")))
             self.worker.emit("agent.error", {"message": params.get("error", {}).get("message")})
 
     async def handle_request(self, request_id, method, params):

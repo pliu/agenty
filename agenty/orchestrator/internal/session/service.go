@@ -11,8 +11,9 @@ import (
 )
 
 type Service struct {
-	store   Store
-	changed func(string)
+	store        Store
+	changed      func(string)
+	OnTransition func(before, after Session)
 }
 
 func New(store Store, changed func(string)) *Service {
@@ -103,7 +104,7 @@ func (s *Service) update(ctx context.Context, id string, edit func(*Session)) (S
 		if next == current {
 			return current, nil
 		}
-		ok, err := s.Save(ctx, next)
+		ok, err := s.transition(ctx, current, next)
 		if err != nil {
 			return Session{}, err
 		}
@@ -163,6 +164,7 @@ func (s *Service) SetTitle(ctx context.Context, id, title string, onlyIfEmpty bo
 }
 
 func (s *Service) Transition(ctx context.Context, session Session, state, reason, uid string) error {
+	before := session
 	session.State, session.Reason = state, reason
 	if uid != "" {
 		session.Run.WorkerID = uid
@@ -182,7 +184,7 @@ func (s *Service) Transition(ctx context.Context, session Session, state, reason
 		session.RestartCount = 0
 		session.Run.Finish("interrupted")
 	}
-	_, err := s.Save(ctx, session)
+	_, err := s.transition(ctx, before, session)
 	return err
 }
 
@@ -192,8 +194,9 @@ func (s *Service) Restart(ctx context.Context, current Session) error {
 	if current.State != StateRecovering || !current.WantsRecovery() {
 		return nil
 	}
+	before := current
 	current.start()
-	_, err := s.Save(ctx, current)
+	_, err := s.transition(ctx, before, current)
 	return err
 }
 
@@ -242,4 +245,12 @@ func (s *Service) Submit(ctx context.Context, id, key, text string) (Run, error)
 			return session.Run, nil
 		}
 	}
+}
+
+func (s *Service) transition(ctx context.Context, before, after Session) (bool, error) {
+	ok, err := s.Save(ctx, after)
+	if ok && err == nil && before.State != after.State && s.OnTransition != nil {
+		s.OnTransition(before, after)
+	}
+	return ok, err
 }

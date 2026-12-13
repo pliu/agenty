@@ -14,6 +14,7 @@ import (
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/api"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/controller"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/metrics"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime/kubernetes"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/storage/sqlite"
@@ -69,10 +70,14 @@ func run() error {
 
 	control := controller.NewQueue()
 	defer control.Close()
-	sessions := session.New(store, func(id string) {
+	monitor := metrics.New(control.Depth)
+	control.OnProcessed = monitor.Reconciled
+	measured := monitor.Store(store)
+	sessions := session.New(measured, func(id string) {
 		control.Enqueue(id)
 		updates.Publish(id)
 	})
+	sessions.OnTransition = monitor.Transition
 	workers, err := kubernetes.New(config, control.Enqueue)
 	if err != nil {
 		return err
@@ -91,7 +96,7 @@ func run() error {
 
 	server := &http.Server{
 		Addr:              listen,
-		Handler:           app.Handler(),
+		Handler:           monitor.Handler(measured, app.Handler()),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       75 * time.Second,
 		BaseContext:       func(_ net.Listener) context.Context { return ctx },

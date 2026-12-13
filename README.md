@@ -48,6 +48,18 @@ Envoy serves [Prometheus](http://127.0.0.1:8080/prometheus/) and [Alertmanager](
 
 Monitoring data uses cluster-local volumes and is cleared by `make kind_destroy`.
 
+### Agenty metrics
+
+The coordinator Service advertises `/metrics` to Prometheus. Run `make coordinator_install` to build and deploy both components. Existing workers pick up reporting the next time they start. The metrics endpoint and worker reporting endpoint stay internal to the cluster.
+
+Try these queries in [Prometheus](http://127.0.0.1:8080/prometheus/query) after a few turns. See the [metric reference](agenty/METRICS.md) for timing, token categories, and limits.
+
+```promql
+sum by (provider, mode, state) (agenty_sessions)
+sum by (provider, model, mode, outcome) (agenty_turns_total)
+sum by (provider, model, type) (agenty_tokens_total)
+```
+
 ## Build and pull local images
 
 `make kind_create` starts the registry on `localhost:5001` and configures each kind node to pull from it. Public images continue to pull from their usual registries.

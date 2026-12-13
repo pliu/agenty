@@ -12,7 +12,8 @@ import (
 )
 
 type Queue struct {
-	queue workqueue.TypedRateLimitingInterface[string]
+	OnProcessed func(elapsed time.Duration, retry, failed bool)
+	queue       workqueue.TypedRateLimitingInterface[string]
 }
 
 func NewQueue() *Queue {
@@ -20,6 +21,7 @@ func NewQueue() *Queue {
 	return &Queue{queue: q}
 }
 
+func (a *Queue) Depth() int        { return a.queue.Len() }
 func (a *Queue) Enqueue(id string) { a.queue.Add(id) }
 func (a *Queue) Close()            { a.queue.ShutDown() }
 
@@ -60,6 +62,7 @@ func (a *Queue) Run(ctx context.Context, r Reconciler) {
 
 func (a *Queue) process(ctx context.Context, r *Reconciler, id string) {
 	defer a.queue.Done(id)
+	start, retry := time.Now(), a.queue.NumRequeues(id) > 0
 	call, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	sess, err := r.Sessions.Get(call, id)
@@ -73,7 +76,11 @@ func (a *Queue) process(ctx context.Context, r *Reconciler, id string) {
 			}
 		}
 	}
-	if err != nil && !errors.Is(err, session.ErrNotFound) && ctx.Err() == nil {
+	failed := err != nil && !errors.Is(err, session.ErrNotFound) && ctx.Err() == nil
+	if a.OnProcessed != nil {
+		a.OnProcessed(time.Since(start), retry, failed)
+	}
+	if failed {
 		log.Printf("reconcile session %s: %v", id, err)
 		a.queue.AddRateLimited(id)
 		return

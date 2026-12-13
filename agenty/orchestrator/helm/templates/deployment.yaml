@@ -40,6 +40,8 @@ spec:
             - name: http
               containerPort: 8080
           env:
+            - name: COORDINATOR_SERVICE
+              value: {{ $name | quote }}
             - name: POD_NAMESPACE
               valueFrom:
                 fieldRef:

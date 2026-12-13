@@ -17,22 +17,24 @@ const (
 )
 
 type Config struct {
-	Namespace       string
-	WorkerImage     string
-	ClaudeSecret    string
-	ClaudeKey       string
-	CodexAuthPath   string
-	WorkerStorage   resource.Quantity
-	WorkerResources core.ResourceRequirements
+	CoordinatorService string
+	Namespace          string
+	WorkerImage        string
+	ClaudeSecret       string
+	ClaudeKey          string
+	CodexAuthPath      string
+	WorkerStorage      resource.Quantity
+	WorkerResources    core.ResourceRequirements
 }
 
 func ConfigFromEnv() (Config, error) {
 	config := Config{
-		Namespace:     os.Getenv("POD_NAMESPACE"),
-		WorkerImage:   os.Getenv("WORKER_IMAGE"),
-		ClaudeSecret:  os.Getenv("CLAUDE_SECRET_NAME"),
-		ClaudeKey:     env("CLAUDE_SECRET_KEY", "ANTHROPIC_API_KEY"),
-		CodexAuthPath: env("CODEX_AUTH_PATH", "/mnt/codex/auth.json"),
+		CoordinatorService: env("COORDINATOR_SERVICE", "agenty-coordinator"),
+		Namespace:          os.Getenv("POD_NAMESPACE"),
+		WorkerImage:        os.Getenv("WORKER_IMAGE"),
+		ClaudeSecret:       os.Getenv("CLAUDE_SECRET_NAME"),
+		ClaudeKey:          env("CLAUDE_SECRET_KEY", "ANTHROPIC_API_KEY"),
+		CodexAuthPath:      env("CODEX_AUTH_PATH", "/mnt/codex/auth.json"),
 	}
 	if config.Namespace == "" || config.WorkerImage == "" || config.ClaudeSecret == "" {
 		return Config{}, errors.New("set POD_NAMESPACE, WORKER_IMAGE, and CLAUDE_SECRET_NAME")

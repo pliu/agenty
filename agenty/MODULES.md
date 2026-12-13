@@ -14,6 +14,7 @@ Start with the [architecture](../ARCHITECTURE.md) for request flow, persistence 
 | [runtime/kubernetes](orchestrator/internal/runtime/kubernetes) | Kubernetes configuration, informer, pod and claim ownership, provider credential wiring and conversion of pod status into worker observations. |
 | [controller](orchestrator/internal/controller) | Reconciles desired and observed state, including interactive recovery and backoff. `reconciler.go` uses runtime and sender interfaces. `queue.go` uses the client-go workqueue library for scheduling. |
 | [worker](orchestrator/internal/worker) | Go HTTP client for one-shot delivery and reverse proxy for live chat, approvals and events. Receives a resolved address and worker ID. |
+| [metrics](orchestrator/internal/metrics) | Prometheus registry, session and storage observations, HTTP and SSE instrumentation, worker report validation and aggregation. |
 | [api](orchestrator/internal/api) | Public routes, request validation, session responses, run submission and session SSE. Uses the runtime directory for worker lookup. |
 | [ui](orchestrator/internal/ui) | Static assets embedded at compile time. Rebuild the coordinator after editing them. |
 
@@ -28,6 +29,7 @@ The [worker package](worker/src/agenty_worker) and [tests](worker/tests) have se
 | [`__main__.py`](worker/src/agenty_worker/__main__.py) | Read environment settings, prepare the workspace, select the provider and report the final outcome. |
 | [server.py](worker/src/agenty_worker/server.py) | aiohttp routes, request validation, optional bearer authentication, streaming responses and server shutdown. |
 | [worker.py](worker/src/agenty_worker/worker.py) | Agent lifetime, turn admission, duplicate delivery, pending questions and approvals. Implements the provider's host callbacks. |
+| [metrics.py](worker/src/agenty_worker/metrics.py) | Active turn and tool timing, bounded summary queue and ordered reporting. [agents/usage.py](worker/src/agenty_worker/agents/usage.py) normalizes provider token usage and errors. |
 | [events.py](worker/src/agenty_worker/events.py) | Record events, encode SSE frames, manage bounded replay and disconnect slow subscribers. |
 | [history.py](worker/src/agenty_worker/history.py) | SQLite transcript, snapshots, run receipts and recovery of interrupted turns. |
 | [agents](worker/src/agenty_worker/agents) | Provider registry, host protocol, Claude SDK and Codex app-server adapters. |
@@ -52,7 +54,7 @@ The UI uses native ES modules and requires no build step. [app.js](orchestrator/
 
 ### Add a storage backend
 
-Implement [session.Store](orchestrator/internal/session/store.go) under `internal/storage` and select it in `main.go`. Preserve creation-key uniqueness, per-session run-key uniqueness, atomic session and run updates, revision checks, desired state, restart counts and deletion of associated runs. Return `session.ErrNotFound` for a missing session. Use the [SQLite tests](orchestrator/internal/storage/sqlite/store_test.go) as examples.
+Implement [session.Store](orchestrator/internal/session/store.go) under `internal/storage` and select it in `main.go`. Preserve creation-key uniqueness, per-session run-key uniqueness, atomic session and run updates, revision checks, desired state, restart counts and deletion of associated runs. Implement grouped session counts and an atomic per-run report cursor independent of the session revision. Return `session.ErrNotFound` for a missing session. Use the [SQLite tests](orchestrator/internal/storage/sqlite/store_test.go) as examples.
 
 ### Add a worker runtime
 

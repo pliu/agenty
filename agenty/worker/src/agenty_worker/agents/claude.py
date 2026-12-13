@@ -4,6 +4,7 @@ from pathlib import Path
 from shutil import which
 
 from .base import Agent
+from .usage import ClaudeUsage
 
 
 class ClaudeAgent(Agent):
@@ -20,12 +21,14 @@ class ClaudeAgent(Agent):
         )
         from claude_agent_sdk.types import StreamEvent
 
+        previous = self.worker.provider_session()
+        usage = ClaudeUsage(bool(previous))
         async with ClaudeSDKClient(ClaudeAgentOptions(
             cli_path=which("claude"),
             cwd=os.getcwd(),
             model=self.model,
             permission_mode="acceptEdits" if self.worker.unattended else "default",
-            resume=self.worker.provider_session(),
+            resume=previous,
             include_partial_messages=True,
             can_use_tool=self.approve_tool,
         )) as client:
@@ -40,10 +43,17 @@ class ClaudeAgent(Agent):
                     if session_id := message.data.get("session_id"):
                         self.worker.save_provider_session(session_id)
                 elif isinstance(message, (AssistantMessage, UserMessage)) and isinstance(message.content, list):
+                    if isinstance(message, AssistantMessage):
+                        usage.assistant(self.worker.metrics, message)
                     for block in message.content:
+                        if isinstance(block, ToolUseBlock):
+                            self.worker.metrics.tool_start(block.id, block.name)
+                        elif isinstance(block, ToolResultBlock):
+                            self.worker.metrics.tool_end(block.tool_use_id, "failed" if block.is_error else "completed")
                         if isinstance(block, (ToolUseBlock, ToolResultBlock)):
                             self.worker.emit("tool", {"type": type(block).__name__, "item": asdict(block)})
                 elif isinstance(message, ResultMessage):
+                    usage.result(self.worker.metrics, message)
                     self.worker.save_provider_session(message.session_id)
                     status = "failed" if message.is_error else "completed"
                     if getattr(message, "terminal_reason", None) in {"interrupted", "aborted_streaming", "aborted_tools"}:

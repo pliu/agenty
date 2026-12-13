@@ -3,10 +3,12 @@
 import asyncio
 from contextlib import suppress
 import logging
+import os
 from uuid import uuid4
 
 from .agents import PROVIDERS
 from .events import EventStream
+from .metrics import Reporter, TurnMetrics
 
 
 class TurnConflict(Exception):
@@ -23,6 +25,8 @@ class Worker:
         self.state_dir = state_dir
         self.one_shot = one_shot
         self.run_id = run_id
+        self.metrics = TurnMetrics()
+        self.reporter = Reporter(os.getenv("WORKER_METRICS_URL"), run_id, os.getenv("WORKER_POD_UID"))
         if policy is None:
             policy = "unattended" if one_shot else "ask"
         if policy not in {"ask", "unattended"}:
@@ -56,11 +60,14 @@ class Worker:
     def emit(self, kind, data):
         if self.turn_id is not None and "turn_id" not in data:
             data = {**data, "turn_id": self.turn_id}
+        if kind == "text.delta" and data.get("text"):
+            self.metrics.text()
         self.stream.publish(kind, data)
 
     def start_turn(self, text):
         turn_id = self.history.event_id + 1
         self.emit("turn.started", {"turn_id": turn_id, "run_id": self.run_id, "text": text})
+        self.metrics = TurnMetrics()
         self.turn_id = turn_id
         self.state = "running"
         if self.idle_timer is not None:
@@ -83,7 +90,9 @@ class Worker:
     async def send_once(self, text):
         try:
             await self.agent.send(text)
-        except Exception:
+        except Exception as exc:
+            if isinstance(exc, TimeoutError):
+                self.metrics.errors.add("timeout")
             logging.exception("Agent rejected a message")
             self.complete({"status": "failed", "error": "Agent rejected the message"})
 
@@ -97,6 +106,9 @@ class Worker:
                     })
                     future.cancel()
             self.emit("turn.completed", result)
+            if result.get("result"):
+                self.metrics.text()
+            self.reporter.submit(self.metrics.report(self.turn_id, result["status"]))
             self.turn_id = None
             if self.one_shot:
                 self.finish(result["status"])
@@ -111,10 +123,12 @@ class Worker:
         future = asyncio.get_running_loop().create_future()
         self.emit("input.requested", item)
         self.pending[request_id] = (item, future)
+        self.metrics.waiting(True)
         try:
             return await future
         finally:
             if self.pending.pop(request_id, None) is not None:
+                self.metrics.waiting(bool(self.pending))
                 self.emit("input.resolved", {"id": request_id, "turn_id": item["turn_id"], "status": "cancelled"})
 
     def answer_request(self, item, future, response):
@@ -122,6 +136,7 @@ class Worker:
             "id": item["id"], "turn_id": item["turn_id"], "status": "answered", "response": response,
         })
         self.pending.pop(item["id"])
+        self.metrics.waiting(bool(self.pending))
         future.set_result(response)
 
     async def run(self):
@@ -132,6 +147,7 @@ class Worker:
             if self.outcome is not None:
                 return
             logging.exception("Agent session failed")
+            self.metrics.errors.add("process")
             self.complete({"status": "failed", "error": "The agent process stopped"})
             if self.one_shot:
                 if self.outcome is None:
@@ -157,7 +173,9 @@ class Worker:
             return turn_id
         try:
             await self.agent.send(text)
-        except Exception:
+        except Exception as exc:
+            if isinstance(exc, TimeoutError):
+                self.metrics.errors.add("timeout")
             logging.exception("Agent rejected a message")
             if self.turn_id == turn_id:
                 self.complete({"status": "failed", "error": "Agent rejected the message"})
@@ -178,4 +196,7 @@ class Worker:
             with suppress(asyncio.CancelledError):
                 await task
         finally:
+            if self.turn_id is not None and self.state == "running":
+                self.reporter.submit(self.metrics.report(self.turn_id, "interrupted"))
             self.history.close()
+            await self.reporter.close()

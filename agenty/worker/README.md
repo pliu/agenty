@@ -29,6 +29,7 @@ The image starts `python -I -m agenty_worker` by default. Configure the worker p
 | `WORKER_POD_UID` | Expected worker identity for requests carrying `Agenty-Worker-UID` |
 | `WORKER_PORT` | HTTP port, defaults to `8080` |
 | `WORKER_RUN_ID` | Coordinator-generated ID shared by turns during this worker lifetime |
+| `WORKER_METRICS_URL` | Internal turn report URL supplied by the coordinator. Leave unset for standalone workers. |
 | `WORKER_POLICY` | `ask` or `unattended`, independent of worker lifetime |
 | `WORKER_MODE` | `interactive` (default) or `one-shot` |
 | `WORKER_STATE_DIR` | Session PVC mount. The coordinator uses `/state` for the workspace and provider state. |

@@ -13,6 +13,8 @@ flowchart LR
     Coordinator -->|metadata and pending work| DB[(Coordinator PVC)]
     Coordinator -->|watch pods and manage pods and PVCs| K8s[Kubernetes API]
     Coordinator -->|HTTP and SSE over pod IP| Worker
+    Worker -->|turn measurements| Coordinator
+    Prometheus -->|internal metrics scrape| Coordinator
     Worker -->|turns and approvals| Agent[Claude Code or Codex]
     Worker -->|history and workspace| State[(Session PVC)]
 ```
@@ -25,7 +27,7 @@ The coordinator watches labeled pods in its own namespace. After the watch cache
 
 | Owner | Contents | Lifetime |
 | --- | --- | --- |
-| Coordinator SQLite database | Session settings, title, revision, worker and volume identities, run metadata, retry keys and prompt digests | Coordinator PVC, across pod replacements |
+| Coordinator SQLite database | Session settings, title, revision, worker and volume identities, run metadata, report cursors, retry keys and prompt digests | Coordinator PVC, across pod replacements |
 | Coordinator pending run | One-shot prompt text awaiting a worker receipt | Cleared on acknowledgement or run termination |
 | Session PVC | `history.sqlite3`, workspace, provider conversation ID and provider state | Created on first start, retained on stop, removed on session deletion |
 | Worker memory | Active provider connection, pending input futures and bounded event replay | One worker process |
@@ -84,6 +86,10 @@ Retried submissions with the same client key and text resolve to the original ru
 - Kubernetes resource names are reusable. The runtime checks session labels and recorded UIDs, applies UID preconditions to deletes, and rejects a missing or replaced session volume on restart.
 - The coordinator sends `Agenty-Worker-UID` to guard against a recycled pod IP. A mismatched worker rejects the request. Client authentication is separate from this routing check.
 - The session list uses server-sent events (SSE) with a fresh snapshot on reconnect. A selected worker has a separate stream. The UI reads `/messages`, then streams from `through_event_id`. An expired cursor or `snapshot.required` triggers a fresh snapshot.
+
+## Metrics
+
+Each worker sends a summary when a turn ends, including any token usage reported by the provider. The coordinator checks the current worker identity and advances a per-run turn cursor in the store to reject duplicate reports. Prometheus scrapes the coordinator independently of worker lifetimes. See the [metric reference](agenty/METRICS.md) for timing and delivery semantics.
 
 ## Deployment boundaries
 

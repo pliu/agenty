@@ -1,0 +1,42 @@
+# Agenty metrics
+
+Prometheus discovers the coordinator Service via its scrape annotations. The coordinator exposes Go runtime, process and application metrics on `GET /metrics`. To inspect the raw output, run `kubectl -n agenty port-forward svc/agenty-coordinator 18080:80` and open [the metrics endpoint](http://127.0.0.1:18080/metrics).
+
+## Turns
+
+One accepted prompt is one turn. Interactive workers can complete many turns and one-shot workers exit after one. Timings start at the worker, after provisioning. The worker pauses its clock while any question or approval is pending. Overlapping waits count once. This also pauses any parallel tool measurements.
+
+| Metric | Meaning |
+| --- | --- |
+| `agenty_turns_total` | Terminal turns by provider, model, mode and outcome. Completion indicates provider status, not whether the user's goal was achieved. |
+| `agenty_turn_duration_seconds` | Active duration by provider, model and mode, including failed and interrupted turns. |
+| `agenty_time_to_first_response_seconds` | Active time to first assistant text. A final reply counts if no text streamed. Turns without text have no observation. |
+| `agenty_tokens_total` | Tokens by provider, model and type. Input and output exclude separately counted cache reads, cache writes and reasoning where the provider reports them. |
+| `agenty_tool_calls_total` | Calls by provider, tool category and outcome. Unfinished calls count as interrupted. |
+| `agenty_tool_duration_seconds` | Observed time between tool start and result, grouped by provider and tool category. |
+| `agenty_provider_errors_total` | Affected turns counted once per provider and error category. |
+| `agenty_provider_rate_limits_total` | Turns affected by rate limiting, including recovered errors. |
+
+Claude reports cumulative usage by model. The first turn after resuming uses deduplicated assistant messages or turn totals so restored usage is excluded. Codex reports thread totals and last-request counts separately from model selection. The worker uses the thread's resolved model and follows reroute events. Attribution is approximate when multiple models contribute between usage updates. Unavailable usage is omitted. Model labels are limited to 64 distinct names per coordinator process, with `unknown` for missing or invalid names and `other` for overflow.
+
+## Coordinator
+
+| Metric | Meaning |
+| --- | --- |
+| `agenty_sessions` | Current persisted session counts by provider, mode and state. Empty groups have no series. |
+| `agenty_sessions_created_total` | Newly created sessions by provider and mode, excluding creation retries. |
+| `agenty_worker_startup_duration_seconds` | Start request to first readiness by provider and mode. |
+| `agenty_worker_startup_failures_total` | Failed startup attempts by provider and reason. |
+| `agenty_worker_restarts_total` | Automatic replacements after interruption by provider and reason. |
+| `agenty_worker_recovery_duration_seconds` | Observed interruption to replacement readiness, including retry delays. |
+| `agenty_reconcile_queue_depth` | Sessions awaiting a consumer, excluding delayed retries and active work. |
+| `agenty_reconcile_duration_seconds`, `agenty_reconcile_errors_total`, `agenty_reconcile_retries_total` | Processing time, failed attempts and retries processed. |
+| `agenty_storage_operation_duration_seconds`, `agenty_storage_errors_total` | Store latency and unexpected failures by operation. |
+| `agenty_http_requests_total`, `agenty_http_request_duration_seconds` | Requests by route pattern and response code, latency by route. Closed event streams count as requests and are excluded from latency. |
+| `agenty_sse_connections` | Open coordinator and proxied worker event streams. |
+
+## Delivery and limits
+
+Workers send ordered summaries to `POST /internal/turns/{sessionID}`. The coordinator checks the run and pod identities, then advances a durable turn cursor before counting a report. Retries cannot increment the counters twice. These checks assume a trusted cluster. Neither internal endpoint has an Envoy route. Prompts, replies, raw errors and tool arguments stay out of reports. Session, run and pod IDs are never application metric labels.
+
+Counters and histograms reset on coordinator restart. Use `rate` or `increase` across restarts. A completed report remains observable after the worker exits. Reporting is best effort. A forced pod kill, a prolonged outage, or a restart before a scrape can lose observations. Each worker queues up to 64 reports, records up to 2,048 tool calls per turn and retries delivery twice. No reporting failure triggers a prompt replay.

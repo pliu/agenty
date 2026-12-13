@@ -121,6 +121,12 @@ func migrateStore(db *sql.DB) error {
 			return err
 		}
 	}
+	if version < 5 {
+		if _, err := tx.Exec(`ALTER TABLE runs ADD COLUMN reported_turn INTEGER NOT NULL DEFAULT 0;
+            PRAGMA user_version = 5;`); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -278,4 +284,33 @@ func (s *Store) Runs(ctx context.Context, id string) ([]session.Run, error) {
 		runs = append(runs, r)
 	}
 	return runs, rows.Err()
+}
+
+func (s *Store) AdvanceReport(ctx context.Context, id, runID, workerID string, turn int64) (bool, error) {
+	result, err := s.db.ExecContext(ctx, `UPDATE runs SET reported_turn=?
+        WHERE session_id=? AND id=? AND pod_uid=? AND reported_turn<?
+        AND EXISTS(SELECT 1 FROM sessions WHERE id=? AND run_id=?)`, turn, id, runID, workerID, turn, id, runID)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
+// Population avoids materializing run metadata and queued prompts on every scrape.
+func (s *Store) Population(ctx context.Context) ([]session.Population, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT provider,mode,state,count(*) FROM sessions GROUP BY provider,mode,state`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var counts []session.Population
+	for rows.Next() {
+		var count session.Population
+		if err := rows.Scan(&count.Provider, &count.Mode, &count.State, &count.Count); err != nil {
+			return nil, err
+		}
+		counts = append(counts, count)
+	}
+	return counts, rows.Err()
 }

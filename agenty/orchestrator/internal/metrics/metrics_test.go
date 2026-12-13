@@ -1,0 +1,192 @@
+package metrics
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/storage/sqlite"
+)
+
+func setup(t *testing.T) (*Metrics, *session.Service, session.Store) {
+	t.Helper()
+	raw, err := sqlite.Open(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { raw.Close() })
+	m := New(func() int { return 3 })
+	store := m.Store(raw)
+	service := session.New(store, nil)
+	service.OnTransition = m.Transition
+	return m, service, store
+}
+
+func scrape(t *testing.T, h http.Handler, expected ...string) string {
+	t.Helper()
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	if w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	text := w.Body.String()
+	for _, s := range expected {
+		if !strings.Contains(text, s+"\n") {
+			t.Errorf("missing sample %s", s)
+		}
+	}
+	return text
+}
+
+func TestLifecycle(t *testing.T) {
+	ctx := t.Context()
+	m, svc, store := setup(t)
+	handler := m.Handler(store, http.NotFoundHandler())
+	opts := session.Options{Provider: "claude", Mode: session.ModeInteractive}
+	s, err := svc.Create(ctx, opts, "key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.Create(ctx, opts, "key"); err != nil {
+		t.Fatal(err)
+	}
+	refresh := func() {
+		t.Helper()
+		s, err = svc.Get(ctx, s.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	change := func(state, reason string) {
+		t.Helper()
+		if err := svc.Transition(ctx, s, state, reason, "worker"); err != nil {
+			t.Fatal(err)
+		}
+		refresh()
+	}
+	stale := s
+	change(session.StateReady, "")
+	if err := svc.Transition(ctx, stale, session.StateReady, "", "worker"); err != nil {
+		t.Fatal(err)
+	}
+	change(session.StateRecovering, "Worker interrupted")
+	if err := svc.Restart(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	refresh()
+	change(session.StateReady, "")
+	m.Reconciled(time.Second, true, true)
+	scrape(t, handler,
+		`agenty_sessions{mode="interactive",provider="claude",state="ready"} 1`,
+		`agenty_sessions_created_total{mode="interactive",provider="claude"} 1`,
+		`agenty_worker_restarts_total{provider="claude",reason="interrupted"} 1`,
+		`agenty_worker_startup_duration_seconds_count{mode="interactive",provider="claude"} 2`,
+		`agenty_worker_recovery_duration_seconds_count{provider="claude"} 1`,
+		`agenty_storage_operation_duration_seconds_count{operation="insert"} 2`,
+		"agenty_reconcile_queue_depth 3", "agenty_reconcile_errors_total 1", "agenty_reconcile_retries_total 1")
+	change(session.StateRecovering, "Worker interrupted")
+	if err := svc.Restart(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	refresh()
+	change(session.StateStarting, "ImagePullBackOff")
+	change(session.StateFailed, "Worker startup timed out")
+	scrape(t, handler, `agenty_worker_startup_failures_total{provider="claude",reason="image_pull"} 1`)
+}
+
+func TestOrderedReports(t *testing.T) {
+	for _, mode := range []string{session.ModeInteractive, session.ModeOneShot} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			m, svc, store := setup(t)
+			h := m.Handler(store, http.NotFoundHandler())
+			s, err := svc.Create(ctx, session.Options{Provider: "codex", Mode: mode}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == session.ModeOneShot {
+				if _, err = svc.Submit(ctx, s.ID, "once", "secret"); err != nil {
+					t.Fatal(err)
+				}
+				s, err = svc.Get(ctx, s.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := svc.Transition(ctx, s, session.StateReady, "", "pod-uid"); err != nil {
+				t.Fatal(err)
+			}
+			body := fmt.Sprintf(`{"run_id":%q,"turn_id":7,"worker_id":"pod-uid","outcome":"completed","model":"gpt-test","duration":5,"first":0.25,"tokens":{"gpt-test":{"input":123,"output":17}},"tools":[{"tool":"secret","outcome":"completed","duration":1}],"errors":["rate_limit","rate_limit"]}`, s.Run.ID)
+			send := func(data string, want int) {
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, httptest.NewRequest("POST", "/internal/turns/"+s.ID, strings.NewReader(data)))
+				if w.Code != want {
+					t.Errorf("unexpected report response %d %s", w.Code, w.Body.String())
+				}
+			}
+			send(strings.Replace(body, "pod-uid", "wrong", 1), 409)
+			send(strings.Replace(body, `"input":123`, `"input":-123`, 1), 400)
+			send(strings.Replace(body, `"duration":5`, `"duration":0`, 1), 400)
+			var group sync.WaitGroup
+			for range 5 {
+				group.Go(func() { send(body, 204) })
+			}
+			group.Wait()
+			send(strings.Replace(body, `"turn_id":7`, `"turn_id":6`, 1), 204)
+			if mode == session.ModeOneShot {
+				if _, err := svc.Stop(ctx, s.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			text := scrape(t, h,
+				fmt.Sprintf(`agenty_turns_total{mode="%s",model="gpt-test",outcome="completed",provider="codex"} 1`, mode),
+				fmt.Sprintf(`agenty_turn_duration_seconds_sum{mode="%s",model="gpt-test",provider="codex"} 5`, mode),
+				fmt.Sprintf(`agenty_time_to_first_response_seconds_sum{mode="%s",model="gpt-test",provider="codex"} 0.25`, mode),
+				`agenty_tokens_total{model="gpt-test",provider="codex",type="input"} 123`,
+				`agenty_provider_rate_limits_total{provider="codex"} 1`,
+				`agenty_provider_errors_total{provider="codex",reason="rate_limit"} 1`,
+				`agenty_tool_calls_total{outcome="completed",provider="codex",tool="other"} 1`,
+				`agenty_tool_duration_seconds_sum{provider="codex",tool="other"} 1`)
+			for _, bad := range []string{s.ID, s.Run.ID, "pod-uid", "secret"} {
+				if strings.Contains(text, bad) {
+					t.Error("unbounded metric label", bad)
+				}
+			}
+			if fresh, err := store.AdvanceReport(ctx, s.ID, s.Run.ID, "pod-uid", 7); err != nil || fresh {
+				t.Fatal("duplicate report", err)
+			}
+		})
+	}
+}
+
+func TestHTTPAndSSE(t *testing.T) {
+	m, _, store := setup(t)
+	public := http.NewServeMux()
+	var h http.Handler
+	public.HandleFunc("GET /sessions/{id}/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintln(w, "data: test")
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Fatal(err)
+		}
+		scrape(t, h, "agenty_sse_connections 1")
+	})
+	h = m.Handler(store, public)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/sessions/private-id/events", nil))
+	if !w.Flushed {
+		t.Fatal("stream was buffered")
+	}
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/private-id", nil))
+	body := scrape(t, h, "agenty_sse_connections 0", `agenty_http_requests_total{code="200",route="GET /sessions/{id}/events"} 1`,
+		`agenty_http_request_duration_seconds_count{route="unmatched"} 1`)
+	if strings.Contains(body, "private-id") || strings.Contains(body, `agenty_http_request_duration_seconds_count{route="GET /sessions/{id}/events"}`) {
+		t.Fatal("invalid HTTP metrics")
+	}
+}

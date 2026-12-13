@@ -18,6 +18,7 @@ func (a *Runtime) workerPod(sess session.Session) (*core.Pod, error) {
 			{Name: "AGENT_PROVIDER", Value: sess.Provider},
 			{Name: "WORKER_MODE", Value: sess.Mode},
 			{Name: "WORKER_POLICY", Value: sess.Policy},
+			{Name: "WORKER_METRICS_URL", Value: "http://" + a.config.CoordinatorService + "/internal/turns/" + sess.ID},
 			{Name: "WORKER_RUN_ID", Value: sess.Run.ID},
 			{Name: "WORKER_POD_UID", ValueFrom: &core.EnvVarSource{
 				FieldRef: &core.ObjectFieldSelector{FieldPath: "metadata.uid"},
