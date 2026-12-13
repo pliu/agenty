@@ -2,7 +2,7 @@
 
 Run interactive and one-shot Claude Code or Codex sessions in a local Kubernetes cluster. The browser UI manages workers, approvals, and follow-up prompts. Each session has its own persistent workspace and transcript.
 
-[Architecture](ARCHITECTURE.md) · [Module guide and tests](agenty/MODULES.md) · [Coordinator API](agenty/orchestrator/README.md) · [Worker API](agenty/worker/README.md)
+[Architecture](ARCHITECTURE.md) · [Scaling proposal](agenty/SCALING.md) · [Module guide and tests](agenty/MODULES.md) · [Coordinator API](agenty/orchestrator/README.md) · [Worker API](agenty/worker/README.md)
 
 ## Quick start
 

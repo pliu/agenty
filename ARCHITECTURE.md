@@ -35,7 +35,7 @@ The coordinator watches labeled pods in its own namespace. After the watch cache
 
 A stopped session still has a title and run history. A fresh page can fetch its full transcript once a worker is ready again. A one-shot result can remain visible on the page that received it. The coordinator does not read transcript databases or archive responses.
 
-The chart runs one coordinator replica with a `Recreate` update strategy. The queue and event subscribers are process-local. Supporting multiple active coordinators would also require coordinating controller ownership and distributing session notifications.
+The chart runs one coordinator replica with a `Recreate` update strategy. The queue and event subscribers are process-local. The [scaling proposal](agenty/SCALING.md) describes how to share state, distribute session notifications and coordinate controller ownership.
 
 The default kind volumes belong to the cluster. Recreating the cluster can discard session data. The local image registry has its own Docker volume.
 
