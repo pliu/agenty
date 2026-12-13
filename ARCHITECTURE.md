@@ -27,7 +27,7 @@ The coordinator watches labeled pods in its own namespace. After the watch cache
 
 | Owner | Contents | Lifetime |
 | --- | --- | --- |
-| Coordinator SQLite database | Session settings, title, revision, worker and volume identities, run metadata, report cursors, retry keys and prompt digests | Coordinator PVC, across pod replacements |
+| Coordinator SQLite database | Session settings, title, revision, worker and volume identities, run metadata, estimated session cost, report cursors, retry keys and prompt digests | Coordinator PVC, across pod replacements |
 | Coordinator pending run | One-shot prompt text awaiting a worker receipt | Cleared on acknowledgement or run termination |
 | Session PVC | `history.sqlite3`, workspace, provider conversation ID and provider state | Created on first start, retained on stop, removed on session deletion |
 | Worker memory | Active provider connection, pending input futures and bounded event replay | One worker process |
@@ -89,7 +89,7 @@ Retried submissions with the same client key and text resolve to the original ru
 
 ## Metrics
 
-Each worker sends a summary when a turn ends, including any token usage reported by the provider. The coordinator checks the current worker identity and advances a per-run turn cursor in the store to reject duplicate reports. Prometheus scrapes the coordinator independently of worker lifetimes. See the [metric reference](agenty/METRICS.md) for timing and delivery semantics.
+Each worker sends a summary when a turn ends, including any token usage reported by the provider. The coordinator checks the current worker identity and atomically updates the estimated session cost and a per-run turn cursor to reject duplicate reports. The browser reads the stored estimate from the coordinator even after the worker exits. Prometheus scrapes the coordinator independently of worker lifetimes. See the [metric reference](agenty/METRICS.md) for timing and delivery semantics.
 
 ## Deployment boundaries
 

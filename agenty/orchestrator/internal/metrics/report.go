@@ -12,15 +12,16 @@ import (
 )
 
 type report struct {
-	RunID    string                      `json:"run_id"`
-	WorkerID string                      `json:"worker_id"`
-	TurnID   int64                       `json:"turn_id"`
-	Outcome  string                      `json:"outcome"`
-	Model    string                      `json:"model"`
-	Duration *float64                    `json:"duration"`
-	First    *float64                    `json:"first"`
-	Tokens   map[string]map[string]int64 `json:"tokens"`
-	Tools    []struct {
+	TotalCostUSD *float64                    `json:"total_cost_usd"`
+	RunID        string                      `json:"run_id"`
+	WorkerID     string                      `json:"worker_id"`
+	TurnID       int64                       `json:"turn_id"`
+	Outcome      string                      `json:"outcome"`
+	Model        string                      `json:"model"`
+	Duration     *float64                    `json:"duration"`
+	First        *float64                    `json:"first"`
+	Tokens       map[string]map[string]int64 `json:"tokens"`
+	Tools        []struct {
 		Tool     string   `json:"tool"`
 		Outcome  string   `json:"outcome"`
 		Duration *float64 `json:"duration"`
@@ -74,13 +75,17 @@ func (m *Metrics) receive(store session.Store) http.HandlerFunc {
 			http.Error(w, "Session lookup failed", http.StatusServiceUnavailable)
 			return
 		}
-		fresh, err := store.AdvanceReport(r.Context(), s.ID, data.RunID, data.WorkerID, data.TurnID)
+		cost := session.EstimateCost(s.Provider, data.TotalCostUSD, data.Tokens)
+		fresh, err := store.AdvanceReport(r.Context(), s.ID, data.RunID, data.WorkerID, data.TurnID, cost)
 		if err != nil {
 			http.Error(w, "Report storage failed", http.StatusServiceUnavailable)
 			return
 		}
 		if fresh {
 			m.record(s, data)
+			if m.Reported != nil {
+				m.Reported(s.ID)
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
@@ -138,9 +143,6 @@ func (m *Metrics) record(s session.Session, r report) {
 		if !seen[reason] {
 			seen[reason] = true
 			m.providerErrors.WithLabelValues(provider, reason).Inc()
-			if reason == "rate_limit" {
-				m.rateLimits.WithLabelValues(provider).Inc()
-			}
 		}
 	}
 }

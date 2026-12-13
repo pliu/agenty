@@ -66,9 +66,9 @@ func (s measuredStore) Runs(ctx context.Context, id string) (result []session.Ru
 	return s.Store.Runs(ctx, id)
 }
 
-func (s measuredStore) AdvanceReport(ctx context.Context, id, runID, workerID string, turn int64) (ok bool, err error) {
+func (s measuredStore) AdvanceReport(ctx context.Context, id, runID, workerID string, turn int64, cost session.CostUpdate) (ok bool, err error) {
 	defer s.observe("advance_report", time.Now(), &err)
-	return s.Store.AdvanceReport(ctx, id, runID, workerID, turn)
+	return s.Store.AdvanceReport(ctx, id, runID, workerID, turn, cost)
 }
 
 func (s measuredStore) Population(ctx context.Context) (result []session.Population, err error) {

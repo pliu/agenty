@@ -14,7 +14,7 @@ make coordinator_install
 
 This creates or reuses the kind cluster, makes it the current kubectl context, configures Envoy, the registry and monitoring, builds and pushes both images, and installs the chart. Open [Agenty](http://127.0.0.1:8080/agenty/) at the default port. The UI and API are unauthenticated. Keep this deployment local.
 
-Choose **Interactive** to keep a worker running for multiple turns. Choose **One-shot** to release it after each turn. Stop retains the session volume. Delete removes the session and its saved files.
+Choose **Interactive** to keep a worker running for multiple turns. Choose **One-shot** to release it after each turn. The sidebar and session header show the [estimated cumulative USD cost](agenty/METRICS.md#session-cost) of reported turns, including for stopped sessions. Stop retains the session volume. Delete removes the session and its saved files.
 
 ## Run the cluster separately
 

@@ -8,7 +8,7 @@ Start with the [architecture](../ARCHITECTURE.md) for request flow, persistence 
 
 | Package | Responsibility |
 | --- | --- |
-| [session](orchestrator/internal/session) | Domain types, `Store` contract, run creation, policy defaults, idempotency and conditional state transitions. Depends only on the standard library. |
+| [session](orchestrator/internal/session) | Domain types, `Store` contract, [session cost estimates](orchestrator/internal/session/cost.go), run creation, policy defaults, idempotency and conditional state transitions. Depends only on the standard library. |
 | [storage/sqlite](orchestrator/internal/storage/sqlite) | Schema migrations, atomic writes, revision checks and run queries. Maps the existing `pod_uid` and `claim_uid` columns to runtime-independent IDs. |
 | [runtime](orchestrator/internal/runtime) | `WorkerRuntime` for lifecycle operations and `Directory` for readiness, provider discovery and endpoint resolution. |
 | [runtime/kubernetes](orchestrator/internal/runtime/kubernetes) | Kubernetes configuration, informer, pod and claim ownership, provider credential wiring and conversion of pod status into worker observations. |
@@ -54,7 +54,7 @@ The UI uses native ES modules and requires no build step. [app.js](orchestrator/
 
 ### Add a storage backend
 
-Implement [session.Store](orchestrator/internal/session/store.go) under `internal/storage` and select it in `main.go`. Preserve creation-key uniqueness, per-session run-key uniqueness, atomic session and run updates, revision checks, desired state, restart counts and deletion of associated runs. Implement grouped session counts and an atomic per-run report cursor independent of the session revision. Return `session.ErrNotFound` for a missing session. Use the [SQLite tests](orchestrator/internal/storage/sqlite/store_test.go) as examples.
+Implement [session.Store](orchestrator/internal/session/store.go) under `internal/storage` and select it in `main.go`. Preserve creation-key uniqueness, per-session run-key uniqueness, atomic session and run updates, revision checks, desired state, restart counts and deletion of associated runs. Implement grouped session counts and a per-run report cursor independent of the session revision. Advance the cursor and update the cost in the same transaction. Lifecycle writes must preserve the balance. Return `session.ErrNotFound` for a missing session. Use the [SQLite tests](orchestrator/internal/storage/sqlite/store_test.go) as examples.
 
 ### Add a worker runtime
 

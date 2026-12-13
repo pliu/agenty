@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { state, currentSession, updateSessions, submissionFor } from "./state.js";
+import { state, currentSession, updateSessions, submissionFor, sessionCost } from "./state.js";
 import { listen } from "./streams.js";
 
 test("session changes preserve drafts and retry keys until removal", () => {
@@ -47,4 +47,14 @@ test("a worker stream starts after the transcript cursor and decodes split frame
   });
   assert.deepEqual(requests, ["/api/sessions/a/messages", "/api/sessions/a/events"]);
   assert.deepEqual(received, [41, true, ["turn.completed", 1]]);
+});
+
+test("stopped sessions retain their coordinator estimate and distinguish missing prices", () => {
+  const session = {id: "stopped", state: "stopped", estimated_cost_usd: 1.23};
+  assert.equal(sessionCost(session), "Est. $1.23");
+  assert.equal(sessionCost({...session, cost_partial: true}), "Est. $1.23 (partial)");
+  assert.equal(sessionCost({estimated_cost_usd: 0.000001}), "Est. <$0.0001");
+  assert.equal(sessionCost({estimated_cost_usd: 0}), "Est. $0.00");
+  assert.equal(sessionCost({estimated_cost_usd: null, cost_partial: true}), "Cost unavailable");
+  assert.equal(sessionCost({}), "");
 });

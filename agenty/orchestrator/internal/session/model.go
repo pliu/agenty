@@ -36,20 +36,22 @@ type Options struct {
 }
 
 type Session struct {
-	ID           string `json:"id"`
-	Provider     string `json:"provider"`
-	Model        string `json:"model,omitempty"`
-	State        string `json:"state"`
-	DesiredState string `json:"desired_state"`
-	RestartCount int    `json:"-"`
-	Reason       string `json:"reason,omitempty"`
-	CreatedAt    string `json:"created_at"`
-	Policy       string `json:"policy"`
-	Revision     int64  `json:"-"`
-	VolumeID     string `json:"-"`
-	Mode         string `json:"mode"`
-	Title        string `json:"title,omitempty"`
-	Run          Run    `json:"run,omitzero"`
+	EstimatedCostUSD *float64 `json:"estimated_cost_usd"`
+	CostPartial      bool     `json:"cost_partial"`
+	ID               string   `json:"id"`
+	Provider         string   `json:"provider"`
+	Model            string   `json:"model,omitempty"`
+	State            string   `json:"state"`
+	DesiredState     string   `json:"desired_state"`
+	RestartCount     int      `json:"-"`
+	Reason           string   `json:"reason,omitempty"`
+	CreatedAt        string   `json:"created_at"`
+	Policy           string   `json:"policy"`
+	Revision         int64    `json:"-"`
+	VolumeID         string   `json:"-"`
+	Mode             string   `json:"mode"`
+	Title            string   `json:"title,omitempty"`
+	Run              Run      `json:"run,omitzero"`
 }
 
 // A run owns one worker lifetime. Its turns and responses live on the worker volume.

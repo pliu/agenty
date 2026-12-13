@@ -215,3 +215,77 @@ func TestRecoverySurvivesCoordinatorRestartAndHonorsUserIntent(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionCostSurvivesReplacementAndRestart(t *testing.T) {
+	ctx := t.Context()
+	for _, provider := range []string{"claude", "codex"} {
+		t.Run(provider, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "sessions.db")
+			svc, db := testSessions(t, path)
+			s, err := svc.Create(ctx, session.Options{Provider: provider, Mode: session.ModeInteractive}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			refresh := func() {
+				t.Helper()
+				s, err = svc.Get(ctx, s.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			change := func(state, uid string) {
+				t.Helper()
+				if err := svc.Transition(ctx, s, state, "", uid); err != nil {
+					t.Fatal(err)
+				}
+				refresh()
+			}
+			report := func(turn int64, amount float64, inputs int64, fresh bool) {
+				t.Helper()
+				cost := session.EstimateCost(provider, &amount, map[string]map[string]int64{"gpt-6.2-sol": {"input": inputs}})
+				ok, err := db.AdvanceReport(ctx, s.ID, s.Run.ID, s.Run.WorkerID, turn, cost)
+				if err != nil || ok != fresh {
+					t.Fatalf("report accepted=%t, error=%v", ok, err)
+				}
+			}
+			check := func(usd float64, partial bool) {
+				t.Helper()
+				items, err := svc.List(ctx)
+				if err != nil || len(items) != 1 || items[0].EstimatedCostUSD == nil || *items[0].EstimatedCostUSD != usd || items[0].CostPartial != partial {
+					t.Fatalf("want %v, partial=%t, got %+v %v", usd, partial, items, err)
+				}
+			}
+			change(session.StateReady, "pod1")
+			report(1, 0.1, 50000, true)
+			report(2, 0.15, 25000, true)
+			report(2, 0.15, 25000, false)
+			// A lifecycle update from the pre-report snapshot must preserve cost.
+			change(session.StateStopping, "pod1")
+			change(session.StateStopped, "")
+			check(0.15, false)
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			svc, db = testSessions(t, path)
+			refresh()
+			check(0.15, false)
+			report(2, 0.15, 25000, false)
+			previous := s.Run
+			if s, err = svc.Start(ctx, s.ID); err != nil {
+				t.Fatal(err)
+			}
+			change(session.StateReady, "pod2")
+			if ok, err := db.AdvanceReport(ctx, s.ID, previous.ID, "pod1", 3, session.CostUpdate{}); err != nil || ok {
+				t.Fatal("stale pod", ok, err)
+			}
+			report(4, 0.25, 50000, true)
+			check(0.25, false)
+			if ok, err := db.AdvanceReport(ctx, s.ID, s.Run.ID, "pod2", 5, session.CostUpdate{Partial: true}); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			check(0.25, true)
+			report(6, 0.3, 25000, true)
+			check(0.3, provider == "codex")
+		})
+	}
+}

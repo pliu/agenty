@@ -2,6 +2,17 @@
 
 Prometheus discovers the coordinator Service via its scrape annotations. The coordinator exposes Go runtime, process and application metrics on `GET /metrics`. To inspect the raw output, run `kubectl -n agenty port-forward svc/agenty-coordinator 18080:80` and open [the metrics endpoint](http://127.0.0.1:18080/metrics).
 
+## Session cost
+
+The coordinator stores a running USD estimate for each session alongside its metadata. The session list, detail API and live session events include `estimated_cost_usd` and `cost_partial`. The browser displays the same estimate for active and stopped sessions. A null value means no estimate is available. A partial value means some reported usage could not be priced or earlier activity predates tracking.
+
+The coordinator updates the estimate and the per-run report cursor in one SQLite transaction. Retrying a turn report leaves the amount unchanged. Stopping or replacing a worker preserves the total. Deleting the session removes it. Prometheus keeps the aggregate token counters by model and token type. Session identifiers stay out of metric labels.
+
+- Claude workers forward the [SDK's cumulative USD estimate](https://code.claude.com/docs/en/agent-sdk/cost-tracking). This includes restored spend on resume. The coordinator uses the highest reported total and marks a lower reading partial.
+- Codex workers report disjoint token counts. The coordinator prices each turn using the resolved models and the [rate table](orchestrator/internal/session/cost.go). Rates use [standard short-context API pricing](https://developers.openai.com/api/docs/pricing), with 30-minute cache writes where supported, and output pricing for reasoning tokens. Unknown rates leave a partial estimate. Update the table and rebuild the coordinator when prices change. Stored amounts keep their original rates.
+
+Use estimates to compare workloads. Actual subscription charges, special service tiers, long-context adjustments and separate tool fees can differ. An abrupt worker loss or exhausted delivery retries can leave unreported usage out of the estimate. Earlier Codex turns cannot be reconstructed from aggregate Prometheus counters.
+
 ## Turns
 
 One accepted prompt is one turn. Interactive workers can complete many turns and one-shot workers exit after one. Timings start at the worker, after provisioning. The worker pauses its clock while any question or approval is pending. Overlapping waits count once. This also pauses any parallel tool measurements.
@@ -14,8 +25,7 @@ One accepted prompt is one turn. Interactive workers can complete many turns and
 | `agenty_tokens_total` | Tokens by provider, model and type. Input and output exclude separately counted cache reads, cache writes and reasoning where the provider reports them. |
 | `agenty_tool_calls_total` | Calls by provider, tool category and outcome. Unfinished calls count as interrupted. |
 | `agenty_tool_duration_seconds` | Observed time between tool start and result, grouped by provider and tool category. |
-| `agenty_provider_errors_total` | Affected turns counted once per provider and error category. |
-| `agenty_provider_rate_limits_total` | Turns affected by rate limiting, including recovered errors. |
+| `agenty_provider_errors_total` | Affected turns counted once per provider and error category. Filter with `agenty_provider_errors_total{reason="rate_limit"}` for rate limits. |
 
 Claude reports cumulative usage by model. The first turn after resuming uses deduplicated assistant messages or turn totals so restored usage is excluded. Codex reports thread totals and last-request counts separately from model selection. The worker uses the thread's resolved model and follows reroute events. Attribution is approximate when multiple models contribute between usage updates. Unavailable usage is omitted. Model labels are limited to 64 distinct names per coordinator process, with `unknown` for missing or invalid names and `other` for overflow.
 

@@ -14,13 +14,14 @@ import (
 )
 
 type Metrics struct {
+	Reported                                                    func(sessionID string)
 	registry                                                    *prometheus.Registry
 	created, startupFailures, restarts, storageErrors, requests *prometheus.CounterVec
 	startup, recovery, storage, latency                         *prometheus.HistogramVec
 	reconcile                                                   prometheus.Histogram
 	retries, reconcileErrors                                    prometheus.Counter
 	streams                                                     prometheus.Gauge
-	turns, tokens, tools, providerErrors, rateLimits            *prometheus.CounterVec
+	turns, tokens, tools, providerErrors                        *prometheus.CounterVec
 	duration, first, toolDuration                               *prometheus.HistogramVec
 
 	mu         sync.Mutex
@@ -63,7 +64,6 @@ func New(depth func() int) *Metrics {
 		tools:           counter("tool_calls_total", "Reported tool calls by normalized tool category.", "provider", "tool", "outcome"),
 		toolDuration:    hist("tool_duration", "Observed active tool duration.", seconds, "provider", "tool"),
 		providerErrors:  counter("provider_errors_total", "Turns affected by a provider error, once per reason.", "provider", "reason"),
-		rateLimits:      counter("provider_rate_limits_total", "Turns affected by provider rate limiting.", "provider"),
 	}
 }
 

@@ -18,9 +18,9 @@ type Store interface {
 	List(ctx context.Context, states ...string) ([]Session, error)
 	CompareAndSwap(ctx context.Context, next Session) (bool, error)
 	Delete(ctx context.Context, id string, revision int64) (bool, error)
-	// AdvanceReport records the highest turn reported in order by the current worker.
+	// AdvanceReport atomically records the highest turn and applies its cost once.
 	// This cursor is independent of the lifecycle revision and never moves backwards.
-	AdvanceReport(ctx context.Context, id, runID, workerID string, turn int64) (bool, error)
+	AdvanceReport(ctx context.Context, id, runID, workerID string, turn int64, cost CostUpdate) (bool, error)
 	FindRun(ctx context.Context, id, key string) (Run, error)
 	Runs(ctx context.Context, id string) ([]Run, error)
 }

@@ -39,3 +39,14 @@ export function submissionFor(id, text) {
   state.submissions.set(id, submission);
   return submission;
 }
+
+const usd = new Intl.NumberFormat("en-US", {
+  style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 4,
+});
+
+export function sessionCost(session) {
+  const amount = session.estimated_cost_usd;
+  if (amount == null) return session.cost_partial ? "Cost unavailable" : "";
+  const value = amount > 0 && amount < 0.0001 ? "<$0.0001" : usd.format(amount);
+  return "Est. " + value + (session.cost_partial ? " (partial)" : "");
+}

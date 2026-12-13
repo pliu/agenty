@@ -1,6 +1,7 @@
 """Convert provider usage snapshots into non-overlapping, per-turn deltas."""
 
 from collections import Counter
+import math
 
 
 def _counts(raw, fields):
@@ -37,6 +38,9 @@ class ClaudeUsage:
             }.get(message.error, "other"))
 
     def result(self, metrics, result):
+        total = getattr(result, "total_cost_usd", None)
+        if isinstance(total, (float, int)) and math.isfinite(total) and total >= 0:
+            metrics.total_cost_usd = total
         by_model = getattr(result, "model_usage", None) or {}
         current = {name: _counts(val, _CLAUDE) for name, val in by_model.items()}
         # model_usage includes restored history. On the first resumed turn we only

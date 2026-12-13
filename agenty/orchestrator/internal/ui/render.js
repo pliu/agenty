@@ -1,4 +1,4 @@
-import { state, currentSession, providerName } from "./state.js";
+import { state, currentSession, providerName, sessionCost } from "./state.js";
 
 export const element = id => document.getElementById(id);
 
@@ -36,7 +36,7 @@ export function updateControls() {
   const runStatus = session?.mode === "one-shot" && session.run?.status;
   const status = idle && runStatus ? "Last run " + runStatus.replaceAll("_", " ") : session?.state;
   element("status").textContent = session
-    ? [provider, session.model, mode, policy, status, session.reason].filter(Boolean).join(" · ")
+    ? [provider, session.model, mode, policy, status, sessionCost(session), session.reason].filter(Boolean).join(" · ")
     : "";
   element("start").hidden = !session || idle || session.state !== "stopped";
   element("stop").hidden = !session || ["stopping", "stopped", "deleting"].includes(session.state);
@@ -56,6 +56,8 @@ export function renderSessions() {
     const idle = session.mode === "one-shot" && session.state === "stopped";
     const status = idle ? session.run?.status || "idle" : session.state;
     link.append(node("small", [providerName(session.provider), session.mode, status.replaceAll("_", " ")].join(" · ")));
+    const cost = sessionCost(session);
+    if (cost) link.append(node("small", cost));
     return link;
   });
   element("sessions").replaceChildren(...list);

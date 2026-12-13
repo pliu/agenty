@@ -91,7 +91,7 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
                 from claude_agent_sdk import UserMessage
                 yield UserMessage(content=[ToolResultBlock(tool_use_id="a", content="private", is_error=True)])
                 yield ResultMessage(subtype="success", duration_ms=0, duration_api_ms=0, is_error=False,
-                                    num_turns=1, session_id="old", model_usage={
+                                    num_turns=1, session_id="old", total_cost_usd=0.4 + i, model_usage={
                                         "claude-test": {"inputTokens": 100 + i, "outputTokens": 50 + i},
                                         "other-model": {"inputTokens": 20 + i},
                                     })
@@ -100,6 +100,7 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(worker.reporter, "submit", side_effect=reports.append):
             sdk.return_value.__aenter__.return_value.receive_messages = messages
             await worker.agent.run()
+        self.assertEqual([report["total_cost_usd"] for report in reports], [0.4, 1.4])
         self.assertEqual(reports[0]["tokens"], {"claude-test": {"input": 3, "output": 10}})
         self.assertEqual(reports[1]["tokens"], {
             "claude-test": {"input": 1, "output": 1}, "other-model": {"input": 1},

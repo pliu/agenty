@@ -127,11 +127,20 @@ func migrateStore(db *sql.DB) error {
 			return err
 		}
 	}
+	if version < 6 {
+		if _, err := tx.Exec(`ALTER TABLE sessions ADD COLUMN cost_nano_usd INTEGER;
+            ALTER TABLE sessions ADD COLUMN cost_partial INTEGER NOT NULL DEFAULT 0;
+            UPDATE sessions SET cost_partial=1 WHERE id IN
+                (SELECT session_id FROM runs WHERE reported_turn>0 OR turn_id>0 OR status IN ('running','completed','interrupted','cancelled'));
+            PRAGMA user_version = 6;`); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
 const selectSessions = `SELECT s.id, s.provider, s.model, s.state, s.desired_state, s.restart_count, s.reason, s.created_at,
-	s.mode, s.title, s.claim_uid, s.policy, s.revision, s.run_id,
+	s.mode, s.title, s.claim_uid, s.policy, s.revision, s.run_id, s.cost_nano_usd / 1000000000.0, s.cost_partial,
 	COALESCE(r.status,''), COALESCE(r.started_at,''), COALESCE(r.finished_at,''),
 	COALESCE(r.pod_uid,''), COALESCE(r.turn_id,0), COALESCE(r.request_key,''),
 	COALESCE(r.digest,''), COALESCE(r.pending,'')
@@ -143,7 +152,7 @@ func readSession(row scanner) (session.Session, error) {
 	var s session.Session
 	r := &s.Run
 	err := row.Scan(&s.ID, &s.Provider, &s.Model, &s.State, &s.DesiredState, &s.RestartCount, &s.Reason, &s.CreatedAt,
-		&s.Mode, &s.Title, &s.VolumeID, &s.Policy, &s.Revision, &r.ID,
+		&s.Mode, &s.Title, &s.VolumeID, &s.Policy, &s.Revision, &r.ID, &s.EstimatedCostUSD, &s.CostPartial,
 		&r.Status, &r.StartedAt, &r.FinishedAt, &r.WorkerID, &r.TurnID, &r.Key, &r.Digest, &r.Pending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return session.Session{}, session.ErrNotFound
@@ -286,15 +295,40 @@ func (s *Store) Runs(ctx context.Context, id string) ([]session.Run, error) {
 	return runs, rows.Err()
 }
 
-func (s *Store) AdvanceReport(ctx context.Context, id, runID, workerID string, turn int64) (bool, error) {
-	result, err := s.db.ExecContext(ctx, `UPDATE runs SET reported_turn=?
+func (s *Store) AdvanceReport(ctx context.Context, id, runID, workerID string, turn int64, cost session.CostUpdate) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `UPDATE runs SET reported_turn=?
         WHERE session_id=? AND id=? AND pod_uid=? AND reported_turn<?
         AND EXISTS(SELECT 1 FROM sessions WHERE id=? AND run_id=?)`, turn, id, runID, workerID, turn, id, runID)
 	if err != nil {
 		return false, err
 	}
 	n, err := result.RowsAffected()
-	return n == 1, err
+	if err != nil || n == 0 {
+		return false, err
+	}
+
+	// Lifecycle writes never overwrite this independent balance. A cumulative
+	// snapshot can fill a previous gap, but a lower snapshot signals a reset.
+	switch {
+	case cost.NanoUSD == nil:
+		_, err = tx.ExecContext(ctx, `UPDATE sessions SET cost_partial=1 WHERE id=?`, id)
+	case cost.Cumulative:
+		_, err = tx.ExecContext(ctx, `UPDATE sessions SET
+            cost_nano_usd=max(coalesce(cost_nano_usd,0),?1),
+            cost_partial=coalesce(cost_nano_usd,0)>?1 WHERE id=?2`, *cost.NanoUSD, id)
+	default:
+		_, err = tx.ExecContext(ctx, `UPDATE sessions SET
+            cost_nano_usd=coalesce(cost_nano_usd,0)+?, cost_partial=cost_partial OR ? WHERE id=?`, *cost.NanoUSD, cost.Partial, id)
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 // Population avoids materializing run metadata and queued prompts on every scrape.

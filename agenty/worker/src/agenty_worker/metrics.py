@@ -23,6 +23,7 @@ class TurnMetrics:
         self.started = time.monotonic()
         self.paused = None
         self.first = None
+        self.total_cost_usd = None
         self.tokens = defaultdict(Counter)
         self.errors = set()
         self.tools = []
@@ -62,6 +63,7 @@ class TurnMetrics:
         return {
             "turn_id": turn_id, "model": self.model, "outcome": outcome,
             "duration": max(self.elapsed(), self.first or 0), "first": self.first,
+            "total_cost_usd": self.total_cost_usd,
             "tokens": dict(self.tokens), "tools": self.tools, "errors": sorted(self.errors),
         }
 

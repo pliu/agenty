@@ -105,6 +105,8 @@ func TestOrderedReports(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			m, svc, store := setup(t)
+			updates := make(chan string, 6)
+			m.Reported = func(id string) { updates <- id }
 			h := m.Handler(store, http.NotFoundHandler())
 			s, err := svc.Create(ctx, session.Options{Provider: "codex", Mode: mode}, "")
 			if err != nil {
@@ -122,7 +124,7 @@ func TestOrderedReports(t *testing.T) {
 			if err := svc.Transition(ctx, s, session.StateReady, "", "pod-uid"); err != nil {
 				t.Fatal(err)
 			}
-			body := fmt.Sprintf(`{"run_id":%q,"turn_id":7,"worker_id":"pod-uid","outcome":"completed","model":"gpt-test","duration":5,"first":0.25,"tokens":{"gpt-test":{"input":123,"output":17}},"tools":[{"tool":"secret","outcome":"completed","duration":1}],"errors":["rate_limit","rate_limit"]}`, s.Run.ID)
+			body := fmt.Sprintf(`{"run_id":%q,"turn_id":7,"worker_id":"pod-uid","outcome":"completed","model":"gpt-6.2-sol","duration":5,"first":0.25,"tokens":{"gpt-6.2-sol":{"input":123,"output":17}},"tools":[{"tool":"secret","outcome":"completed","duration":1}],"errors":["rate_limit","rate_limit"]}`, s.Run.ID)
 			send := func(data string, want int) {
 				w := httptest.NewRecorder()
 				h.ServeHTTP(w, httptest.NewRequest("POST", "/internal/turns/"+s.ID, strings.NewReader(data)))
@@ -144,12 +146,18 @@ func TestOrderedReports(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			saved, err := svc.Get(ctx, s.ID)
+			if err != nil || saved.EstimatedCostUSD == nil || *saved.EstimatedCostUSD != 0.000416 || saved.CostPartial {
+				t.Fatalf("expected a single charge for 123 input and 17 output tokens, got %+v, %v", saved, err)
+			}
+			if len(updates) != 1 || <-updates != s.ID {
+				t.Fatal("expected one live update for the accepted report")
+			}
 			text := scrape(t, h,
-				fmt.Sprintf(`agenty_turns_total{mode="%s",model="gpt-test",outcome="completed",provider="codex"} 1`, mode),
-				fmt.Sprintf(`agenty_turn_duration_seconds_sum{mode="%s",model="gpt-test",provider="codex"} 5`, mode),
-				fmt.Sprintf(`agenty_time_to_first_response_seconds_sum{mode="%s",model="gpt-test",provider="codex"} 0.25`, mode),
-				`agenty_tokens_total{model="gpt-test",provider="codex",type="input"} 123`,
-				`agenty_provider_rate_limits_total{provider="codex"} 1`,
+				fmt.Sprintf(`agenty_turns_total{mode="%s",model="gpt-6.2-sol",outcome="completed",provider="codex"} 1`, mode),
+				fmt.Sprintf(`agenty_turn_duration_seconds_sum{mode="%s",model="gpt-6.2-sol",provider="codex"} 5`, mode),
+				fmt.Sprintf(`agenty_time_to_first_response_seconds_sum{mode="%s",model="gpt-6.2-sol",provider="codex"} 0.25`, mode),
+				`agenty_tokens_total{model="gpt-6.2-sol",provider="codex",type="input"} 123`,
 				`agenty_provider_errors_total{provider="codex",reason="rate_limit"} 1`,
 				`agenty_tool_calls_total{outcome="completed",provider="codex",tool="other"} 1`,
 				`agenty_tool_duration_seconds_sum{provider="codex",tool="other"} 1`)
@@ -158,7 +166,7 @@ func TestOrderedReports(t *testing.T) {
 					t.Error("unbounded metric label", bad)
 				}
 			}
-			if fresh, err := store.AdvanceReport(ctx, s.ID, s.Run.ID, "pod-uid", 7); err != nil || fresh {
+			if fresh, err := store.AdvanceReport(ctx, s.ID, s.Run.ID, "pod-uid", 7, session.CostUpdate{}); err != nil || fresh {
 				t.Fatal("duplicate report", err)
 			}
 		})

@@ -71,6 +71,7 @@ func run() error {
 	control := controller.NewQueue()
 	defer control.Close()
 	monitor := metrics.New(control.Depth)
+	monitor.Reported = updates.Publish
 	control.OnProcessed = monitor.Reconciled
 	measured := monitor.Store(store)
 	sessions := session.New(measured, func(id string) {
