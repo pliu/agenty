@@ -6,6 +6,8 @@ REGISTRY_PORT ?= 5001
 CODEX_HOST_DIR ?= $(HOME)/.codex
 ENVOY_GATEWAY_VERSION ?= v1.10.0
 PROMETHEUS_CHART_VERSION ?= 31.2.0
+VECTOR_CHART_VERSION ?= 0.63.0
+ELASTICSEARCH_EXPORTER_CHART_VERSION ?= 8.3.0
 ALERTMANAGER_VERSION ?= v0.35.1
 ALERTMANAGER_CONFIG ?= kind/monitoring/alertmanager.yml
 
@@ -13,6 +15,7 @@ KIND_KUBECONFIG := $(CURDIR)/kind/.kubeconfig-$(CLUSTER_NAME)
 KUBECTL = kubectl --kubeconfig "$(KIND_KUBECONFIG)"
 ENVOY_NAMESPACE := envoy-gateway-system
 MONITORING_NAMESPACE := monitoring
+LOGGING_NAMESPACE := logging
 WORKER_TAG ?= dev
 WORKER_IMAGE = localhost:$(REGISTRY_PORT)/agenty-worker:$(WORKER_TAG)
 COORDINATOR_TAG ?= dev
@@ -37,9 +40,9 @@ fi
 endef
 
 .PHONY: kind_create kind_cluster kind_config kind_use_context kind_registry envoy_apply kind_destroy worker_push coordinator_install
-.PHONY: monitoring_apply alertmanager_check alertmanager_apply
+.PHONY: monitoring_apply alertmanager_check alertmanager_apply logging_apply
 
-kind_create: monitoring_apply
+kind_create: monitoring_apply logging_apply
 	@printf 'Image registry: localhost:%s\n' "$(REGISTRY_PORT)"
 	@printf 'Kubeconfig: %s\n' "$(KIND_KUBECONFIG)"
 
@@ -98,6 +101,25 @@ monitoring_apply: envoy_apply
 		httproute/prometheus-server httproute/prometheus-alertmanager
 	@address="$$(docker port "$(CLUSTER_NAME)-worker" 30000/tcp)" && \
 		printf 'Prometheus: http://%s/prometheus/\nAlertmanager: http://%s/alertmanager/\n' "$$address" "$$address"
+
+logging_apply: envoy_apply
+	$(KUBECTL) create namespace "$(LOGGING_NAMESPACE)" --dry-run=client -o yaml | $(KUBECTL) apply -f -
+	$(KUBECTL) -n "$(LOGGING_NAMESPACE)" apply -f kind/logging/elasticsearch/
+	$(KUBECTL) -n "$(LOGGING_NAMESPACE)" rollout status deployment/elasticsearch --timeout=10m
+	$(KUBECTL) -n "$(LOGGING_NAMESPACE)" wait --timeout=1m \
+		--for='jsonpath={.status.parents[0].conditions[?(@.type=="Accepted")].status}=True' httproute/elasticsearch
+	@address="$$(docker port "$(CLUSTER_NAME)-worker" 30000/tcp)" && \
+		curl --fail-with-body --silent --show-error --retry 10 --retry-all-errors --retry-delay 2 --max-time 40 \
+			-X PUT -H 'Content-Type: application/json' --data-binary @kind/logging/template.json \
+			"http://$$address/elasticsearch/_index_template/kind-logs" && \
+		printf '\nElasticsearch: http://%s/elasticsearch/\n' "$$address"
+	helm upgrade --install vector vector --repo https://helm.vector.dev \
+		--version "$(VECTOR_CHART_VERSION)" --namespace "$(LOGGING_NAMESPACE)" \
+		--kubeconfig "$(KIND_KUBECONFIG)" --values kind/logging/vector.yaml --wait --timeout 5m
+	$(KUBECTL) -n "$(LOGGING_NAMESPACE)" rollout status daemonset/vector --timeout=5m
+	helm upgrade --install elasticsearch-exporter oci://ghcr.io/prometheus-community/charts/prometheus-elasticsearch-exporter \
+		--version "$(ELASTICSEARCH_EXPORTER_CHART_VERSION)" --namespace "$(LOGGING_NAMESPACE)" \
+		--kubeconfig "$(KIND_KUBECONFIG)" --values kind/logging/exporter.yaml --wait --timeout 5m
 
 alertmanager_check:
 	docker run --rm -i --network none --entrypoint /bin/amtool \

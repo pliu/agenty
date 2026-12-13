@@ -1,0 +1,52 @@
+role: Agent
+minReadySeconds: 5
+tolerations:
+  - operator: Exists
+service:
+  enabled: false
+serviceHeadless:
+  enabled: false
+resources:
+  requests:
+    cpu: 25m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+# Only read pod logs. The chart mounts a separate checkpoint directory on each node.
+defaultVolumes:
+  - name: pod-logs
+    hostPath:
+      path: /var/log/pods
+      type: Directory
+defaultVolumeMounts:
+  - name: pod-logs
+    mountPath: /var/log/pods
+    readOnly: true
+persistence:
+  hostPath:
+    enabled: true
+
+customConfig:
+  data_dir: /vector-data-dir
+  sources:
+    pods:
+      type: kubernetes_logs
+      read_from: beginning
+  sinks:
+    elasticsearch:
+      type: elasticsearch
+      inputs: [pods]
+      endpoints: ["http://elasticsearch:9200"]
+      mode: data_stream
+      data_stream:
+        type: logs
+        dataset: kubernetes
+        namespace: kind
+      encoding:
+        except_fields:
+          - kubernetes.pod_annotations
+          - kubernetes.pod_labels
+          - kubernetes.namespace_labels
+          - kubernetes.node_labels

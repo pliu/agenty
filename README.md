@@ -6,6 +6,6 @@ This repository contains Agenty, a browser app for running Claude Code and Codex
 | --- | --- |
 | [Agenty quick start](agenty/README.md) | Credentials, installation and using the browser UI |
 | [Agenty documentation](agenty/README.md#documentation) | Architecture, development, APIs, metrics and scaling |
-| [Local kind cluster](kind/README.md) | Cluster settings, image registry, Envoy routes and monitoring |
+| [Local kind cluster](kind/README.md) | Cluster settings, image registry, Envoy routes, monitoring and logs |
 
 Run [Makefile](Makefile) targets from the repository root.

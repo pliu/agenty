@@ -1,0 +1,19 @@
+fullnameOverride: elasticsearch-exporter
+service:
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/path: /metrics
+es:
+  uri: http://elasticsearch:9200
+  timeout: 5s
+  data_stream: true
+  indices_settings: false
+  indices_mappings: false
+  shards: false
+  snapshots: false
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    memory: 128Mi

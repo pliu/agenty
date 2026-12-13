@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-Install Docker Desktop, kind v0.27 or newer, kubectl and Helm. Start Docker Desktop and run the Make targets from the repository root. The [Agenty quick start](../agenty/README.md#quick-start) includes cluster creation.
+Install Docker Desktop, kind v0.27 or newer, kubectl, Helm and curl 7.76 or newer. Start Docker Desktop and run the Make targets from the repository root. The [Agenty quick start](../agenty/README.md#quick-start) includes cluster creation.
 
 ## Create or reuse a cluster
 
@@ -11,7 +11,7 @@ make kind_create
 kubectl get nodes
 ```
 
-This provisions one control-plane node and one worker, starts a local image registry and installs Envoy Gateway, Prometheus, kube-state-metrics and Alertmanager. Rerun the target to finish setup or reapply the infrastructure.
+This provisions one control-plane node and one worker, starts a local image registry and installs Envoy Gateway, [monitoring](#monitoring-and-alert-routing) and [centralized logging](#container-logs). Rerun the target to finish setup or reapply the infrastructure.
 
 The [Makefile](../Makefile) accepts these overrides. Use `make kind_config` to preview the rendered [node configuration](config.yaml.in) before creation.
 
@@ -95,6 +95,36 @@ Allow a minute or two for a routing change to appear on the [Alertmanager status
 
 The included `AgentyCoordinatorUnavailable` rule covers an existing coordinator Deployment with no available replicas for two minutes. See [Agenty metrics](../agenty/docs/METRICS.md) for application queries and scrape configuration.
 
+## Container logs
+
+Cluster creation installs [Elasticsearch](logging/elasticsearch/), [Vector](logging/vector.yaml) and the [Prometheus exporter](logging/exporter.yaml) in the `logging` namespace. Use `make logging_apply` to reapply Envoy and logging independently of the monitoring stack.
+
+Vector runs on every node, including the control plane. It reads container stdout and stderr from `/var/log/pods`, excludes its own pods and keeps checkpoints in `/var/lib/vector` on each node. Elasticsearch stores the `logs-kubernetes-kind` data stream on a 5 GiB claim. The [index template](logging/template.json) sets two-day retention. Cleanup runs after backing indices roll over, so older messages can remain visible.
+
+Envoy strips `/elasticsearch` before forwarding requests to the [Elasticsearch REST API](http://127.0.0.1:8080/elasticsearch/). The API allows unauthenticated reads and writes. Keep it on a trusted local cluster and avoid logging sensitive data.
+
+Check node coverage and search for the latest messages from a namespace. Adjust the port and namespace as needed.
+
+```sh
+kubectl -n logging get daemonset vector
+es=http://127.0.0.1:8080/elasticsearch
+curl -fsS "$es/_cluster/health?pretty"
+curl -fsS "$es/logs-kubernetes-kind/_search?pretty" -H 'Content-Type: application/json' -d '{
+  "size": 10,
+  "sort": [{"@timestamp": "desc"}],
+  "query": {"term": {"kubernetes.pod_namespace": "kube-system"}},
+  "_source": ["@timestamp", "kubernetes.pod_node_name", "kubernetes.pod_name", "message"]
+}'
+```
+
+Prometheus discovers the exporter's annotated Service and scrapes its internal `/metrics` endpoint. Run these queries individually in [Prometheus](http://127.0.0.1:8080/prometheus/query).
+
+| Query | What to check |
+| --- | --- |
+| `up{service="elasticsearch-exporter"}` | A value of 1 means the exporter is reachable. |
+| `elasticsearch_cluster_health_status == 1` | The `color` label gives the current cluster health. |
+| `sum(rate(elasticsearch_indices_indexing_index_total[5m]))` | Indexing operations per second across the cluster. |
+
 ## Remove a cluster
 
-**`make kind_destroy` deletes the selected cluster and its local volumes**, including session and monitoring data. The registry and its Docker volume survive. Clusters using the same registry port share the images.
+**`make kind_destroy` deletes the selected cluster and its local volumes**, including sessions, monitoring data, indexed logs and Vector checkpoints. The registry and its Docker volume survive. Clusters using the same registry port share the images.

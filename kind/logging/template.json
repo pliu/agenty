@@ -1,0 +1,31 @@
+{
+  "index_patterns": ["logs-kubernetes-kind"],
+  "priority": 501,
+  "data_stream": {},
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 0
+    },
+    "lifecycle": {
+      "data_retention": "2d"
+    },
+    "mappings": {
+      "dynamic": false,
+      "properties": {
+        "@timestamp": { "type": "date" },
+        "message": { "type": "match_only_text" },
+        "stream": { "type": "keyword" },
+        "kubernetes": {
+          "properties": {
+            "pod_node_name": { "type": "keyword" },
+            "pod_namespace": { "type": "keyword" },
+            "pod_name": { "type": "keyword" },
+            "pod_uid": { "type": "keyword" },
+            "container_name": { "type": "keyword" }
+          }
+        }
+      }
+    }
+  }
+}
