@@ -2,7 +2,7 @@
 
 **Status — proposal.** Keep the single coordinator and SQLite for local development. For a larger deployment, first measure the workload, then share session state and scale the HTTP API independently. Start with one active controller. Add controller shards only if a single controller cannot meet measured startup and recovery targets.
 
-The [current architecture](../ARCHITECTURE.md) assumes one active coordinator. Increasing the Helm replica count today would leave replicas with independent queues and browser subscriptions, competing for the same workers and a single SQLite volume.
+The [current architecture](ARCHITECTURE.md) assumes one active coordinator. Increasing the Helm replica count today would leave replicas with independent queues and browser subscriptions, competing for the same workers and a single SQLite volume.
 
 ## What one coordinator can handle
 
@@ -12,13 +12,13 @@ Track ready workers, worker starts per second, completed turns per second and co
 
 At [`b53f2dd`](https://github.com/pliu/agenty/commit/b53f2dd9a53a47590e83145638856f4bfb64df1e), a local Go test took **35.2–36.5 ms** to list and reconcile **1,000 already-ready sessions** in each of five passes. The median was 36.1 ms. All five passes completed without reconciliation errors.
 
-The test used a temporary file-backed SQLite database, the instrumented store, the real [work queue](orchestrator/internal/controller/queue.go) with four consumers, and the [Kubernetes runtime](orchestrator/internal/runtime/kubernetes/runtime.go) with a prefilled informer cache. Each cached pod already matched its recorded worker UID and had a ready condition and pod IP. Timing began after setup and ended when the queue processed all 1,000 sessions.
+The test used a temporary file-backed SQLite database, the instrumented store, the real [work queue](../orchestrator/internal/controller/queue.go) with four consumers, and the [Kubernetes runtime](../orchestrator/internal/runtime/kubernetes/runtime.go) with a prefilled informer cache. Each cached pod already matched its recorded worker UID and had a ready condition and pod IP. Timing began after setup and ended when the queue processed all 1,000 sessions.
 
 This measures the cost of checking unchanged state. It excludes cache synchronization, Kubernetes API calls, pod startup, agent execution, concurrent writes, browser traffic and worker reports. **The maximum number of active agents remains unmeasured.** Four consumers cap simultaneous reconciliation attempts. They do not hold a slot for each running agent.
 
 ### Worker capacity on kind
 
-The local cluster had one eligible worker node when measured. New workers use the [chart's resource requests](orchestrator/helm/values.yaml). Divide each remaining resource by the corresponding request, round down and take the smallest result.
+The local cluster had one eligible worker node when measured. New workers use the [chart's resource requests](../orchestrator/helm/values.yaml). Divide each remaining resource by the corresponding request, round down and take the smallest result.
 
 | Resource | Remaining after existing requests | Per worker | Additional pods |
 | --- | ---: | ---: | ---: |
@@ -35,7 +35,7 @@ Adding worker nodes requires the `agenty.local/worker=true` label, enough storag
 | Symptom | Current behavior | Proposed change |
 | --- | --- | --- |
 | New pods appear slowly during bursts | The [client-go defaults](https://github.com/kubernetes/client-go/blob/v0.36.1/rest/config.go) allow 5 requests per second with a burst of 10. A cold start can require a pod lookup, claim lookup, claim creation and pod creation. | Measure client throttling separately from scheduling and image pull time. Make client QPS, burst and queue concurrency configurable. Cap outstanding starts and budget API traffic across replicas. |
-| Database reads grow with open tabs | [Session events](orchestrator/internal/api/events.go) trigger one database read per subscriber per update. At 100 updates/s and 100 subscribers this can mean 10,000 reads/s. | Coalesce updates by session, fetch once per API process and distribute an immutable summary to local subscribers. Retain bounded queues and snapshot recovery for slow clients. |
+| Database reads grow with open tabs | [Session events](../orchestrator/internal/api/events.go) trigger one database read per subscriber per update. At 100 updates/s and 100 subscribers this can mean 10,000 reads/s. | Coalesce updates by session, fetch once per API process and distribute an immutable summary to local subscribers. Retain bounded queues and snapshot recovery for slow clients. |
 | Writes or snapshots delay requests | SQLite uses one connection. Each browser reconnect loads all sessions. | Measure store latency and snapshot size. Page older stopped sessions, then adopt shared storage when write contention or availability requires it. |
 | Live chat saturates the process | The coordinator proxies worker HTTP and server-sent events (SSE). | Track open streams, bytes per second, memory and file descriptors. Scale API replicas independently of lifecycle work. |
 
@@ -65,9 +65,7 @@ flowchart LR
 
 ### 1. Share metadata and notifications
 
-Implement PostgreSQL behind [`session.Store`](orchestrator/internal/session/store.go). Keep session creation keys, unique run keys, conditional revision checks, pending prompts, worker and volume identities, retry state and cost estimates. Keep transcripts and workspaces on worker volumes. Run the existing store contract tests against both backends.
-
-In one transaction, validate the current worker and run, advance the report cursor only for a newer turn, and apply its cost. Publish a change only after a successful write. Retries through another API replica must leave the charge unchanged.
+Implement PostgreSQL behind the [storage contract](MODULES.md#add-a-storage-backend). Run the store tests against both backends. Verify that a request retried through a different API replica cannot create a duplicate run or charge for a turn twice.
 
 Use PostgreSQL [`NOTIFY`](https://www.postgresql.org/docs/current/sql-notify.html) in the transaction to signal changed session IDs. Subscribe on a dedicated connection in each process. Commit [`LISTEN`](https://www.postgresql.org/docs/current/sql-listen.html) before loading the initial snapshot. On reconnect, resubscribe and refresh from the database. Notifications can be missed, so the controller also scans persisted active work at startup and periodically. Keep report-only changes out of the lifecycle queue.
 

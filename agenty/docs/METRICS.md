@@ -1,25 +1,37 @@
 # Agenty metrics
 
-Prometheus discovers the coordinator Service via its scrape annotations. The coordinator exposes Go runtime, process and application metrics on `GET /metrics`. To inspect the raw output, run `kubectl -n agenty port-forward svc/agenty-coordinator 18080:80` and open [the metrics endpoint](http://127.0.0.1:18080/metrics).
+## Scraping and queries
+
+The [kind monitoring stack](../../kind/README.md#monitoring-and-alert-routing) discovers the [coordinator Service](../orchestrator/helm/templates/service.yaml) through its `prometheus.io/scrape: "true"` and `prometheus.io/path: /metrics` annotations. The Prometheus chart supplies the discovery job, so the coordinator chart needs no ServiceMonitor.
+
+Run these queries individually in [Prometheus](http://127.0.0.1:8080/prometheus/query) after a few turns.
+
+```promql
+sum by (provider, mode, state) (agenty_sessions)
+sum by (provider, model, mode, outcome) (agenty_turns_total)
+sum by (provider, model, type) (agenty_tokens_total)
+```
+
+To inspect raw application, Go runtime and process metrics, run `kubectl -n agenty port-forward svc/agenty-coordinator 18080:80` and open [the metrics endpoint](http://127.0.0.1:18080/metrics).
 
 ## Session cost
 
 The coordinator stores a running USD estimate for each session alongside its metadata. The session list, detail API and live session events include `estimated_cost_usd` and `cost_partial`. The browser displays the same estimate for active and stopped sessions. A null value means no estimate is available. A partial value means some reported usage could not be priced or earlier activity predates tracking.
 
-The coordinator updates the estimate and the per-run report cursor in one SQLite transaction. Retrying a turn report leaves the amount unchanged. Stopping or replacing a worker preserves the total. Deleting the session removes it. Prometheus keeps the aggregate token counters by model and token type. Session identifiers stay out of metric labels.
+Stopping or replacing a worker preserves the total. Deleting the session removes it. Prometheus keeps aggregate token counters by model and token type.
 
 - Claude workers forward the [SDK's cumulative USD estimate](https://code.claude.com/docs/en/agent-sdk/cost-tracking). This includes restored spend on resume. The coordinator uses the highest reported total and marks a lower reading partial.
-- Codex workers report disjoint token counts. The coordinator prices each turn using the resolved models and the [rate table](orchestrator/internal/session/cost.go). Rates use [standard short-context API pricing](https://developers.openai.com/api/docs/pricing), with 30-minute cache writes where supported, and output pricing for reasoning tokens. Unknown rates leave a partial estimate. Update the table and rebuild the coordinator when prices change. Stored amounts keep their original rates.
+- Codex workers report disjoint token counts. The coordinator prices each turn using the resolved models and the [rate table](../orchestrator/internal/session/cost.go). Rates use [standard short-context API pricing](https://developers.openai.com/api/docs/pricing), with 30-minute cache writes where supported, and output pricing for reasoning tokens. Unknown rates leave a partial estimate. Update the table and rebuild the coordinator when prices change. Stored amounts keep their original rates.
 
 Use estimates to compare workloads. Actual subscription charges, special service tiers, long-context adjustments and separate tool fees can differ. An abrupt worker loss or exhausted delivery retries can leave unreported usage out of the estimate. Earlier Codex turns cannot be reconstructed from aggregate Prometheus counters.
 
 ## Turns
 
-One accepted prompt is one turn. Interactive workers can complete many turns and one-shot workers exit after one. Timings start at the worker, after provisioning. The worker pauses its clock while any question or approval is pending. Overlapping waits count once. This also pauses any parallel tool measurements.
+The worker starts timing each [turn](ARCHITECTURE.md#session-lifecycle) after provisioning. The worker pauses its clock while any question or approval is pending. Overlapping waits count once. This also pauses any parallel tool measurements.
 
 | Metric | Meaning |
 | --- | --- |
-| `agenty_turns_total` | Terminal turns by provider, model, mode and outcome. Completion indicates provider status, not whether the user's goal was achieved. |
+| `agenty_turns_total` | Terminal turns by provider, model, mode and outcome. The provider determines the outcome. |
 | `agenty_turn_duration_seconds` | Active duration by provider, model and mode, including failed and interrupted turns. |
 | `agenty_time_to_first_response_seconds` | Active time to first assistant text. A final reply counts if no text streamed. Turns without text have no observation. |
 | `agenty_tokens_total` | Tokens by provider, model and type. Input and output exclude separately counted cache reads, cache writes and reasoning where the provider reports them. |
@@ -47,6 +59,6 @@ Claude reports cumulative usage by model. The first turn after resuming uses ded
 
 ## Delivery and limits
 
-Workers send ordered summaries to `POST /internal/turns/{sessionID}`. The coordinator checks the run and pod identities, then advances a durable turn cursor before counting a report. Retries cannot increment the counters twice. These checks assume a trusted cluster. Neither internal endpoint has an Envoy route. Prompts, replies, raw errors and tool arguments stay out of reports. Session, run and pod IDs are never application metric labels.
+Workers send ordered summaries to `POST /internal/turns/{sessionID}`. The coordinator checks the run and pod identities, then updates the cost estimate and advances the per-run turn cursor in one transaction before counting the report. Retries leave both the estimate and counters unchanged. These checks assume a trusted cluster. Both the reporting endpoint and `GET /metrics` stay internal to the cluster. Prompts, replies, raw errors and tool arguments stay out of reports. Session, run and pod IDs are never application metric labels.
 
 Counters and histograms reset on coordinator restart. Use `rate` or `increase` across restarts. A completed report remains observable after the worker exits. Reporting is best effort. A forced pod kill, a prolonged outage, or a restart before a scrape can lose observations. Each worker queues up to 64 reports, records up to 2,048 tool calls per turn and retries delivery twice. No reporting failure triggers a prompt replay.

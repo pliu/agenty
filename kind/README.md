@@ -1,0 +1,100 @@
+# Local Kubernetes cluster
+
+## Prerequisites
+
+Install Docker Desktop, kind v0.27 or newer, kubectl and Helm. Start Docker Desktop and run the Make targets from the repository root. The [Agenty quick start](../agenty/README.md#quick-start) includes cluster creation.
+
+## Create or reuse a cluster
+
+```sh
+make kind_create
+kubectl get nodes
+```
+
+This provisions one control-plane node and one worker, starts a local image registry and installs Envoy Gateway, Prometheus, kube-state-metrics and Alertmanager. Rerun the target to finish setup or reapply the infrastructure.
+
+The [Makefile](../Makefile) accepts these overrides. Use `make kind_config` to preview the rendered [node configuration](config.yaml.in) before creation.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `CLUSTER_NAME` | `agenty` | Selects the cluster and its `kind/.kubeconfig-<name>` file. Pass the same name to subsequent targets. |
+| `HTTP_PORT` | `8080` | Binds the Mac's loopback port to Envoy NodePort `30000` on the worker. |
+| `REGISTRY_PORT` | `5001` | Sets the local registry port. Include it in image names. |
+| `CODEX_HOST_DIR` | `~/.codex` | Use an absolute path. Mounts the entire host directory at `/mnt/codex` on the worker node. Make creates the directory if missing. Set `CODEX_HOST_DIR=` to disable the mount. |
+
+The HTTP binding and host mount are fixed when kind creates the node. To change either, create another cluster with a free port or [recreate the original](#remove-a-cluster). This example creates a second cluster with an isolated profile.
+
+```sh
+make kind_create CLUSTER_NAME=playground HTTP_PORT=8081 CODEX_HOST_DIR="$HOME/.codex-kind"
+```
+
+Cluster startup exports the kind context to `~/.kube/config` and makes it current. Use `make kind_use_context` to switch back later. Unset `KUBECONFIG` if your shell points kubectl elsewhere. Make uses the cluster-specific kubeconfig for Helm and kubectl operations.
+
+## Build and pull local images
+
+The [registry setup](registry.sh) lets pods pull images pushed to `localhost:5001` from your Mac. Public registries continue to work.
+
+From the directory with your Dockerfile, build and push using the registry address.
+
+```sh
+docker build -t localhost:5001/my-app:dev .
+docker push localhost:5001/my-app:dev
+```
+
+Use the same image reference in your pod or Deployment's container spec.
+
+```yaml
+image: localhost:5001/my-app:dev
+imagePullPolicy: Always
+```
+
+When you push a new build under `:dev`, recreate the pod or restart the Deployment so Kubernetes pulls the new build.
+
+## Route HTTP to a Service
+
+The [local Envoy Gateway](gateway.yaml) accepts HTTPRoutes from all namespaces. Apply an `HTTPRoute` like this in the namespace of your Service, replacing `my-app` and `80` with the Service name and port. Save this example as `my-route.yaml`. It routes requests under `/my-app` and preserves the prefix.
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: my-app
+spec:
+  parentRefs:
+    - name: local
+      namespace: envoy-gateway-system
+      sectionName: http
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /my-app
+      backendRefs:
+        - name: my-app
+          port: 80
+```
+
+```sh
+kubectl apply -f my-route.yaml
+curl http://127.0.0.1:8080/my-app
+```
+
+## Monitoring and alert routing
+
+Open [Prometheus](http://127.0.0.1:8080/prometheus/) or [Alertmanager](http://127.0.0.1:8080/alertmanager/) through Envoy. For a custom port, use the URLs printed by Make. Both dashboards and APIs are unauthenticated. Keep them local.
+
+The monitoring stack runs in the `monitoring` namespace. Choose the target that matches your edit.
+
+| Target | What it does |
+| --- | --- |
+| `make alertmanager_check` | Runs `amtool check-config` in Docker against [alertmanager.yml](monitoring/alertmanager.yml). Checks syntax and receiver references offline, without a cluster or notifications. |
+| `make alertmanager_apply` | Validates the file and updates the existing cluster's `alertmanager-config` ConfigMap. The sidecar reloads it in place once Kubernetes projects the changed file. |
+| `make monitoring_apply` | Reapplies Envoy and the monitoring stack, including [Helm values and alert rules](monitoring/values.yaml) and the Alertmanager configuration. |
+
+Allow a minute or two for a routing change to appear on the [Alertmanager status page](http://127.0.0.1:8080/alertmanager/#/status). The default `local` receiver keeps alerts visible without sending external notifications. Keep secrets and private webhook URLs out of the tracked routing file and ConfigMap.
+
+The included `AgentyCoordinatorUnavailable` rule covers an existing coordinator Deployment with no available replicas for two minutes. See [Agenty metrics](../agenty/docs/METRICS.md) for application queries and scrape configuration.
+
+## Remove a cluster
+
+**`make kind_destroy` deletes the selected cluster and its local volumes**, including session and monitoring data. The registry and its Docker volume survive. Clusters using the same registry port share the images.

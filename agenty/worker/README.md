@@ -1,20 +1,8 @@
-# Agent worker
+# Agenty worker
 
 Each worker process hosts one live Claude Code or Codex session. Run `make worker_push` from the repo root to build and publish `localhost:5001/agenty-worker:dev`. Set `WORKER_TAG` to publish a different tag and `REGISTRY_PORT` to use a different local registry port.
 
-See the [architecture](../../ARCHITECTURE.md) for persistence and recovery, and the [module guide](../MODULES.md#worker) for code organization and test commands.
-
-## Development
-
-The [Python package](src/agenty_worker) contains the server, worker lifecycle, event stream, history and agent adapters. [Tests](tests) run against the installed package. [pyproject.toml](pyproject.toml) declares the Python dependencies. The [Dockerfile](Dockerfile) also installs the Claude and Codex CLIs.
-
-From `agenty/worker`, use Python 3.11 or newer to install an editable copy and run the tests without agent credentials.
-
-```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -e .
-.venv/bin/python -m unittest discover -s tests
-```
+See the [worker modules](../docs/MODULES.md#worker), [provider extension guide](../docs/MODULES.md#add-an-agent) and [local test commands](../docs/MODULES.md#local-verification) for development.
 
 ## Configuration
 
@@ -30,18 +18,27 @@ The image starts `python -I -m agenty_worker` by default. Configure the worker p
 | `WORKER_PORT` | HTTP port, defaults to `8080` |
 | `WORKER_RUN_ID` | Coordinator-generated ID shared by turns during this worker lifetime |
 | `WORKER_METRICS_URL` | Internal turn report URL supplied by the coordinator. Leave unset for standalone workers. |
-| `WORKER_POLICY` | `ask` or `unattended`, independent of worker lifetime |
+| `WORKER_POLICY` | [`ask` or `unattended`](#tool-policies) |
 | `WORKER_MODE` | `interactive` (default) or `one-shot` |
 | `WORKER_STATE_DIR` | Session PVC mount. The coordinator uses `/state` for the workspace and provider state. |
 | `WORKER_HISTORY_PATH` | SQLite file, defaults to `~/.local/state/agenty/history.sqlite3` in the worker's home |
 
-The container runs as a non-root user in `/workspace` by default. With a session PVC, the worker uses `$WORKER_STATE_DIR/workspace`. Set the pod's `workingDir` to the session checkout if it lives elsewhere. Provide the selected provider's credentials separately. The image installs the latest Claude Code and Codex CLI releases published to npm. The Claude Python SDK uses `claude` from `PATH` when available and can fall back to the binary bundled with its platform wheel.
+The [image](Dockerfile) runs as a non-root user in `/workspace`. Set the pod's `workingDir` to use another checkout. If `WORKER_STATE_DIR` is set, the worker changes to `$WORKER_STATE_DIR/workspace` on startup.
+
+The image installs the latest Claude Code and Codex CLI releases from npm. The Claude Python SDK uses `claude` from `PATH` when available and can fall back to the binary bundled with its platform wheel. Supply [credentials](../README.md#credentials) at runtime.
+
+## Tool policies
+
+Choose `WORKER_POLICY` independently of `WORKER_MODE`. See [session modes](../README.md#use-a-session) for the defaults.
+
+| Policy | Claude permission mode | Codex sandbox and approvals | Worker behavior |
+| --- | --- | --- | --- |
+| `ask` (Ask me) | `default` | `workspace-write`, `on-request` | Sends `input.requested` with a request ID and a `kind` of `approval` or `question`. |
+| `unattended` (Decline prompts automatically) | `acceptEdits` | `workspace-write`, `never` | Declines additional approval requests and returns empty answers to questions. |
 
 ## Worker API
 
-Keep the worker endpoint internal. Standalone clients using `WORKER_TOKEN` must send `Authorization: Bearer <worker token>` on each request except the health check. The local coordinator sends the worker UID and strips browser authorization and cookies.
-
-For the local coordinator deployment, `WORKER_ALLOW_UNAUTHENTICATED=true` lets the worker start without `WORKER_TOKEN`. If a token is set, requests still require it.
+Keep this endpoint internal. Standalone workers require `WORKER_TOKEN` unless `WORKER_ALLOW_UNAUTHENTICATED=true`. When a token is set, send `Authorization: Bearer <worker token>` on every request except the health check. The [coordinator proxy](../orchestrator/README.md#session-api) strips browser authorization and cookies.
 
 | Method and path | Purpose |
 | --- | --- |
@@ -54,16 +51,16 @@ For the local coordinator deployment, `WORKER_ALLOW_UNAUTHENTICATED=true` lets t
 | `POST /requests/{id}` | Replies with `{"allow":true}` or `{"answers":{"<question id>":["<answer>"]}}` |
 | `POST /interrupt` | Interrupts the active turn |
 
-With `ask` (the interactive default), Claude starts in `default` permission mode. Codex starts with `workspace-write` and `on-request` approvals. Provider approval and question events arrive as `input.requested` with a request ID and a `kind` of `approval` or `question`.
+A one-shot worker waits up to 90 seconds for its first prompt. For coordinator retries, see [one-shot dispatch](../docs/ARCHITECTURE.md#one-shot-dispatch).
 
-With `unattended` (the one-shot default), Claude uses `acceptEdits` and Codex uses `workspace-write` with `never` approvals. The worker declines additional approval requests. A one-shot worker exits after one turn or after waiting 90 seconds for a prompt. When the coordinator sends the run ID in `Idempotency-Key`, the worker records it with the turn before sending the prompt to the agent. A repeated delivery with the same key and text returns the original receipt.
+### Stream a conversation
 
-Load `GET /messages` when opening a chat, render its snapshot, then open `/events?after=<through_event_id>`. Use `turn_id` to match live text and approvals to the transcript. Reload the snapshot and reconnect on `snapshot.required` if the event exceeded the stream size limit. If the stream returns `409` after an older cursor expires or the worker is replaced, reload the snapshot and use its new cursor.
+1. Load `GET /messages` and render the snapshot.
+2. Open `/events?after=<through_event_id>`. Use `turn_id` to match live text and approvals to the transcript.
+3. Reload the snapshot and reconnect with its new cursor if an oversized event triggers `snapshot.required` or the stream returns `409` after cursor expiry or worker replacement.
 
-To keep chat history across pod replacement, mount a writable PVC directory and set `WORKER_HISTORY_PATH` to a file inside it, such as `/state/history.sqlite3`. Use one worker at a time per database. The worker batches streamed text for up to 200 ms or 64 chunks. Snapshots, completion, and shutdown flush pending text. Prompts and approval responses are persisted immediately. On restart, unfinished turns are marked interrupted and pending requests are cancelled. The replay buffer lives in memory. Restoring the transcript shows earlier messages, while resuming the underlying agent conversation requires provider session state.
+## Transcript storage
 
-## Add a provider
+For standalone persistence, mount a writable volume and set `WORKER_HISTORY_PATH` to a file inside it, such as `/state/history.sqlite3`. Use one worker per database. To resume the provider conversation, also preserve its files under `WORKER_STATE_DIR`.
 
-Implement [Agent](src/agenty_worker/agents/base.py) in a new module under [agents](src/agenty_worker/agents/) and register it in [PROVIDERS](src/agenty_worker/agents/__init__.py). Keep the provider session open in `run()`, accept a new turn in `send()`, and cancel active work in `interrupt()`. Use the host to signal readiness and turn completion, emit stream events, and await approval or question replies. The worker handles HTTP, event replay, and transcript storage.
-
-Use `prepare_state(state_dir)` to initialize provider storage on the session volume. Register the provider in the coordinator as well. See [adding an agent](../MODULES.md#add-an-agent) for image and credential wiring.
+The worker saves prompts and approval responses immediately. It batches streamed text for up to 200 ms or 64 chunks. Snapshots, completion and shutdown flush pending text. See [restart behavior](../docs/ARCHITECTURE.md#what-survives-a-restart) for the lifetime of each kind of state.
