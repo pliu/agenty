@@ -13,6 +13,10 @@ spec:
       app.kubernetes.io/instance: {{ $name }}
   template:
     metadata:
+      {{- with .Values.imageID }}
+      annotations:
+        agenty.local/image-id: {{ . | quote }}
+      {{- end }}
       labels:
         app.kubernetes.io/instance: {{ $name }}
     spec:
@@ -40,6 +44,12 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            - name: WORKER_STORAGE
+              value: {{ .Values.worker.storageSize | quote }}
+            - name: WORKER_STARTUP_TIMEOUT
+              value: {{ .Values.worker.startupTimeout | quote }}
+            - name: WORKER_RESOURCES
+              value: {{ .Values.worker.resources | toJson | quote }}
             - name: WORKER_IMAGE
               value: {{ .Values.worker.image | quote }}
             - name: CLAUDE_SECRET_NAME

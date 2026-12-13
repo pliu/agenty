@@ -1,0 +1,155 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/storage/sqlite"
+)
+
+func database(t *testing.T, path string) *sqlite.Store {
+	t.Helper()
+	db, err := sqlite.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+type sessionLookup struct {
+	session.Store
+	sess session.Session
+}
+
+func (s sessionLookup) Get(_ context.Context, id string) (session.Session, error) {
+	if id != s.sess.ID {
+		return session.Session{}, session.ErrNotFound
+	}
+	return s.sess, nil
+}
+
+func TestSessionLookupThroughStoreInterface(t *testing.T) {
+	app := &App{Sessions: session.New(sessionLookup{sess: session.Session{
+		ID: "example", Mode: session.ModeOneShot, State: session.StateReady, Run: session.Run{WorkerID: "current-pod"},
+	}}, nil)}
+	handler := app.Handler()
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/sessions/example", nil))
+
+	var sess sessionResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &sess); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusOK || sess.ID != "example" || sess.RunID != "current-pod" {
+		t.Fatalf("expected the ready session with its run ID, got %d %s", response.Code, response.Body)
+	}
+
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/sessions/missing", nil))
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("expected missing session to return 404, got %d", response.Code)
+	}
+}
+
+type eventRecorder struct {
+	*httptest.ResponseRecorder
+	frames chan string
+}
+
+func (rec *eventRecorder) Flush() {
+	rec.frames <- rec.Body.String()
+	rec.Body.Reset()
+}
+
+func TestSessionEventsSnapshotUpdatesAndRemoval(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	updates := &Updates{}
+	app := &App{Sessions: session.New(database(t, ":memory:"), updates.Publish), Updates: updates}
+	rec := &eventRecorder{httptest.NewRecorder(), make(chan string, 8)}
+	req := httptest.NewRequestWithContext(ctx, "GET", "/api/sessions/events", nil)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		app.Handler().ServeHTTP(rec, req)
+	}()
+	check := func(kind, want string) {
+		t.Helper()
+		select {
+		case frame := <-rec.frames:
+			if !strings.HasPrefix(frame, "event: "+kind+"\n") || !strings.Contains(frame, want) || strings.Contains(frame, "private prompt") {
+				t.Fatalf("unexpected frame %s", frame)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for %s", kind)
+		}
+	}
+	check("snapshot", "[]")
+	sess, err := app.Sessions.Create(ctx, session.Options{Mode: session.ModeOneShot, Provider: "claude", Title: "summary"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("session", sess.ID)
+	if _, err = app.Sessions.Submit(ctx, sess.ID, "key", "private prompt"); err != nil {
+		t.Fatal(err)
+	}
+	check("session", `"status":"queued"`)
+	deleting, err := app.Sessions.MarkDeleting(ctx, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("session", `"status":"cancelled"`)
+	if err = app.Sessions.Remove(ctx, deleting); err != nil {
+		t.Fatal(err)
+	}
+	check("removed", sess.ID)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("event stream did not close")
+	}
+}
+
+type catalog struct{ runtime.Directory }
+
+func (catalog) Providers() []runtime.Provider {
+	return []runtime.Provider{{ID: "fixture", Name: "Fixture"}}
+}
+
+func TestProviderCatalogDrivesValidation(t *testing.T) {
+	app := App{Sessions: session.New(database(t, ":memory:"), nil), Runtime: catalog{}}
+	handler := app.Handler()
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, httptest.NewRequest("GET", "/api/providers", nil))
+	if res.Code != 200 || strings.TrimSpace(res.Body.String()) != `[{"id":"fixture","name":"Fixture"}]` {
+		t.Fatal(res.Body)
+	}
+	for id, want := range map[string]int{"fixture": 202, "codex": 400, "unknown": 400} {
+		req := httptest.NewRequest("POST", "/api/sessions", strings.NewReader(`{"provider":"`+id+`"}`))
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if res.Code != want {
+			t.Fatal(id, res.Code, res.Body)
+		}
+	}
+}
+
+func TestEmbeddedUIAssets(t *testing.T) {
+	handler := (&App{}).Handler()
+	for _, path := range []string{"", "app.js", "state.js", "api.js", "render.js", "streams.js", "style.css", "vendor/markdown-it-15.0.3.min.js"} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest("GET", "/agenty/"+path, nil))
+		if response.Code != http.StatusOK || response.Body.Len() == 0 {
+			t.Errorf("asset %q returned %d with %d bytes", path, response.Code, response.Body.Len())
+		}
+	}
+}

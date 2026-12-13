@@ -1,15 +1,22 @@
 from dataclasses import asdict
 import os
+from pathlib import Path
 from shutil import which
 
 from .base import Agent
 
 
 class ClaudeAgent(Agent):
+    @staticmethod
+    def prepare_state(state_dir: Path) -> None:
+        config = state_dir / "claude"
+        config.mkdir(mode=0o700, exist_ok=True)
+        os.environ["CLAUDE_CONFIG_DIR"] = str(config)
+
     async def run(self):
         from claude_agent_sdk import (
             AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, ResultMessage,
-            ToolResultBlock, ToolUseBlock, UserMessage,
+            SystemMessage, ToolResultBlock, ToolUseBlock, UserMessage,
         )
         from claude_agent_sdk.types import StreamEvent
 
@@ -17,7 +24,8 @@ class ClaudeAgent(Agent):
             cli_path=which("claude"),
             cwd=os.getcwd(),
             model=self.model,
-            permission_mode="default",
+            permission_mode="acceptEdits" if self.worker.unattended else "default",
+            resume=self.worker.provider_session(),
             include_partial_messages=True,
             can_use_tool=self.approve_tool,
         )) as client:
@@ -28,13 +36,17 @@ class ClaudeAgent(Agent):
                     delta = message.event.get("delta", {})
                     if delta.get("type") == "text_delta":
                         self.worker.emit("text.delta", {"text": delta["text"]})
+                elif isinstance(message, SystemMessage) and message.subtype == "init":
+                    if session_id := message.data.get("session_id"):
+                        self.worker.save_provider_session(session_id)
                 elif isinstance(message, (AssistantMessage, UserMessage)) and isinstance(message.content, list):
                     for block in message.content:
                         if isinstance(block, (ToolUseBlock, ToolResultBlock)):
                             self.worker.emit("tool", {"type": type(block).__name__, "item": asdict(block)})
                 elif isinstance(message, ResultMessage):
+                    self.worker.save_provider_session(message.session_id)
                     status = "failed" if message.is_error else "completed"
-                    if getattr(message, "terminal_reason", None) == "interrupted":
+                    if getattr(message, "terminal_reason", None) in {"interrupted", "aborted_streaming", "aborted_tools"}:
                         status = "interrupted"
                     self.worker.complete({"status": status, "result": message.result, "reason": message.subtype})
 
@@ -45,6 +57,8 @@ class ClaudeAgent(Agent):
             questions = [{**item, "id": item["question"]} for item in inputs["questions"]]
             reply = await self.worker.ask("question", {"questions": questions})
             answers = {key: ", ".join(values) for key, values in reply["answers"].items()}
+            if not answers:
+                return PermissionResultDeny(message="This run is unattended. Ask for clarification in your final response.")
             return PermissionResultAllow(updated_input={**inputs, "answers": answers})
 
         reply = await self.worker.ask("approval", {"tool": tool, "input": inputs})

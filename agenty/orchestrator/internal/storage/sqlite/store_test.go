@@ -1,0 +1,149 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
+)
+
+func testSessions(t *testing.T, path string) (*session.Service, *Store) {
+	t.Helper()
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return session.New(db, nil), db
+}
+
+func TestSessionCreationIsIdempotentAcrossRestart(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "sessions.sqlite3")
+	s, db := testSessions(t, path)
+	const calls = 6
+	type result struct {
+		sess session.Session
+		err  error
+	}
+	results := make(chan result, calls)
+	var group sync.WaitGroup
+	for range calls {
+		group.Go(func() {
+			sess, err := s.Create(ctx, session.Options{Provider: "codex", Mode: session.ModeInteractive}, "duplicate")
+			results <- result{sess, err}
+		})
+	}
+	group.Wait()
+	close(results)
+
+	var id string
+	for item := range results {
+		if item.err != nil {
+			t.Fatal(item.err)
+		}
+		if id != "" && id != item.sess.ID {
+			t.Fatalf("duplicate request created a second session: %s", item.sess.ID)
+		}
+		id = item.sess.ID
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, _ = testSessions(t, path)
+
+	sess, err := s.Create(ctx, session.Options{Provider: "codex", Mode: session.ModeInteractive}, "duplicate")
+	if err != nil || sess.ID != id {
+		t.Fatalf("session was not restored: %+v, %v", sess, err)
+	}
+	if _, err := s.Create(ctx, session.Options{Provider: "claude", Mode: session.ModeInteractive}, "duplicate"); !errors.Is(err, session.ErrIdempotencyConflict) {
+		t.Fatalf("expected an idempotency conflict, got %v", err)
+	}
+}
+
+func TestStopWinsOverStalePodUpdate(t *testing.T) {
+	ctx := context.Background()
+	s, _ := testSessions(t, filepath.Join(t.TempDir(), "sessions.sqlite3"))
+
+	sess, err := s.Create(ctx, session.Options{Provider: "claude", Mode: session.ModeInteractive}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Stop(ctx, sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Transition(ctx, sess, session.StateReady, "", "pod-uid"); err != nil {
+		t.Fatal(err)
+	}
+	actual, err := s.Get(ctx, sess.ID)
+	if err != nil || actual.State != session.StateStopping {
+		t.Fatalf("stale update resurrected a stopping session: %+v, %v", actual, err)
+	}
+}
+
+func TestLegacySessionCanStartAgain(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "sessions.sqlite3")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+		CREATE TABLE sessions (
+			id TEXT PRIMARY KEY,
+			idempotency_key TEXT UNIQUE,
+			provider TEXT NOT NULL,
+			model TEXT NOT NULL,
+			state TEXT NOT NULL,
+			reason TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			pod_uid TEXT NOT NULL DEFAULT ''
+		);
+		INSERT INTO sessions (id, provider, model, state, created_at, pod_uid)
+		VALUES ('old', 'claude', '', 'stopped', '2026-01-01T00:00:00Z', 'old-pod');
+	`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, _ := testSessions(t, path)
+	sess, err := s.Start(ctx, "old")
+	if err != nil || sess.Mode != session.ModeInteractive || sess.State != session.StateStarting ||
+		sess.Run.WorkerID != "" || sess.Run.StartedAt == "" || sess.Run.StartedAt == sess.CreatedAt {
+		t.Fatalf("legacy session did not get a fresh start: %+v, %v", sess, err)
+	}
+}
+func TestConcurrentSubmissionsAndStop(t *testing.T) {
+	ctx := context.Background()
+	s, _ := testSessions(t, filepath.Join(t.TempDir(), "sessions.sqlite3"))
+	sess, err := s.Create(ctx, session.Options{Provider: "claude", Mode: session.ModeOneShot, Policy: session.PolicyAsk}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var group sync.WaitGroup
+	for range 10 {
+		group.Go(func() {
+			if _, err := s.Submit(ctx, sess.ID, "same", "task"); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	group.Wait()
+	if runs, err := s.Runs(ctx, sess.ID); err != nil || len(runs) != 1 {
+		t.Fatal("duplicate run")
+	}
+	if _, err := s.Submit(ctx, sess.ID, "next", "task"); !errors.Is(err, session.ErrBusy) {
+		t.Fatal(err)
+	}
+	cancelled, err := s.Stop(ctx, sess.ID)
+	if err != nil || cancelled.Run.Status != "cancelled" || cancelled.Run.Pending != "" || cancelled.Policy != session.PolicyAsk {
+		t.Fatalf("stop: %+v %v", cancelled, err)
+	}
+}

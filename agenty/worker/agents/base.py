@@ -1,8 +1,13 @@
 from abc import ABC, abstractmethod
+from pathlib import Path
 from typing import Any, Protocol
 
 
 class AgentHost(Protocol):
+    unattended: bool
+
+    def provider_session(self) -> str | None: ...
+    def save_provider_session(self, session_id: str) -> None: ...
     def ready(self) -> None: ...
     def emit(self, kind: str, data: dict[str, Any]) -> None: ...
     def complete(self, result: dict[str, Any]) -> None: ...
@@ -13,6 +18,10 @@ class Agent(ABC):
     def __init__(self, worker: AgentHost, model: str | None):
         self.worker = worker
         self.model = model
+
+    @staticmethod
+    def prepare_state(state_dir: Path) -> None:
+        """Set up optional provider storage before the agent starts."""
 
     @abstractmethod
     async def run(self) -> None:

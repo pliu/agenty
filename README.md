@@ -1,6 +1,24 @@
-# Local Kubernetes cluster
+# Agenty
 
-Install Docker Desktop, kind v0.27 or newer, kubectl, and Helm. Start Docker Desktop, then run `make kind_create` to create the `agenty` cluster, start a local image registry, and install Envoy Gateway. The cluster has one control-plane node and one worker. The Mac's `127.0.0.1:8080` forwards to the worker's Envoy NodePort `30000`.
+Run interactive and one-shot Claude Code or Codex sessions in a local Kubernetes cluster. The browser UI manages workers, approvals, and follow-up prompts. Each session has its own persistent workspace and transcript.
+
+[Architecture](ARCHITECTURE.md) · [Module guide and tests](agenty/MODULES.md) · [Coordinator API](agenty/orchestrator/README.md) · [Worker API](agenty/worker/README.md)
+
+## Quick start
+
+Install Docker Desktop, kind v0.27 or newer, kubectl and Helm. Start Docker Desktop. Follow the [credential setup](agenty/orchestrator/README.md#install-in-kind) before installing. The chart requires a Claude credential. Codex workers also need a file-based Codex login.
+
+```sh
+make coordinator_install
+```
+
+This creates or reuses the kind cluster, makes it the current kubectl context, configures Envoy and the registry, builds and pushes both images, and installs the chart. Open [Agenty](http://127.0.0.1:8080/agenty/) at the default port. The UI and API are unauthenticated. Keep this deployment local.
+
+Choose **Interactive** to keep a worker running for multiple turns. Choose **One-shot** to release it after each turn. Stop retains the session volume. Delete removes the session and its saved files.
+
+## Run the cluster separately
+
+Run `make kind_create` to create the `agenty` cluster, start a local image registry, and install Envoy Gateway. The cluster has one control-plane node and one worker. The Mac's `127.0.0.1:8080` forwards to the worker's Envoy NodePort `30000`.
 
 ```sh
 make kind_create
@@ -15,14 +33,14 @@ Cluster startup adds the Kind context to `~/.kube/config` and makes it current. 
 
 `make kind_create` starts the registry on `localhost:5001` and configures each kind node to pull from it. Public images continue to pull from their usual registries.
 
-From the directory with your Dockerfile, build and push using the registry address:
+From the directory with your Dockerfile, build and push using the registry address.
 
 ```sh
 docker build -t localhost:5001/my-app:dev .
 docker push localhost:5001/my-app:dev
 ```
 
-Use the same image reference in your pod or Deployment's container spec:
+Use the same image reference in your pod or Deployment's container spec.
 
 ```yaml
 image: localhost:5001/my-app:dev
@@ -31,29 +49,11 @@ imagePullPolicy: Always
 
 When you push a new build under `:dev`, recreate the pod or restart the Deployment so Kubernetes pulls the new build. Set `REGISTRY_PORT` on `make kind_create` if you need another host port, and use that port in your image tags. Clusters using the same registry port share its images. The registry and its Docker volume persist across `make kind_destroy`, so the images are available when you recreate the cluster.
 
-## Run an interactive agent worker
+## Run an agent worker
 
 Run `make worker_push` to publish `localhost:5001/agenty-worker:dev`. Set `AGENT_PROVIDER` to `claude` or `codex`. The worker streams events to the orchestrator and accepts messages, approval decisions, and interrupts over its internal HTTP API. See the [worker setup and API](agenty/worker/README.md).
 
 Run `make coordinator_install` to build both images and install the coordinator and browser UI behind Envoy. See [coordinator setup](agenty/orchestrator/README.md) for credentials and cluster mounts.
-
-## Deploy the example Python server
-
-`make python_server_install` starts kind if needed, builds the image from `apps/python-server`, pushes it to the local registry, and installs or upgrades the Helm release. Each invocation uses a fresh image tag so Helm rolls out a new build. The chart creates a Deployment, a Service, and an `HTTPRoute` through Envoy.
-
-```sh
-make python_server_install
-curl --fail http://127.0.0.1:8080/python-server
-curl --fail http://127.0.0.1:8080/python-server/healthz
-```
-
-The Python app uses the standard library. It serves a JSON greeting at `/` and a health response at `/healthz`. Envoy strips the `/python-server` prefix before forwarding requests.
-
-To uninstall just the example release:
-
-```sh
-helm uninstall python-server --kubeconfig kind/.kubeconfig-agenty --namespace default
-```
 
 ## Route HTTP to a Service
 
@@ -80,7 +80,7 @@ kubectl --kubeconfig kind/.kubeconfig-agenty apply -f my-route.yaml
 curl http://127.0.0.1:8080/
 ```
 
-## Mount a Codex profile into a worker pod
+## Make a Codex profile available to kind
 
 By default, `make kind_create` mounts `~/.codex` at `/mnt/codex` on the kind worker node. Set `CODEX_HOST_DIR` to use a different profile directory or set `CODEX_HOST_DIR=` to disable this mount. Kind cluster creation creates the directory if needed.
 
@@ -88,6 +88,6 @@ By default, `make kind_create` mounts `~/.codex` at `/mnt/codex` on the kind wor
 make kind_create CODEX_HOST_DIR="$HOME/.codex-kind"
 ```
 
-Sign in with file-based credentials for the selected profile. In the Codex pod, select the node labeled `agenty.local/worker: "true"`, mount `hostPath: /mnt/codex` as a writable directory, and set `CODEX_HOME` to the container's mount path. The container user needs write access so Codex can save refreshed credentials.
+Sign in with file-based credentials for the selected profile. The coordinator mounts only `auth.json` read-only in a setup container. It copies the current access credential into a private `CODEX_HOME`. Refresh the login on the Mac and start a new worker when it expires.
 
 The mount is set when kind creates the node. To use a different profile directory on an existing cluster, use a new cluster name or recreate the cluster.

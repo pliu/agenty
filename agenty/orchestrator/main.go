@@ -8,10 +8,16 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
-	"github.com/pliu/agenty/agenty/orchestrator/internal/coordinator"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/api"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/controller"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime/kubernetes"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/storage/sqlite"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/worker"
 )
 
 func main() {
@@ -20,32 +26,71 @@ func main() {
 	}
 }
 
+func startupTimeout(value string) (time.Duration, error) {
+	if value == "" {
+		return controller.DefaultStartupTimeout, nil
+	}
+	d, err := time.ParseDuration(value)
+	if err != nil || d <= 0 {
+		return 0, errors.New("invalid WORKER_STARTUP_TIMEOUT")
+	}
+	return d, nil
+}
+
 func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	config, err := coordinator.ConfigFromEnv()
+	listen := os.Getenv("LISTEN_ADDR")
+	if listen == "" {
+		listen = ":8080"
+	}
+	timeout, err := startupTimeout(os.Getenv("WORKER_STARTUP_TIMEOUT"))
 	if err != nil {
 		return err
 	}
-	app, err := coordinator.New(config)
+	config, err := kubernetes.ConfigFromEnv()
 	if err != nil {
 		return err
 	}
-	defer app.Close()
+	database := os.Getenv("SESSION_DB")
+	if database == "" {
+		database = "/state/sessions.sqlite3"
+	}
+	store, err := sqlite.Open(database)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
 
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		app.Run(ctx)
-	}()
-	defer func() {
-		stop()
-		<-done
-	}()
+	updates := &api.Updates{}
+	client := worker.New()
+	defer client.Transport.CloseIdleConnections()
+
+	control := controller.NewQueue()
+	defer control.Close()
+	sessions := session.New(store, func(id string) {
+		control.Enqueue(id)
+		updates.Publish(id)
+	})
+	workers, err := kubernetes.New(config, control.Enqueue)
+	if err != nil {
+		return err
+	}
+	reconciler := controller.Reconciler{Sessions: sessions, Runtime: workers, StartupTimeout: timeout, Sender: client}
+	app := &api.App{Sessions: sessions, Runtime: workers, Worker: client, Updates: updates}
+
+	var group sync.WaitGroup
+	group.Go(func() { workers.Run(ctx) })
+	group.Go(func() {
+		if workers.WaitForSync(ctx) {
+			control.Run(ctx, reconciler)
+		}
+	})
+	defer func() { stop(); group.Wait() }()
 
 	server := &http.Server{
-		Addr:              config.Listen,
+		Addr:              listen,
 		Handler:           app.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       75 * time.Second,
@@ -59,7 +104,7 @@ func run() error {
 			log.Printf("HTTP shutdown: %v", err)
 		}
 	}()
-	log.Printf("coordinator listening on %s", config.Listen)
+	log.Printf("coordinator listening on %s", listen)
 	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

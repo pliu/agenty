@@ -1,0 +1,59 @@
+package session
+
+import "errors"
+
+const (
+	StateStarting = "starting"
+	StateReady    = "ready"
+	StateFailed   = "failed"
+	StateStopping = "stopping"
+	StateStopped  = "stopped"
+	StateDeleting = "deleting"
+
+	ModeInteractive  = "interactive"
+	ModeOneShot      = "one-shot"
+	PolicyAsk        = "ask"
+	PolicyUnattended = "unattended"
+)
+
+var (
+	ErrBusy                = errors.New("session already has a run or is being deleted")
+	ErrNotFound            = errors.New("session does not exist")
+	ErrIdempotencyConflict = errors.New("idempotency key already used for different request")
+)
+
+type Options struct {
+	Policy   string `json:"policy"`
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	Mode     string `json:"mode"`
+	Title    string `json:"title"`
+}
+
+type Session struct {
+	ID        string `json:"id"`
+	Provider  string `json:"provider"`
+	Model     string `json:"model,omitempty"`
+	State     string `json:"state"`
+	Reason    string `json:"reason,omitempty"`
+	CreatedAt string `json:"created_at"`
+	Policy    string `json:"policy"`
+	Revision  int64  `json:"-"`
+	VolumeID  string `json:"-"`
+	Mode      string `json:"mode"`
+	Title     string `json:"title,omitempty"`
+	Run       Run    `json:"run,omitzero"`
+}
+
+// A run owns one worker lifetime. Its turns and responses live on the worker volume.
+type Run struct {
+	ID         string `json:"id"`
+	Status     string `json:"status"`
+	StartedAt  string `json:"started_at"`
+	FinishedAt string `json:"finished_at,omitempty"`
+	TurnID     int64  `json:"turn_id,omitempty"`
+	WorkerID   string `json:"-"`
+	Key        string `json:"-"`
+	Digest     string `json:"-"`
+	Pending    string `json:"-"`
+}

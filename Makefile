@@ -9,8 +9,6 @@ ENVOY_GATEWAY_VERSION ?= v1.10.0
 KIND_KUBECONFIG := $(CURDIR)/kind/.kubeconfig-$(CLUSTER_NAME)
 KUBECTL = kubectl --kubeconfig "$(KIND_KUBECONFIG)"
 ENVOY_NAMESPACE := envoy-gateway-system
-PYTHON_SERVER_APP := apps/python-server
-PYTHON_SERVER_REPOSITORY = localhost:$(REGISTRY_PORT)/python-server
 WORKER_TAG ?= dev
 WORKER_IMAGE = localhost:$(REGISTRY_PORT)/agenty-worker:$(WORKER_TAG)
 COORDINATOR_TAG ?= dev
@@ -34,7 +32,7 @@ if [ -n "$$CODEX_HOST_DIR" ]; then \
 fi
 endef
 
-.PHONY: kind_create kind_cluster kind_config kind_use_context kind_registry envoy_apply kind_destroy worker_push coordinator_install python_server_install
+.PHONY: kind_create kind_cluster kind_config kind_use_context kind_registry envoy_apply kind_destroy worker_push coordinator_install
 
 kind_create: envoy_apply
 	@address="$$(docker port "$(CLUSTER_NAME)-worker" 30000/tcp)" && \
@@ -53,7 +51,7 @@ kind_cluster:
 	if printf '%s\n' "$$clusters" | grep -Fxq -- "$(CLUSTER_NAME)"; then \
 		if [ -n "$$CODEX_HOST_DIR" ]; then \
 			mounts="$$(docker inspect --format '{{range .Mounts}}{{println .Destination .Source}}{{end}}' "$(CLUSTER_NAME)-worker")"; \
-			if ! printf '%s\n' "$$mounts" | grep -Fxq -- "/mnt/codex $$CODEX_HOST_DIR"; then \
+			if ! printf '%s\n' "$$mounts" | grep -Fxq -e "/mnt/codex $$CODEX_HOST_DIR" -e "/mnt/codex /host_mnt$$CODEX_HOST_DIR"; then \
 				echo 'Existing cluster has a different CODEX_HOST_DIR mount. Recreate it or use a new CLUSTER_NAME to apply the change.' >&2; \
 			fi; \
 		fi; \
@@ -92,7 +90,10 @@ worker_push: kind_registry
 coordinator_install: envoy_apply worker_push
 	docker build --tag "$(COORDINATOR_IMAGE)" agenty/orchestrator
 	docker push "$(COORDINATOR_IMAGE)"
+	@set -e; \
+	build_id="$$(docker image inspect --format '{{.Id}}' "$(COORDINATOR_IMAGE)")"; \
 	helm upgrade --install agenty-coordinator agenty/orchestrator/helm \
+		--set-string "imageID=$$build_id" \
 		--kubeconfig "$(KIND_KUBECONFIG)" --namespace "$(COORDINATOR_NAMESPACE)" --create-namespace \
 		--set-string "image=$(COORDINATOR_IMAGE)" --set-string "worker.image=$(WORKER_IMAGE)" \
 		--set-file "worker.claudeAPIKey=$(CLAUDE_CREDENTIAL_FILE)" --wait --timeout 3m
@@ -101,18 +102,3 @@ coordinator_install: envoy_apply worker_push
 		httproute/agenty-coordinator
 	@address="$$(docker port "$(CLUSTER_NAME)-worker" 30000/tcp)" && \
 		printf 'Agenty UI: http://%s/agenty/\n' "$$address"
-
-python_server_install: kind_create
-	@set -e; \
-	tag="dev-$$(date -u +%Y%m%d%H%M%S)-$$$$"; \
-	image="$(PYTHON_SERVER_REPOSITORY):$$tag"; \
-	docker build --tag "$$image" "$(PYTHON_SERVER_APP)"; \
-	docker push "$$image"; \
-	helm upgrade --install python-server "$(PYTHON_SERVER_APP)/chart" \
-		--kubeconfig "$(KIND_KUBECONFIG)" --namespace default --wait --timeout 3m \
-		--set-string image.repository="$(PYTHON_SERVER_REPOSITORY)" --set-string image.tag="$$tag"
-	$(KUBECTL) wait --namespace default --timeout=1m \
-		--for='jsonpath={.status.parents[0].conditions[?(@.type=="Accepted")].status}=True' \
-		httproute/python-server
-	@address="$$(docker port "$(CLUSTER_NAME)-worker" 30000/tcp)" && \
-		printf 'Python server: http://%s/python-server\n' "$$address"

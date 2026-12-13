@@ -16,6 +16,9 @@ spec:
         - path:
             type: PathPrefix
             value: /api/sessions
+        - path:
+            type: Exact
+            value: /api/providers
       timeouts:
         request: 0s
       backendRefs:

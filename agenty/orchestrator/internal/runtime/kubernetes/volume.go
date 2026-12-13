@@ -1,0 +1,59 @@
+package kubernetes
+
+import (
+	"context"
+
+	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
+	core "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+func ownsClaim(sess session.Session, claim *core.PersistentVolumeClaim) bool {
+	return claim.Labels[managedLabel] == sess.ID &&
+		(sess.VolumeID == "" || sess.VolumeID == string(claim.UID))
+}
+
+func (a *Runtime) EnsureVolume(ctx context.Context, sess session.Session) (string, error) {
+	claim, err := a.claims.Get(ctx, claimName(sess.ID), metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		if sess.VolumeID != "" {
+			return "", &runtime.Rejected{Reason: "Session volume was removed"}
+		}
+		claim, err = a.claims.Create(ctx, a.workerClaim(sess), metav1.CreateOptions{})
+	}
+	if apierrors.IsForbidden(err) || apierrors.IsInvalid(err) {
+		return "", &runtime.Rejected{Reason: "Kubernetes rejected the session volume"}
+	}
+	if err != nil {
+		return "", err
+	}
+	if !ownsClaim(sess, claim) || claim.DeletionTimestamp != nil {
+		return "", &runtime.Rejected{Reason: "Session volume is unavailable"}
+	}
+	return string(claim.UID), nil
+}
+
+func (a *Runtime) DeleteState(ctx context.Context, sess session.Session) (bool, error) {
+	claim, err := a.claims.Get(ctx, claimName(sess.ID), metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !ownsClaim(sess, claim) {
+		return true, nil
+	}
+	if claim.DeletionTimestamp != nil {
+		return false, nil
+	}
+	err = a.claims.Delete(ctx, claim.Name, metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &claim.UID},
+	})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	return false, err
+}

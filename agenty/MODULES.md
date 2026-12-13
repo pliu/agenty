@@ -1,0 +1,79 @@
+# Module guide
+
+Start with the [architecture](../ARCHITECTURE.md) for request flow, persistence and recovery. This guide maps changes to the code that owns them.
+
+## Coordinator
+
+[main.go](orchestrator/main.go) opens the database, selects the Kubernetes runtime, connects change notifications to the queue and browser event stream, and starts the HTTP server. The coordinator is one Go module with internal packages.
+
+| Package | Responsibility |
+| --- | --- |
+| [session](orchestrator/internal/session) | Domain types, `Store` contract, run creation, policy defaults, idempotency and conditional state transitions. Depends only on the standard library. |
+| [storage/sqlite](orchestrator/internal/storage/sqlite) | Schema migrations, atomic writes, revision checks and run queries. Maps the existing `pod_uid` and `claim_uid` columns to runtime-independent IDs. |
+| [runtime](orchestrator/internal/runtime) | `WorkerRuntime` for lifecycle operations and `Directory` for readiness, provider discovery and endpoint resolution. |
+| [runtime/kubernetes](orchestrator/internal/runtime/kubernetes) | Kubernetes configuration, informer, pod and claim ownership, provider credential wiring and conversion of pod status into worker observations. |
+| [controller](orchestrator/internal/controller) | Decides which action a session needs. `reconciler.go` uses runtime and sender interfaces. `queue.go` uses the client-go workqueue library for scheduling. |
+| [worker](orchestrator/internal/worker) | Go HTTP client for one-shot delivery and reverse proxy for live chat, approvals and events. Receives a resolved address and worker ID. |
+| [api](orchestrator/internal/api) | Public routes, request validation, session responses, run submission and session SSE. Uses the runtime directory for worker lookup. |
+| [ui](orchestrator/internal/ui) | Static assets embedded at compile time. Rebuild the coordinator after editing them. |
+
+Session state belongs in `session`. Keep Kubernetes types in `runtime/kubernetes` and SQL in `storage/sqlite`. A runtime reports what it observes. The controller decides how a session changes in response.
+
+## Worker
+
+| Module | Responsibility |
+| --- | --- |
+| [main.py](worker/main.py) | Read environment settings, prepare the workspace, select the provider and report the final outcome. |
+| [server.py](worker/server.py) | aiohttp routes, request validation, optional bearer authentication, streaming responses and server shutdown. |
+| [worker.py](worker/worker.py) | Agent lifetime, turn admission, duplicate delivery, pending questions and approvals. Implements the provider's host callbacks. |
+| [events.py](worker/events.py) | Record events, encode SSE frames, manage bounded replay and disconnect slow subscribers. |
+| [history.py](worker/history.py) | SQLite transcript, snapshots, run receipts and recovery of interrupted turns. |
+| [agents](worker/agents) | Provider registry, host protocol, Claude SDK and Codex app-server adapters. |
+
+## Browser
+
+The UI uses native ES modules and requires no build step. [app.js](orchestrator/internal/ui/app.js) connects user actions to the other modules.
+
+- [api.js](orchestrator/internal/ui/api.js) owns HTTP requests and URL construction.
+- [streams.js](orchestrator/internal/ui/streams.js) handles session events, worker snapshots, SSE decoding and reconnection.
+- [state.js](orchestrator/internal/ui/state.js) tracks sessions, selection, drafts and retry keys.
+- [render.js](orchestrator/internal/ui/render.js) updates the DOM, renders Markdown and builds approval forms.
+
+## Extension points
+
+### Add an agent
+
+1. Implement [Agent](worker/agents/base.py) and register the class in [PROVIDERS](worker/agents/__init__.py). Use `prepare_state` for provider-specific files. Keep provider messages and SDK details in the adapter.
+2. Install any required SDK or CLI in the [worker image](worker/Dockerfile). Provide credentials at runtime.
+3. Register the same ID, a display name and a pod configuration function in [providers.go](orchestrator/internal/runtime/kubernetes/providers.go). Add any needed chart settings and verify credential isolation.
+4. Rebuild both images. `GET /api/providers` drives the UI picker and the API validates against the same registry. Check that the worker image supports every advertised ID.
+
+### Add a storage backend
+
+Implement [session.Store](orchestrator/internal/session/store.go) under `internal/storage` and select it in `main.go`. Preserve creation-key uniqueness, per-session run-key uniqueness, atomic session and run updates, revision checks and deletion of associated runs. Return `session.ErrNotFound` for a missing session. Use the [SQLite tests](orchestrator/internal/storage/sqlite/store_test.go) as examples.
+
+### Add a worker runtime
+
+Implement [WorkerRuntime and Directory](orchestrator/internal/runtime/runtime.go). Keep persistent storage separate from the live worker. Verify identities before returning an endpoint or deleting resources. Map permanent provisioning errors to `runtime.Rejected` and return other failures for retry. Wire readiness and change notifications in `main.go`. The [in-memory controller tests](orchestrator/internal/controller/reconciler_test.go) show how to exercise the lifecycle without a cluster.
+
+## Local verification
+
+Run these commands from the repository root with Go 1.26, Node.js 24, Helm and Python 3.11 or newer. The tests use temporary storage, simulated providers and fake Kubernetes clients. They require no cluster or agent credentials.
+
+```sh
+(cd agenty/orchestrator && go test -race ./... && go vet ./...)
+node --test agenty/orchestrator/internal/ui/ui.test.mjs
+helm lint agenty/orchestrator/helm --set-string worker.claudeAPIKey=fixture
+helm template fixture agenty/orchestrator/helm --set-string worker.claudeAPIKey=fixture
+```
+
+Create a Python environment once, then run the worker suite.
+
+```sh
+cd agenty/worker
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m unittest
+```
+
+For a live check, follow the [coordinator installation guide](orchestrator/README.md). Verify that both providers appear, an interactive session resumes after stop and start, and a one-shot worker exits while its session PVC remains. Live prompts use the configured provider account.

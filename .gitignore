@@ -42,3 +42,7 @@ bin/
 
 # Local credential files
 claude-credential
+
+# Python bytecode and local dependencies
+__pycache__/
+.venv/

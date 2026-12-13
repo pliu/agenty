@@ -1,17 +1,28 @@
 import asyncio
 import json
 import os
+from pathlib import Path
 
 from .base import Agent
 
 
 class CodexAgent(Agent):
+    @staticmethod
+    def prepare_state(state_dir: Path) -> None:
+        home = Path(os.environ["CODEX_HOME"])
+        sessions = state_dir / "codex-sessions"
+        sessions.mkdir(mode=0o700, exist_ok=True)
+        link = home / "sessions"
+        if not link.is_symlink() or link.resolve() != sessions.resolve():
+            link.symlink_to(sessions, target_is_directory=True)
+
     def __init__(self, worker, model):
         super().__init__(worker, model)
         self.next_id = 0
         self.calls = {}
         self.requests = {}
         self.turn_id = None
+        self.turns_started = 0
         self.streamed_message_ids = set()
         self.final_answer = None
         self.unphased_answer = None
@@ -28,10 +39,17 @@ class CodexAgent(Agent):
                 "capabilities": {"experimentalApi": True},
             })
             await self.write({"method": "initialized"})
-            params = {"cwd": os.getcwd(), "sandbox": "workspace-write", "approvalPolicy": "on-request"}
+            params = {
+                "cwd": os.getcwd(), "sandbox": "workspace-write",
+                "approvalPolicy": "never" if self.worker.unattended else "on-request",
+            }
             if self.model:
                 params["model"] = self.model
-            self.thread_id = (await self.call("thread/start", params))["thread"]["id"]
+            previous = self.worker.provider_session()
+            if previous:
+                params["threadId"] = previous
+            method = "thread/resume" if previous else "thread/start"
+            self.thread_id = (await self.call(method, params))["thread"]["id"]
             self.worker.ready()
             await reader
         finally:
@@ -89,7 +107,9 @@ class CodexAgent(Agent):
 
     def notification(self, method, params):
         if method == "turn/started":
+            self.turns_started += 1
             self.turn_id = params["turn"]["id"]
+            self.worker.save_provider_session(self.thread_id)
         elif method == "turn/completed":
             self.turn_id = None
             self.streamed_message_ids.clear()
@@ -99,6 +119,7 @@ class CodexAgent(Agent):
                 answer = self.unphased_answer
             self.final_answer = None
             self.unphased_answer = None
+            self.worker.save_provider_session(self.thread_id)
             self.worker.complete({"status": turn["status"], "error": turn.get("error"), "result": answer or ""})
         elif method == "serverRequest/resolved":
             task = self.requests.get(params["requestId"])
@@ -146,7 +167,14 @@ class CodexAgent(Agent):
             self.requests.pop(request_id, None)
 
     async def send(self, text):
-        await self.call("turn/start", {"threadId": self.thread_id, "input": [{"type": "text", "text": text}]})
+        before = self.turns_started
+        try:
+            await self.call("turn/start", {"threadId": self.thread_id, "input": [{"type": "text", "text": text}]})
+        except TimeoutError:
+            # A turn/started notification can precede the RPC response. An
+            # acknowledged turn is still running or has already completed.
+            if self.turns_started == before:
+                raise
 
     async def interrupt(self):
         if not self.turn_id:

@@ -1,3 +1,4 @@
+import asyncio
 import json
 from pathlib import Path
 import sqlite3
@@ -7,6 +8,9 @@ class History:
     def __init__(self, path):
         path = Path(path).expanduser()
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._chunks = []
+        self._pending_turn = None
+        self._flush_timer = None
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode = WAL")
@@ -33,6 +37,10 @@ class History:
                 response TEXT
             );
         """)
+        columns = {row["name"] for row in self.db.execute("PRAGMA table_info(turns)")}
+        if "run_id" not in columns:
+            self.db.execute("ALTER TABLE turns ADD COLUMN run_id TEXT NOT NULL DEFAULT ''")
+        self.db.execute("CREATE INDEX IF NOT EXISTS turns_run ON turns(run_id)")
         with self.db:
             self.db.execute("UPDATE turns SET status = 'interrupted' WHERE status = 'running'")
             self.db.execute("UPDATE requests SET status = 'cancelled' WHERE status = 'pending'")
@@ -40,13 +48,44 @@ class History:
             self.db.execute("UPDATE stream SET event_id = event_id + 1 WHERE event_id > 0")
         self.event_id = self.db.execute("SELECT event_id FROM stream WHERE id = 1").fetchone()[0]
 
+    def turn_for_run(self, run_id):
+        return self.db.execute("SELECT id, prompt FROM turns WHERE run_id = ? LIMIT 1", (run_id,)).fetchone()
+
+    def flush(self):
+        if self._flush_timer is not None:
+            self._flush_timer.cancel()
+            self._flush_timer = None
+        if not self._chunks:
+            return
+        with self.db:
+            self.db.execute("UPDATE turns SET reply = reply || ? WHERE id = ?",
+                            ("".join(self._chunks), self._pending_turn))
+            self.db.execute("UPDATE stream SET event_id = ? WHERE id = 1", (self.event_id,))
+        self._chunks.clear()
+
     def record(self, event_id, kind, data):
         turn_id = data.get("turn_id")
+        if kind == "text.delta" and turn_id is not None:
+            if self._pending_turn != turn_id:
+                self.flush()
+                self._pending_turn = turn_id
+            self._chunks.append(data["text"])
+            self.event_id = event_id
+            if len(self._chunks) >= 64:
+                self.flush()
+            elif self._flush_timer is None:
+                try:
+                    loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    self.flush()
+                else:
+                    self._flush_timer = loop.call_later(0.2, self.flush)
+            return
+        self.flush()
         with self.db:
             if kind == "turn.started":
-                self.db.execute("INSERT INTO turns (id, prompt) VALUES (?, ?)", (turn_id, data["text"]))
-            elif kind == "text.delta" and turn_id is not None:
-                self.db.execute("UPDATE turns SET reply = reply || ? WHERE id = ?", (data["text"], turn_id))
+                self.db.execute("INSERT INTO turns (id, prompt, run_id) VALUES (?, ?, ?)",
+                                (turn_id, data["text"], data.get("run_id", "")))
             elif kind == "turn.completed":
                 self.db.execute(
                     "UPDATE turns SET status = ?, reply = COALESCE(?, reply) WHERE id = ?",
@@ -67,9 +106,10 @@ class History:
         self.event_id = event_id
 
     def snapshot(self):
+        self.flush()
         messages = []
         for turn in self.db.execute("SELECT * FROM turns ORDER BY id"):
-            common = {"turn_id": turn["id"], "started_at": turn["started_at"]}
+            common = {"run_id": turn["run_id"], "turn_id": turn["id"], "started_at": turn["started_at"]}
             messages.append({**common, "id": f"{turn['id']}:user", "role": "user", "text": turn["prompt"]})
             messages.append({
                 **common, "id": f"{turn['id']}:assistant", "role": "assistant", "text": turn["reply"],
@@ -85,4 +125,5 @@ class History:
         return {"messages": messages, "requests": requests, "through_event_id": self.event_id}
 
     def close(self):
+        self.flush()
         self.db.close()

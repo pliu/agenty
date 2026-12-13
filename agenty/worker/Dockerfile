@@ -17,11 +17,11 @@ RUN python3 -m venv /opt/agent-worker/venv \
     && /opt/agent-worker/venv/bin/pip install --no-cache-dir --no-binary claude-agent-sdk \
         -r /opt/agent-worker/requirements.txt
 COPY agents/ /opt/agent-worker/agents/
-COPY history.py server.py /opt/agent-worker/
+COPY events.py history.py main.py server.py worker.py /opt/agent-worker/
 
 ENV DISABLE_AUTOUPDATER=1 \
     PATH="/opt/agent-worker/venv/bin:$PATH"
 USER node
 WORKDIR /workspace
 
-CMD ["python", "/opt/agent-worker/server.py"]
+CMD ["python", "/opt/agent-worker/main.py"]

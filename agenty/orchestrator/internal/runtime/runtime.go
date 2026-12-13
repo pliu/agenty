@@ -1,0 +1,54 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
+)
+
+// Provider describes an agent that this deployment knows how to provision.
+type Provider struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type Worker struct {
+	ID           string
+	State        string
+	Reason       string
+	Address      string // host:port, only valid when ready
+	Outcome      string // terminal result, if reported
+	UnreadySince time.Time
+	Deleting     bool
+}
+
+var (
+	ErrForeignWorker = errors.New("worker belongs to a different session")
+	ErrIdentity      = errors.New("worker identity changed")
+)
+
+// Rejected indicates a permanent provisioning error safe to display to the user.
+// Other provisioning errors are retried with backoff.
+type Rejected struct{ Reason string }
+
+func (e *Rejected) Error() string { return e.Reason }
+
+// WorkerRuntime owns the worker and its persistent volume independently.
+// Observe and Ensure return nil when absent or awaiting another observation.
+// An existing identity must match before any destructive operation.
+type WorkerRuntime interface {
+	Observe(context.Context, session.Session) (*Worker, error)
+	EnsureVolume(context.Context, session.Session) (string, error)
+	Ensure(context.Context, session.Session) (*Worker, error)
+	Stop(context.Context, session.Session, string) error
+	DeleteState(context.Context, session.Session) (gone bool, err error)
+}
+
+// Directory resolves only ready workers with a matching identity.
+type Directory interface {
+	Ready() bool
+	Endpoint(session.Session) (address string, err error)
+	Providers() []Provider
+}

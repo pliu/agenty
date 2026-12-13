@@ -6,17 +6,24 @@
   <title>Agenty</title>
   <link rel="stylesheet" href="/agenty/style.css">
   <script src="/agenty/vendor/markdown-it-15.0.3.min.js" defer></script>
-  <script src="/agenty/app.js" defer></script>
+  <script type="module" src="/agenty/app.js"></script>
 </head>
 <body>
   <aside>
     <a class="brand" href="/agenty/">Agenty</a>
     <form id="create">
       <label for="provider">Provider</label>
-      <select id="provider"><option value="claude">Claude</option><option value="codex">Codex</option></select>
+      <select id="provider" required></select>
+      <label for="mode">Mode</label>
+      <select id="mode"><option value="interactive">Interactive</option><option value="one-shot">One-shot</option></select>
+      <label for="policy">Tool approvals</label>
+      <select id="policy">
+        <option value="ask">Ask me</option>
+        <option value="unattended">Decline prompts automatically</option>
+      </select>
       <label for="model">Model <span>optional</span></label>
       <input id="model" placeholder="Provider default" maxlength="128">
-      <button type="submit" class="primary">New session</button>
+      <button type="submit" class="primary" disabled>New session</button>
     </form>
     <h2>Sessions</h2>
     <nav id="sessions" aria-label="Sessions"></nav>
@@ -25,10 +32,14 @@
     <header>
       <div><h1 id="title">Choose a session</h1><p id="status" role="status"></p></div>
       <div class="actions">
+        <button id="rename" type="button" hidden>Rename</button>
+        <button id="start" type="button" hidden>Start</button>
+        <button id="delete" type="button" hidden>Delete</button>
         <button id="interrupt" type="button" hidden>Interrupt</button>
         <button id="stop" type="button" hidden>Stop session</button>
       </div>
     </header>
+    <p id="connection-status" role="status" hidden>Reconnecting to the coordinator…</p>
     <p id="error" role="alert" hidden></p>
     <section id="conversation" aria-label="Transcript">
       <p id="empty">Create a Claude or Codex session to start a conversation.</p>
