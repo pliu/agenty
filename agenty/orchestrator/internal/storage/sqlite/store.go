@@ -108,10 +108,23 @@ func migrateStore(db *sql.DB) error {
 			return err
 		}
 	}
+	if version < 4 {
+		if _, err := tx.Exec(`
+            ALTER TABLE sessions ADD COLUMN desired_state TEXT NOT NULL DEFAULT 'stopped';
+            ALTER TABLE sessions ADD COLUMN restart_count INTEGER NOT NULL DEFAULT 0;
+            UPDATE sessions SET desired_state = CASE
+                WHEN state IN ('starting','ready') THEN 'running'
+                WHEN state = 'deleting' THEN 'deleted'
+                ELSE 'stopped' END;
+            PRAGMA user_version = 4;
+        `); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
-const selectSessions = `SELECT s.id, s.provider, s.model, s.state, s.reason, s.created_at,
+const selectSessions = `SELECT s.id, s.provider, s.model, s.state, s.desired_state, s.restart_count, s.reason, s.created_at,
 	s.mode, s.title, s.claim_uid, s.policy, s.revision, s.run_id,
 	COALESCE(r.status,''), COALESCE(r.started_at,''), COALESCE(r.finished_at,''),
 	COALESCE(r.pod_uid,''), COALESCE(r.turn_id,0), COALESCE(r.request_key,''),
@@ -123,7 +136,7 @@ type scanner interface{ Scan(...any) error }
 func readSession(row scanner) (session.Session, error) {
 	var s session.Session
 	r := &s.Run
-	err := row.Scan(&s.ID, &s.Provider, &s.Model, &s.State, &s.Reason, &s.CreatedAt,
+	err := row.Scan(&s.ID, &s.Provider, &s.Model, &s.State, &s.DesiredState, &s.RestartCount, &s.Reason, &s.CreatedAt,
 		&s.Mode, &s.Title, &s.VolumeID, &s.Policy, &s.Revision, &r.ID,
 		&r.Status, &r.StartedAt, &r.FinishedAt, &r.WorkerID, &r.TurnID, &r.Key, &r.Digest, &r.Pending)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -153,9 +166,9 @@ func (s *Store) Insert(ctx context.Context, sess session.Session, key string) (s
 	}
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, `INSERT INTO sessions
-		(id, idempotency_key, provider, model, mode, title, state, created_at, policy, run_id)
-		VALUES (?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(idempotency_key) DO NOTHING`,
-		sess.ID, key, sess.Provider, sess.Model, sess.Mode, sess.Title, sess.State,
+		(id, idempotency_key, provider, model, mode, title, state, desired_state, created_at, policy, run_id)
+		VALUES (?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(idempotency_key) DO NOTHING`,
+		sess.ID, key, sess.Provider, sess.Model, sess.Mode, sess.Title, sess.State, sess.DesiredState,
 		sess.CreatedAt, sess.Policy, sess.Run.ID)
 	if err != nil {
 		return session.Session{}, err
@@ -208,9 +221,9 @@ func (s *Store) CompareAndSwap(ctx context.Context, next session.Session) (bool,
 		return false, err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE sessions SET state=?, reason=?, title=?, claim_uid=?,
+	result, err := tx.ExecContext(ctx, `UPDATE sessions SET state=?, desired_state=?, restart_count=?, reason=?, title=?, claim_uid=?,
 		run_id=?, revision=revision+1 WHERE id=? AND revision=?`,
-		next.State, next.Reason, next.Title, next.VolumeID, next.Run.ID, next.ID, next.Revision)
+		next.State, next.DesiredState, next.RestartCount, next.Reason, next.Title, next.VolumeID, next.Run.ID, next.ID, next.Revision)
 	if err != nil {
 		return false, err
 	}

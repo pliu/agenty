@@ -22,10 +22,12 @@ Use `worker.storageSize` (default `1Gi`) for new session claims, `worker.startup
 
 ## Sessions
 
-- **Interactive** starts a worker that stays running between turns. Stop it to release the pod, and start it again to resume.
+- **Interactive** starts a worker that stays running between turns. If the pod exits or disappears, the coordinator starts a replacement on the same session volume. Stop it to release the pod and cancel automatic recovery. Start it again to resume.
 - **One-shot** starts idle. Sending a prompt starts a worker for one turn. The worker saves the result and exits, then the coordinator removes the pod. Subsequent prompts resume the same session.
 
-A run represents one worker lifetime. An interactive run can contain several turns. Each one-shot submission creates a run with one turn. The session's `state` tracks the worker lifecycle and `run.status` tracks the current or most recent outcome. A session can have one active run.
+A run represents one worker lifetime. An interactive run can contain several turns. Each one-shot submission creates a run with one turn. The session's `state` tracks the worker lifecycle and `run.status` tracks the current or most recent outcome. A session can have one active run. The API reports `desired_state` as `running`, `stopped`, or `deleted`.
+
+During `recovering`, the coordinator waits for the previous interactive pod to disappear and records its run as interrupted. It starts a new run without replaying any prompt. Repeated crashes back off for up to one minute. An interrupted one-shot job waits for a new submission. Missing or replaced volumes and worker identity conflicts require intervention.
 
 Choose tool approvals independently of mode. The defaults are `ask` for interactive and `unattended` for one-shot. A one-shot run with `ask` can wait for answers in the UI. Unattended workers decline additional approval requests.
 
@@ -58,7 +60,7 @@ curl -X POST "http://127.0.0.1:8080/api/sessions/$SESSION_ID/runs" \
   -d '{"text":"Summarize the workspace"}'
 ```
 
-Once the coordinator accepts the request, the browser can disconnect. The coordinator stores the pending prompt until the worker acknowledges the turn or the run ends. A worker recognizes repeated delivery by run ID and returns its original turn ID. The coordinator keeps a digest for checking retries, along with run metadata. A lost worker ends the run so the user can decide whether to retry.
+Once the coordinator accepts the request, the browser can disconnect. The coordinator stores the pending prompt until the worker acknowledges the turn or the run ends. A worker recognizes repeated delivery by run ID and returns its original turn ID. The coordinator keeps a digest for checking retries, along with run metadata. A lost one-shot worker ends the run so the user can decide whether to retry.
 
 ## Coordinator storage
 

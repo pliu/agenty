@@ -291,3 +291,47 @@ func TestProviderCredentialsAreIsolated(t *testing.T) {
 		}
 	}
 }
+
+func TestInteractiveWorkerExitObservations(t *testing.T) {
+	// A failed init container needs operator action. The running worker
+	// can disappear before Kubernetes reports the container's exit code.
+	terminated := core.ContainerState{Terminated: &core.ContainerStateTerminated{ExitCode: 137}}
+	for _, tc := range []struct {
+		name string
+		pod  core.Pod
+		want string
+	}{
+		{"eviction", core.Pod{Status: core.PodStatus{Phase: core.PodFailed}}, session.StateRecovering},
+		{"process exit", core.Pod{Status: core.PodStatus{ContainerStatuses: []core.ContainerStatus{{Name: "worker", State: terminated}}}}, session.StateRecovering},
+		{"setup failure", core.Pod{Status: core.PodStatus{Phase: core.PodFailed, InitContainerStatuses: []core.ContainerStatus{{Name: "setup", State: terminated}}}}, session.StateFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			db, err := sqlite.Open(":memory:")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			service := session.New(db, nil)
+			s, err := service.Create(ctx, session.Options{Provider: "codex", Mode: session.ModeInteractive}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.pod.ObjectMeta = metav1.ObjectMeta{Name: podName(s.ID), Namespace: "agenty", Labels: map[string]string{managedLabel: s.ID}, UID: "worker-1"}
+			client := fake.NewSimpleClientset(&tc.pod).CoreV1()
+			workers := &Runtime{
+				config:   Config{Namespace: "agenty"},
+				pods:     client.Pods("agenty"),
+				informer: cache.NewSharedIndexInformer(&cache.ListWatch{}, &core.Pod{}, 0, cache.Indexers{}),
+			}
+			r := controller.Reconciler{Sessions: service, Runtime: workers}
+			if err := r.Reconcile(ctx, s); err != nil {
+				t.Fatal(err)
+			}
+			current, err := service.Get(ctx, s.ID)
+			if err != nil || current.State != tc.want || current.Run.WorkerID != "worker-1" {
+				t.Fatal(current, err)
+			}
+		})
+	}
+}

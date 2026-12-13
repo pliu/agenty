@@ -22,6 +22,7 @@ type Worker struct {
 	Outcome      string // terminal result, if reported
 	UnreadySince time.Time
 	Deleting     bool
+	Exited       bool // terminal even if the runtime lost the process exit details
 }
 
 var (

@@ -104,7 +104,8 @@ func TestLegacySessionCanStartAgain(t *testing.T) {
 			pod_uid TEXT NOT NULL DEFAULT ''
 		);
 		INSERT INTO sessions (id, provider, model, state, created_at, pod_uid)
-		VALUES ('old', 'claude', '', 'stopped', '2026-01-01T00:00:00Z', 'old-pod');
+		VALUES ('old', 'claude', '', 'stopped', '2026-01-01T00:00:00Z', 'old-pod'),
+            ('live', 'codex', '', 'ready', '2026-01-01T00:00:00Z', 'live-pod');
 	`); err != nil {
 		db.Close()
 		t.Fatal(err)
@@ -114,6 +115,14 @@ func TestLegacySessionCanStartAgain(t *testing.T) {
 	}
 
 	s, _ := testSessions(t, path)
+	live, err := s.Get(ctx, "live")
+	if err != nil || live.DesiredState != session.DesiredRunning || live.State != session.StateReady || live.Run.WorkerID != "live-pod" {
+		t.Fatal(live, err)
+	}
+	old, err := s.Get(ctx, "old")
+	if err != nil || old.DesiredState != session.DesiredStopped {
+		t.Fatal(old, err)
+	}
 	sess, err := s.Start(ctx, "old")
 	if err != nil || sess.Mode != session.ModeInteractive || sess.State != session.StateStarting ||
 		sess.Run.WorkerID != "" || sess.Run.StartedAt == "" || sess.Run.StartedAt == sess.CreatedAt {
@@ -145,5 +154,64 @@ func TestConcurrentSubmissionsAndStop(t *testing.T) {
 	cancelled, err := s.Stop(ctx, sess.ID)
 	if err != nil || cancelled.Run.Status != "cancelled" || cancelled.Run.Pending != "" || cancelled.Policy != session.PolicyAsk {
 		t.Fatalf("stop: %+v %v", cancelled, err)
+	}
+}
+
+func TestRecoverySurvivesCoordinatorRestartAndHonorsUserIntent(t *testing.T) {
+	for _, action := range []string{"resume", "stop", "delete"} {
+		t.Run(action, func(t *testing.T) {
+			ctx := t.Context()
+			path := filepath.Join(t.TempDir(), "sessions.db")
+			svc, db := testSessions(t, path)
+			s, err := svc.Create(ctx, session.Options{Mode: session.ModeInteractive, Provider: "claude"}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.VolumeID = "workspace"
+			if err := svc.Transition(ctx, s, session.StateRecovering, "Worker interrupted", "old-pod"); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			svc, _ = testSessions(t, path)
+			interrupted, err := svc.Get(ctx, s.ID)
+			if err != nil || interrupted.RestartCount != 1 || interrupted.Run.Status != "interrupted" || interrupted.Run.FinishedAt == "" || interrupted.DesiredState != session.DesiredRunning {
+				t.Fatal(interrupted, err)
+			}
+			expected, desired := session.StateStarting, session.DesiredRunning
+			switch action {
+			case "stop":
+				_, err = svc.Stop(ctx, s.ID)
+				expected, desired = session.StateStopping, session.DesiredStopped
+			case "delete":
+				_, err = svc.MarkDeleting(ctx, s.ID)
+				expected, desired = session.StateDeleting, session.DesiredDeleted
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Even two stale observations may create at most one replacement.
+			for range 2 {
+				if err := svc.Restart(ctx, interrupted); err != nil {
+					t.Fatal(err)
+				}
+			}
+			current, err := svc.Get(ctx, s.ID)
+			if err != nil || current.State != expected || current.DesiredState != desired || current.VolumeID != "workspace" {
+				t.Fatal(current, err)
+			}
+			runs, err := svc.Runs(ctx, s.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if action == "resume" {
+				if len(runs) != 2 || runs[1].ID != s.Run.ID || runs[1].Status != "interrupted" || current.Run.ID == s.Run.ID || current.Run.WorkerID != "" {
+					t.Fatal(runs)
+				}
+			} else if len(runs) != 1 || runs[0].Status != "interrupted" {
+				t.Fatal(runs)
+			}
+		})
 	}
 }

@@ -48,7 +48,10 @@ stateDiagram-v2
     stopped --> starting: Start or submit
     starting --> ready: Worker ready
     starting --> failed: Provisioning failure
-    ready --> failed: Interactive worker lost
+    ready --> recovering: Interactive worker lost
+    starting --> recovering: Interactive pod removed
+    recovering --> starting: Old pod gone and retry due
+    recovering --> stopping: Stop
     ready --> stopping: Stop or one-shot exit
     starting --> stopping: Stop
     failed --> stopping: Stop
@@ -59,7 +62,11 @@ stateDiagram-v2
 
 The diagram shows typical paths. Delete can be requested from any live session state. A lost one-shot worker ends the run as interrupted. The coordinator never automatically starts another worker to repeat a potentially side-effecting prompt.
 
-**Interactive sessions** start immediately. The browser sends turns to the ready worker through the coordinator. Stop releases the worker. Start creates a new run with the same volume. The agent adapter uses saved provider state to resume its conversation.
+**Interactive sessions** start immediately. The browser sends turns to the ready worker through the coordinator. The coordinator persists the requested lifetime in `desired_state` separately from the observed `state`. Stop changes the target to `stopped` and releases the worker. Delete changes it to `deleted` and removes the session volume as well.
+
+When an interactive worker disappears or exits while the target is `running`, the coordinator records the interrupted run and enters `recovering`. It waits for the previous pod to disappear before starting a new run on the same volume. The adapter resumes saved provider state. The worker marks unfinished turns interrupted and cancels pending approvals. It never resubmits the prompt.
+
+The first replacement is immediate. Repeated short-lived runs trigger exponential backoff from two seconds to one minute. A run lasting at least a minute resets the delay on its next interruption. The recovery state and delay survive a coordinator restart. An explicit Stop or Delete supersedes recovery. Resource identity mismatches and permanent provisioning errors still require intervention.
 
 **One-shot sessions** stay idle between prompts. A submission follows this sequence.
 

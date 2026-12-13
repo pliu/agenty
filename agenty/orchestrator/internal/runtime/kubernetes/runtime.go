@@ -96,7 +96,7 @@ func (a *Runtime) Observe(ctx context.Context, sess session.Session) (*runtime.W
 	}
 	// Confirm cache misses and identity changes before acting on them.
 	if pod == nil || sess.Run.WorkerID == "" || !matchingPod(pod, sess) ||
-		sess.State == session.StateStopping || sess.State == session.StateDeleting {
+		sess.State == session.StateRecovering || sess.State == session.StateStopping || sess.State == session.StateDeleting {
 		pod, err = a.pods.Get(ctx, podName(sess.ID), metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			return nil, nil
@@ -146,6 +146,9 @@ func (a *Runtime) Stop(ctx context.Context, sess session.Session, workerID strin
 func describe(pod *core.Pod) *runtime.Worker {
 	state, reason := podState(pod)
 	worker := &runtime.Worker{ID: string(pod.UID), State: state, Reason: reason, Deleting: pod.DeletionTimestamp != nil}
+	// Permanent setup failures need operator action. A previously running
+	// worker can also be evicted without an exit code.
+	worker.Exited = pod.Status.Phase == core.PodSucceeded || pod.Status.Phase == core.PodFailed && !setupFailed(pod)
 	if state == session.StateReady {
 		worker.Address = net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(workerPort))
 	}
@@ -172,17 +175,24 @@ func podName(id string) string {
 	return "agenty-worker-" + id
 }
 
+func setupFailed(pod *core.Pod) bool {
+	for _, status := range pod.Status.InitContainerStatuses {
+		if exit := status.State.Terminated; exit != nil && exit.ExitCode != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func podState(pod *core.Pod) (string, string) {
 	if pod.DeletionTimestamp != nil {
 		return session.StateFailed, "Worker pod is being deleted"
 	}
+	if setupFailed(pod) {
+		return session.StateFailed, "Worker credential setup failed"
+	}
 	if pod.Status.Phase == core.PodFailed || pod.Status.Phase == core.PodSucceeded {
 		return session.StateFailed, "Worker pod exited"
-	}
-	for _, status := range pod.Status.InitContainerStatuses {
-		if exit := status.State.Terminated; exit != nil && exit.ExitCode != 0 {
-			return session.StateFailed, "Worker credential setup failed"
-		}
 	}
 	for _, status := range pod.Status.ContainerStatuses {
 		if status.State.Terminated != nil {

@@ -3,12 +3,17 @@ package session
 import "errors"
 
 const (
-	StateStarting = "starting"
-	StateReady    = "ready"
-	StateFailed   = "failed"
-	StateStopping = "stopping"
-	StateStopped  = "stopped"
-	StateDeleting = "deleting"
+	StateStarting   = "starting"
+	StateReady      = "ready"
+	StateFailed     = "failed"
+	StateRecovering = "recovering"
+	StateStopping   = "stopping"
+	StateStopped    = "stopped"
+	StateDeleting   = "deleting"
+
+	DesiredRunning = "running"
+	DesiredStopped = "stopped"
+	DesiredDeleted = "deleted"
 
 	ModeInteractive  = "interactive"
 	ModeOneShot      = "one-shot"
@@ -31,18 +36,20 @@ type Options struct {
 }
 
 type Session struct {
-	ID        string `json:"id"`
-	Provider  string `json:"provider"`
-	Model     string `json:"model,omitempty"`
-	State     string `json:"state"`
-	Reason    string `json:"reason,omitempty"`
-	CreatedAt string `json:"created_at"`
-	Policy    string `json:"policy"`
-	Revision  int64  `json:"-"`
-	VolumeID  string `json:"-"`
-	Mode      string `json:"mode"`
-	Title     string `json:"title,omitempty"`
-	Run       Run    `json:"run,omitzero"`
+	ID           string `json:"id"`
+	Provider     string `json:"provider"`
+	Model        string `json:"model,omitempty"`
+	State        string `json:"state"`
+	DesiredState string `json:"desired_state"`
+	RestartCount int    `json:"-"`
+	Reason       string `json:"reason,omitempty"`
+	CreatedAt    string `json:"created_at"`
+	Policy       string `json:"policy"`
+	Revision     int64  `json:"-"`
+	VolumeID     string `json:"-"`
+	Mode         string `json:"mode"`
+	Title        string `json:"title,omitempty"`
+	Run          Run    `json:"run,omitzero"`
 }
 
 // A run owns one worker lifetime. Its turns and responses live on the worker volume.

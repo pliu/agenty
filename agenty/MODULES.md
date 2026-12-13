@@ -12,7 +12,7 @@ Start with the [architecture](../ARCHITECTURE.md) for request flow, persistence 
 | [storage/sqlite](orchestrator/internal/storage/sqlite) | Schema migrations, atomic writes, revision checks and run queries. Maps the existing `pod_uid` and `claim_uid` columns to runtime-independent IDs. |
 | [runtime](orchestrator/internal/runtime) | `WorkerRuntime` for lifecycle operations and `Directory` for readiness, provider discovery and endpoint resolution. |
 | [runtime/kubernetes](orchestrator/internal/runtime/kubernetes) | Kubernetes configuration, informer, pod and claim ownership, provider credential wiring and conversion of pod status into worker observations. |
-| [controller](orchestrator/internal/controller) | Decides which action a session needs. `reconciler.go` uses runtime and sender interfaces. `queue.go` uses the client-go workqueue library for scheduling. |
+| [controller](orchestrator/internal/controller) | Reconciles desired and observed state, including interactive recovery and backoff. `reconciler.go` uses runtime and sender interfaces. `queue.go` uses the client-go workqueue library for scheduling. |
 | [worker](orchestrator/internal/worker) | Go HTTP client for one-shot delivery and reverse proxy for live chat, approvals and events. Receives a resolved address and worker ID. |
 | [api](orchestrator/internal/api) | Public routes, request validation, session responses, run submission and session SSE. Uses the runtime directory for worker lookup. |
 | [ui](orchestrator/internal/ui) | Static assets embedded at compile time. Rebuild the coordinator after editing them. |
@@ -52,7 +52,7 @@ The UI uses native ES modules and requires no build step. [app.js](orchestrator/
 
 ### Add a storage backend
 
-Implement [session.Store](orchestrator/internal/session/store.go) under `internal/storage` and select it in `main.go`. Preserve creation-key uniqueness, per-session run-key uniqueness, atomic session and run updates, revision checks and deletion of associated runs. Return `session.ErrNotFound` for a missing session. Use the [SQLite tests](orchestrator/internal/storage/sqlite/store_test.go) as examples.
+Implement [session.Store](orchestrator/internal/session/store.go) under `internal/storage` and select it in `main.go`. Preserve creation-key uniqueness, per-session run-key uniqueness, atomic session and run updates, revision checks, desired state, restart counts and deletion of associated runs. Return `session.ErrNotFound` for a missing session. Use the [SQLite tests](orchestrator/internal/storage/sqlite/store_test.go) as examples.
 
 ### Add a worker runtime
 

@@ -53,7 +53,7 @@ func (s *Service) Create(ctx context.Context, opts Options, key string) (Session
 		}
 	}
 	session := Session{ID: newID(), Provider: opts.Provider, Model: opts.Model, Mode: opts.Mode,
-		Title: opts.Title, Policy: opts.Policy, CreatedAt: now(), State: StateStopped}
+		Title: opts.Title, Policy: opts.Policy, CreatedAt: now(), State: StateStopped, DesiredState: DesiredStopped}
 	if opts.Mode == ModeInteractive {
 		session.start()
 	}
@@ -71,6 +71,7 @@ func (s *Service) Create(ctx context.Context, opts Options, key string) (Session
 }
 
 func (session *Session) start() {
+	session.DesiredState = DesiredRunning
 	session.State, session.Reason = StateStarting, ""
 	session.Run = Run{ID: newID(), StartedAt: now(), Status: "starting"}
 }
@@ -127,6 +128,8 @@ func (s *Service) Stop(ctx context.Context, id string) (Session, error) {
 		case StateStopped, StateStopping, StateDeleting:
 			return
 		}
+		session.DesiredState = DesiredStopped
+		session.RestartCount = 0
 		session.State, session.Reason = StateStopping, ""
 		session.Run.Finish("cancelled")
 	})
@@ -134,6 +137,7 @@ func (s *Service) Stop(ctx context.Context, id string) (Session, error) {
 
 func (s *Service) MarkDeleting(ctx context.Context, id string) (Session, error) {
 	return s.update(ctx, id, func(session *Session) {
+		session.DesiredState = DesiredDeleted
 		session.State = StateDeleting
 		session.Run.Finish("cancelled")
 	})
@@ -170,11 +174,31 @@ func (s *Service) Transition(ctx context.Context, session Session, state, reason
 		}
 	case StateFailed:
 		session.Run.Finish("failed")
-	case StateStopped:
+	case StateRecovering:
+		session.Run.Finish("interrupted")
+		session.RestartCount++
+	case StateStopping, StateStopped:
+		session.DesiredState = DesiredStopped
+		session.RestartCount = 0
 		session.Run.Finish("interrupted")
 	}
 	_, err := s.Save(ctx, session)
 	return err
+}
+
+// Restart begins a distinct worker lifetime only after the interrupted run has
+// been committed and its worker has disappeared. A racing Stop or Delete wins.
+func (s *Service) Restart(ctx context.Context, current Session) error {
+	if current.State != StateRecovering || !current.WantsRecovery() {
+		return nil
+	}
+	current.start()
+	_, err := s.Save(ctx, current)
+	return err
+}
+
+func (s Session) WantsRecovery() bool {
+	return s.Mode == ModeInteractive && s.DesiredState == DesiredRunning
 }
 
 var ErrWrongMode = errors.New("run submission requires a one-shot session")

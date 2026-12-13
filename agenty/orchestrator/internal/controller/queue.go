@@ -41,7 +41,7 @@ func (a *Queue) Run(ctx context.Context, r Reconciler) {
 	}
 	// Recover work after a restart, then periodically repair missed events.
 	for {
-		active, err := r.Sessions.List(ctx, session.StateStarting, session.StateReady, session.StateStopping, session.StateDeleting)
+		active, err := r.Sessions.List(ctx, session.StateStarting, session.StateRecovering, session.StateReady, session.StateStopping, session.StateDeleting)
 		delay := time.Minute
 		if err != nil {
 			log.Printf("list active sessions: %v", err)
@@ -65,7 +65,7 @@ func (a *Queue) process(ctx context.Context, r *Reconciler, id string) {
 	sess, err := r.Sessions.Get(call, id)
 	if err == nil {
 		switch sess.State {
-		case session.StateStarting, session.StateStopping, session.StateDeleting, session.StateReady:
+		case session.StateStarting, session.StateRecovering, session.StateStopping, session.StateDeleting, session.StateReady:
 			err = r.Reconcile(call, sess)
 			// Check deadlines and asynchronous volume deletion even without worker events.
 			if err == nil && (sess.State != session.StateReady || sess.Run.Pending != "") {

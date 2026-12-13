@@ -44,14 +44,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, s session.Session) error {
 		return err
 	}
 	switch s.State {
-	case session.StateStopping, session.StateDeleting:
+	case session.StateRecovering, session.StateStopping, session.StateDeleting:
 		if w != nil {
 			if w.Deleting {
 				return nil
 			}
 			return r.Runtime.Stop(ctx, s, w.ID)
 		}
-		if s.State == session.StateDeleting {
+		switch s.State {
+		case session.StateRecovering:
+			if restartDelay(s) > 0 {
+				return nil
+			}
+			return r.Sessions.Restart(ctx, s)
+		case session.StateDeleting:
 			return r.deleteState(ctx, s)
 		}
 		return r.Sessions.Transition(ctx, s, session.StateStopped, s.Reason, "")
@@ -77,6 +83,9 @@ func (r *Reconciler) ensure(ctx context.Context, s session.Session) error {
 	if s.Run.WorkerID != "" {
 		if s.Mode == session.ModeOneShot {
 			return r.Sessions.Transition(ctx, s, session.StateStopped, "Run interrupted", "")
+		}
+		if s.WantsRecovery() {
+			return r.interrupted(ctx, s, s.Run.WorkerID)
 		}
 		return r.Sessions.Transition(ctx, s, session.StateFailed, "Worker pod was removed", "")
 	}
@@ -113,6 +122,29 @@ func (r *Reconciler) ensure(ctx context.Context, s session.Session) error {
 	return r.observe(ctx, s, w)
 }
 
+// Persist the terminal run before removing any remaining worker. A replacement
+// receives a new run ID and never inherits the original prompt.
+func (r *Reconciler) interrupted(ctx context.Context, s session.Session, workerID string) error {
+	if started, err := time.Parse(time.RFC3339Nano, s.Run.StartedAt); err == nil && time.Since(started) >= time.Minute {
+		s.RestartCount = 0
+	}
+	return r.Sessions.Transition(ctx, s, session.StateRecovering, "Worker interrupted", workerID)
+}
+
+// The first replacement is immediate. Bound the rate of repeated crashes,
+// including across coordinator restarts, using the saved interruption time.
+func restartDelay(s session.Session) time.Duration {
+	if s.RestartCount < 2 {
+		return 0
+	}
+	finished, err := time.Parse(time.RFC3339Nano, s.Run.FinishedAt)
+	if err != nil {
+		return 0
+	}
+	delay := min(time.Minute, time.Second<<min(6, s.RestartCount-1))
+	return time.Until(finished.Add(delay))
+}
+
 func (r *Reconciler) startupExpired(s session.Session) bool {
 	timeout := r.StartupTimeout
 	if timeout <= 0 {
@@ -123,6 +155,9 @@ func (r *Reconciler) startupExpired(s session.Session) bool {
 }
 
 func (r *Reconciler) observe(ctx context.Context, s session.Session, w *runtime.Worker) error {
+	if s.WantsRecovery() && (w.Deleting || w.Outcome != "" || w.Exited) {
+		return r.interrupted(ctx, s, w.ID)
+	}
 	if s.Mode == session.ModeOneShot && w.Outcome != "" {
 		s.Run.Finish(w.Outcome)
 		return r.Sessions.Transition(ctx, s, session.StateStopping, "", w.ID)

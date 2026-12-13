@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
@@ -73,21 +74,65 @@ func TestCompletedOneShotRetainsVolume(t *testing.T) {
 	}
 }
 
-func TestMissingWorkerNeverReplaysRun(t *testing.T) {
+func TestLostWorkerNeverReplaysPrompt(t *testing.T) {
 	for _, mode := range []string{session.ModeOneShot, session.ModeInteractive} {
 		store := &record{current: session.Session{ID: "s", Mode: mode, State: session.StateReady,
+			DesiredState: session.DesiredRunning, VolumeID: "saved",
 			Run: session.Run{ID: "run", WorkerID: "lost", Pending: "task"}}}
-		workers := &memoryRuntime{}
+		workers := &memoryRuntime{volume: "saved"}
 		r := Reconciler{Sessions: session.New(store, nil), Runtime: workers}
+		for range 4 {
+			if err := r.Reconcile(t.Context(), store.current); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s := store.current
+		if s.Run.Pending != "" || s.VolumeID != "saved" {
+			t.Fatal(s)
+		}
+		if mode == session.ModeOneShot {
+			if s.State != session.StateStopped || s.DesiredState != session.DesiredStopped || s.Run.Status != "interrupted" || workers.starts != 0 {
+				t.Fatal(s, workers)
+			}
+		} else if s.State != session.StateReady || s.DesiredState != session.DesiredRunning || s.Run.ID == "run" || workers.starts != 1 {
+			t.Fatal(s, workers)
+		}
+	}
+}
+
+func TestRecoveryWaitsForPodAndBacksOffRepeatedFailures(t *testing.T) {
+	store := &record{current: session.Session{ID: "s", Mode: session.ModeInteractive, State: session.StateReady,
+		DesiredState: session.DesiredRunning, VolumeID: "saved", Run: session.Run{ID: "old", WorkerID: "dying"}}}
+	workers := &memoryRuntime{worker: &runtime.Worker{ID: "dying", Deleting: true}}
+	r := Reconciler{Sessions: session.New(store, nil), Runtime: workers}
+	reconcile := func() {
+		t.Helper()
 		if err := r.Reconcile(t.Context(), store.current); err != nil {
 			t.Fatal(err)
 		}
-		want := session.StateFailed
-		if mode == session.ModeOneShot {
-			want = session.StateStopped
-		}
-		if store.current.State != want || store.current.Run.Pending != "" || workers.starts != 0 {
-			t.Fatal(store.current, workers)
-		}
+	}
+	reconcile()
+	reconcile()
+	if store.current.State != session.StateRecovering || store.current.Run.Status != "interrupted" || workers.worker == nil || workers.starts != 0 {
+		t.Fatal(store.current, workers)
+	}
+	workers.worker = nil
+	reconcile()
+	reconcile()
+	if store.current.State != session.StateReady || workers.starts != 1 {
+		t.Fatal(store.current)
+	}
+	workers.worker.Exited = true
+	reconcile()
+	reconcile()
+	reconcile()
+	if store.current.State != session.StateRecovering || workers.worker != nil || workers.starts != 1 || restartDelay(store.current) <= 0 {
+		t.Fatal(store.current, workers)
+	}
+	store.current.Run.FinishedAt = time.Now().Add(-time.Minute).Format(time.RFC3339Nano)
+	reconcile()
+	reconcile()
+	if store.current.State != session.StateReady || workers.starts != 2 {
+		t.Fatal(store.current)
 	}
 }

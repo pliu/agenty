@@ -85,7 +85,11 @@ export function renderMessage(message) {
 
 export function renderTranscript(messages) {
   for (const message of messages) {
-    if (message.role === "user" || (message.status === "completed" && message.text)) renderMessage(message);
+    if (message.role === "user" || (message.status === "completed" && message.text)) {
+      renderMessage(message);
+    } else if (message.status === "interrupted") {
+      renderMessage({ ...message, text: "_Turn interrupted._" });
+    }
   }
 }
 
