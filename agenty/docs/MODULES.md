@@ -86,8 +86,7 @@ Run these checks, then use `docker stop agenty-test-db` to remove the test insta
 (cd agenty/orchestrator && go test -count=1 -race ./... && go vet ./...)
 node --test agenty/orchestrator/internal/ui/ui.test.mjs
 docker build agenty/worker
-helm lint agenty/orchestrator/helm --set-string worker.claudeAPIKey=fixture
-helm template fixture agenty/orchestrator/helm --set-string worker.claudeAPIKey=fixture
+sh agenty/check-helm.sh
 ```
 
 Create a Python environment once, then run the worker suite.
@@ -99,4 +98,4 @@ python3 -m venv .venv
 .venv/bin/python -m unittest discover -s tests
 ```
 
-For a live check, follow the [quick start](../README.md#quick-start). Verify that both providers appear, an interactive session resumes after stop and start, and a one-shot worker exits while its session PVC remains. Live prompts use the configured provider account.
+For a live check, follow the [quick start](../README.md#quick-start). Verify that the configured providers appear, an interactive session resumes after stop and start, and a second user cannot see the first user's session. Live prompts use the configured provider account.

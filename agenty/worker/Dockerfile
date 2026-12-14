@@ -4,9 +4,12 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends bubblewrap ca-certificates git python3-venv ripgrep \
     && rm -rf /var/lib/apt/lists/*
 
-RUN npm install --global --no-audit --no-fund \
+# npm can report success when a large optional native binary failed to
+# download. Check both commands before Docker can cache this layer.
+RUN npm install --global --no-audit --no-fund --include=optional --fetch-timeout=600000 \
         @anthropic-ai/claude-code@latest \
         @openai/codex@latest \
+    && claude --version && codex --version \
     && npm cache clean --force
 
 RUN install -d -o node -g node /workspace

@@ -51,7 +51,4 @@ jobs:
           python -m unittest discover -s tests
       - uses: azure/setup-helm@v4
       - name: Check Helm releases
-        run: |
-          helm lint helm
-          helm template fixture helm > /dev/null
-          helm template fixture helm --set-string worker.claudeAPIKey=fixture > /dev/null
+        run: sh ../check-helm.sh
