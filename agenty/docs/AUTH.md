@@ -58,7 +58,7 @@ For example, removing a developer from the launch group prevents new launches af
 
 The session table indexes creation keys by owner and profile. Two people can retry the same key independently. List queries are scoped in PostgreSQL. A live subscription checks each update and sends deletion IDs only for sessions it has shown. The API returns 404 for inaccessible IDs before contacting a worker. Owner identifiers stay out of session JSON.
 
-The coordinator retains the one-shot lifecycle internally. No human profile grants one-shot or bypass access. Pre-auth sessions lack verified owners and remain hidden, including any workers still running. Stop or delete those sessions before upgrading if needed. Agenty never assigns them to the first account to sign in.
+The coordinator retains the one-shot lifecycle internally. No human profile grants one-shot or bypass access. Sessions without verified owners remain hidden.
 
 ## Login flow
 

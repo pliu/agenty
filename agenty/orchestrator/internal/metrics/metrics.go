@@ -3,7 +3,6 @@ package metrics
 
 import (
 	"context"
-
 	"sync"
 	"time"
 
@@ -29,8 +28,6 @@ type Metrics struct {
 
 var seconds = []float64{.1, .25, .5, 1, 2, 5, 10, 20, 30, 60, 120, 180, 300, 600, 1800, 3600}
 
-func New(depth func() int) *Metrics { return ForRole("all", depth) }
-
 func ForRole(role string, depth func() int) *Metrics {
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
@@ -41,41 +38,31 @@ func ForRole(role string, depth func() int) *Metrics {
 	hist := func(name, help string, buckets []float64, labels ...string) *prometheus.HistogramVec {
 		return f.NewHistogramVec(prometheus.HistogramOpts{Namespace: "agenty", Name: name + "_seconds", Help: help, Buckets: buckets}, labels)
 	}
-	if role != "api" {
-		f.NewGaugeFunc(prometheus.GaugeOpts{Name: "agenty_reconcile_queue_depth", Help: "Sessions queued or waiting for a reconciliation slot, excluding delayed retries."}, func() float64 { return float64(depth()) })
-	}
-	m := &Metrics{
-		registry: registry, models: make(map[string]bool),
-		created:         counter("sessions_created_total", "New sessions committed.", "provider", "mode"),
-		startup:         hist("worker_startup_duration", "Start request to first worker readiness.", seconds, "provider", "mode"),
-		startupFailures: counter("worker_startup_failures_total", "Worker attempts that failed before readiness.", "provider", "reason"),
-		restarts:        counter("worker_restarts_total", "Automatic worker replacements started.", "provider", "reason"),
-		recovery:        hist("worker_recovery_duration", "Observed interruption to replacement readiness, including backoff.", seconds, "provider"),
-		reconcile:       f.NewHistogram(prometheus.HistogramOpts{Name: "agenty_reconcile_duration_seconds", Help: "Time processing a session from the work queue."}),
-		reconcileErrors: f.NewCounter(prometheus.CounterOpts{Name: "agenty_reconcile_errors_total", Help: "Reconciliation attempts that failed."}),
-		retries:         f.NewCounter(prometheus.CounterOpts{Name: "agenty_reconcile_retries_total", Help: "Rate-limited reconciliation retries processed."}),
-		storage:         hist("storage_operation_duration", "Session store operation latency.", []float64{.0001, .0005, .001, .005, .01, .05, .1, .5, 1, 5, 10}, "operation"),
-		storageErrors:   counter("storage_errors_total", "Unexpected session store errors.", "operation"),
-		requests:        counter("http_requests_total", "Completed public HTTP requests, including closed streams.", "route", "code"),
-		latency:         hist("http_request_duration", "Public HTTP request latency excluding event streams.", nil, "route"),
-		streams:         f.NewGauge(prometheus.GaugeOpts{Name: "agenty_sse_connections", Help: "Open session and worker event streams."}),
-		turns:           counter("turns_total", "Reported terminal turns.", "provider", "model", "mode", "outcome"),
-		tokens:          counter("tokens_total", "Reported tokens in mutually exclusive categories.", "provider", "model", "type"),
-		tools:           counter("tool_calls_total", "Reported tool calls by normalized tool category.", "provider", "tool", "outcome"),
-		duration:        hist("turn_duration", "Turn wall time excluding pending user input.", seconds, "provider", "model", "mode"),
-		first:           hist("time_to_first_response", "Active time to first assistant text for turns with text.", seconds, "provider", "model", "mode"),
-		toolDuration:    hist("tool_duration", "Observed active tool duration.", seconds, "provider", "tool"),
-		providerErrors:  counter("provider_errors_total", "Turns affected by a provider error, once per reason.", "provider", "reason"),
-	}
-	if role == "api" {
-		for _, c := range []prometheus.Collector{m.reconcile, m.reconcileErrors, m.retries, m.startup, m.startupFailures, m.restarts, m.recovery} {
-			registry.Unregister(c)
-		}
-	}
+	m := &Metrics{registry: registry}
+	m.storage = hist("storage_operation_duration", "Session store operation latency.", []float64{.0001, .0005, .001, .005, .01, .05, .1, .5, 1, 5, 10}, "operation")
+	m.storageErrors = counter("storage_errors_total", "Unexpected session store errors.", "operation")
 	if role == "controller" {
-		for _, c := range []prometheus.Collector{m.created, m.turns, m.tools, m.tokens, m.duration, m.first, m.toolDuration, m.providerErrors, m.streams, m.requests, m.latency} {
-			registry.Unregister(c)
-		}
+		f.NewGaugeFunc(prometheus.GaugeOpts{Name: "agenty_reconcile_queue_depth", Help: "Sessions queued or waiting for a reconciliation slot, excluding delayed retries."}, func() float64 { return float64(depth()) })
+		m.startup = hist("worker_startup_duration", "Start request to first worker readiness.", seconds, "provider", "mode")
+		m.startupFailures = counter("worker_startup_failures_total", "Worker attempts that failed before readiness.", "provider", "reason")
+		m.restarts = counter("worker_restarts_total", "Automatic worker replacements started.", "provider", "reason")
+		m.recovery = hist("worker_recovery_duration", "Observed interruption to replacement readiness, including backoff.", seconds, "provider")
+		m.reconcile = f.NewHistogram(prometheus.HistogramOpts{Name: "agenty_reconcile_duration_seconds", Help: "Time processing a session from the work queue."})
+		m.reconcileErrors = f.NewCounter(prometheus.CounterOpts{Name: "agenty_reconcile_errors_total", Help: "Reconciliation attempts that failed."})
+		m.retries = f.NewCounter(prometheus.CounterOpts{Name: "agenty_reconcile_retries_total", Help: "Rate-limited reconciliation retries processed."})
+	} else {
+		m.models = make(map[string]bool)
+		m.created = counter("sessions_created_total", "New sessions committed.", "provider", "mode")
+		m.requests = counter("http_requests_total", "Completed public HTTP requests, including closed streams.", "route", "code")
+		m.latency = hist("http_request_duration", "Public HTTP request latency excluding event streams.", nil, "route")
+		m.streams = f.NewGauge(prometheus.GaugeOpts{Name: "agenty_sse_connections", Help: "Open session and worker event streams."})
+		m.turns = counter("turns_total", "Reported terminal turns.", "provider", "model", "mode", "outcome")
+		m.tokens = counter("tokens_total", "Reported tokens in mutually exclusive categories.", "provider", "model", "type")
+		m.tools = counter("tool_calls_total", "Reported tool calls by normalized tool category.", "provider", "tool", "outcome")
+		m.duration = hist("turn_duration", "Turn wall time excluding pending user input.", seconds, "provider", "model", "mode")
+		m.first = hist("time_to_first_response", "Active time to first assistant text for turns with text.", seconds, "provider", "model", "mode")
+		m.toolDuration = hist("tool_duration", "Observed active tool duration.", seconds, "provider", "tool")
+		m.providerErrors = counter("provider_errors_total", "Turns affected by a provider error, once per reason.", "provider", "reason")
 	}
 	return m
 }

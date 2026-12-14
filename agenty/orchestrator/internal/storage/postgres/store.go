@@ -71,7 +71,7 @@ const summaryColumns = `SELECT s.id, s.profile_id, s.profile_identity, s.claim_u
 	COALESCE(r.status,''), COALESCE(r.started_at,''), COALESCE(r.finished_at,''),
 	COALESCE(r.turn_id,0)`
 const sessionJoin = ` FROM sessions s LEFT JOIN runs r ON r.id = s.run_id`
-const selectSessions = summaryColumns + `, s.restart_count, s.startup_failures, s.recovery_started, s.revision, COALESCE(s.initial_title,s.title),
+const selectSessions = summaryColumns + `, s.restart_count, s.startup_failures, s.recovery_started, s.revision, s.initial_title,
     s.resource_key, s.reader_id, s.reader_uid, s.reader_address, s.reader_until,
     COALESCE(r.ready_at,''), COALESCE(r.exit_recorded,false),
     COALESCE(r.pod_uid,''), COALESCE(r.address,''), COALESCE(r.request_key,''), COALESCE(r.digest,''), COALESCE(r.pending,'')` + sessionJoin

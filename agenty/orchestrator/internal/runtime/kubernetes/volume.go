@@ -11,9 +11,13 @@ import (
 )
 
 func ownsClaim(sess session.Session, claim *core.PersistentVolumeClaim) bool {
-	return claim.Labels[managedLabel] == sess.ID &&
-		(sess.VolumeID != "" || sess.ResourceKey == "" || claim.Annotations[resourceKey] == sess.ResourceKey) &&
-		(sess.VolumeID == "" || sess.VolumeID == string(claim.UID))
+	if claim.Labels[managedLabel] != sess.ID {
+		return false
+	}
+	if sess.VolumeID != "" {
+		return sess.VolumeID == string(claim.UID)
+	}
+	return sess.ResourceKey != "" && claim.Annotations[resourceKey] == sess.ResourceKey
 }
 
 func (a *Runtime) EnsureVolume(ctx context.Context, sess session.Session) (string, error) {

@@ -13,6 +13,10 @@ import (
 func (m *Metrics) Handler(public http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{}))
+	if m.requests == nil {
+		mux.Handle("/", public)
+		return mux
+	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rw := &response{ResponseWriter: w}

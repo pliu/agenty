@@ -31,11 +31,10 @@ import (
 	"github.com/pliu/agenty/agenty/orchestrator/internal/worker"
 )
 
-var role = flag.String("role", "all", "coordinator role: api, controller, or all")
-
 func main() {
+	role := flag.String("role", "", "required coordinator role (api or controller)")
 	flag.Parse()
-	if err := run(); err != nil {
+	if err := run(*role); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -51,16 +50,16 @@ func startupTimeout(value string) (time.Duration, error) {
 	return d, nil
 }
 
-func run() error {
+func run(role string) error {
+	if role != "api" && role != "controller" {
+		return errors.New("set --role=api or --role=controller")
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	listen := os.Getenv("LISTEN_ADDR")
 	if listen == "" {
 		listen = ":8080"
-	}
-	if *role != "api" && *role != "controller" && *role != "all" {
-		return errors.New("invalid --role")
 	}
 	limit := postgres.DefaultPoolSize
 	if raw := os.Getenv("DB_MAX_OPEN_CONNS"); raw != "" {
@@ -78,7 +77,7 @@ func run() error {
 	client := worker.New()
 	defer client.Transport.CloseIdleConnections()
 	var queues [session.ShardCount]atomic.Pointer[controller.Queue]
-	monitor := metrics.ForRole(*role, func() int {
+	monitor := metrics.ForRole(role, func() int {
 		depth := 0
 		for i := range queues {
 			if q := queues[i].Load(); q != nil {
@@ -91,12 +90,9 @@ func run() error {
 	store.OnOperation = monitor.Storage
 	var group sync.WaitGroup
 	defer func() { stop(); group.Wait() }()
-	var apiReady, controllerReady, workOnline atomic.Bool
-
-	controllerSynced := func() bool { return controllerReady.Load() && workOnline.Load() }
 	var public http.Handler
-
-	if *role != "controller" {
+	if role == "api" {
+		var apiReady atomic.Bool
 		source, err := profilekube.New(os.Getenv("POD_NAMESPACE"))
 		if err != nil {
 			return err
@@ -127,14 +123,14 @@ func run() error {
 				stop()
 			}
 		})
-		directory := runtime.StoredDirectory{Catalog: provider.Catalog(os.Getenv("CLAUDE_ENABLED") != "false", os.Getenv("CODEX_ENABLED") != "false"), Synced: func() bool { return apiReady.Load() && (*role != "all" || controllerSynced()) }}
+		directory := runtime.StoredDirectory{Catalog: provider.Catalog(os.Getenv("CLAUDE_ENABLED") != "false", os.Getenv("CODEX_ENABLED") != "false"), Synced: apiReady.Load}
 		app := api.App{Auth: login, Profiles: profiles, Sessions: sessions, Runtime: directory, Worker: client, Updates: updates}
 		mux := http.NewServeMux()
 		mux.HandleFunc("POST /internal/turns/{id}", turns.Handler(store, monitor.Record))
 		mux.Handle("/", app.Handler())
 		public = mux
-	}
-	if *role != "api" {
+	} else {
+		var controllerReady, workOnline atomic.Bool
 		config, err := kubernetes.ConfigFromEnv()
 		if err != nil {
 			return err
@@ -160,12 +156,11 @@ func run() error {
 			}
 		})
 		group.Go(func() { manager.Run(ctx, pool.serve, controllerReady.Store) })
-	}
-	if *role == "controller" {
+
 		probes := http.NewServeMux()
 		probes.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 		probes.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
-			if !controllerSynced() {
+			if !controllerReady.Load() || !workOnline.Load() {
 				w.WriteHeader(http.StatusServiceUnavailable)
 			}
 		})
@@ -204,7 +199,7 @@ func run() error {
 			_ = server.Close()
 		}
 	})
-	log.Printf("coordinator role=%s listening on %s", *role, listen)
+	log.Printf("coordinator role=%s listening on %s", role, listen)
 	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

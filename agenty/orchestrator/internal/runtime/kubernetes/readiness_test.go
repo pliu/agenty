@@ -68,7 +68,7 @@ func TestWorkerOwnershipAndCredentialDiagnostic(t *testing.T) {
 	event := &core.Event{ObjectMeta: meta.ObjectMeta{Name: "mount", Namespace: "test"}, InvolvedObject: core.ObjectReference{UID: "pod"}, Reason: "FailedMount", Message: "MountVolume.SetUp failed for volume \"codex-auth\": hostPath type check failed"}
 	client := fake.NewSimpleClientset(svc, event).CoreV1()
 	r := &Runtime{config: Config{Namespace: "test", CoordinatorService: "app"}, services: client.Services("test"), events: client.Events("test"), pods: client.Pods("test")}
-	s := session.Session{ID: "s", Provider: "codex", State: session.StateStarting, Run: session.Run{ID: "run"}}
+	s := session.Session{ID: "s", ResourceKey: "creation", Provider: "codex", State: session.StateStarting, Run: session.Run{ID: "run"}}
 	if _, err := r.Ensure(t.Context(), s); err != nil {
 		t.Fatal(err)
 	}

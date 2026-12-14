@@ -22,14 +22,13 @@ func setup(t *testing.T) (*Metrics, *testdb.Services, session.APIStore) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { raw.Close() })
-	m := New(func() int { return 3 })
+	m := ForRole("api", nil)
 	store := raw
 	store.OnOperation = m.Storage
 	m.RegisterPopulation(store)
 	service := testdb.Both(store, raw)
 
 	service.Service.OnCreated = m.Created
-	service.Lifecycle.OnTransition = m.Transition
 	return m, service, store
 }
 
@@ -52,7 +51,9 @@ func scrape(t *testing.T, h http.Handler, expected ...string) string {
 func TestLifecycle(t *testing.T) {
 	ctx := t.Context()
 	m, svc, _ := setup(t)
-	handler := m.Handler(http.NotFoundHandler())
+	controller := ForRole("controller", func() int { return 3 })
+	svc.Lifecycle.OnTransition = controller.Transition
+	handler := controller.Handler(http.NotFoundHandler())
 	opts := session.Options{Provider: "claude", Mode: session.ModeInteractive}
 	s, err := svc.Create(ctx, opts, "key")
 	if err != nil {
@@ -86,14 +87,15 @@ func TestLifecycle(t *testing.T) {
 	}
 	refresh()
 	change(session.StateReady, "")
-	m.Reconciled(time.Second, true, true)
-	scrape(t, handler,
+	controller.Reconciled(time.Second, true, true)
+	scrape(t, m.Handler(http.NotFoundHandler()),
 		`agenty_sessions{mode="interactive",provider="claude",state="ready"} 1`,
 		`agenty_sessions_created_total{mode="interactive",provider="claude"} 1`,
+		`agenty_storage_operation_duration_seconds_count{operation="insert"} 2`)
+	scrape(t, handler,
 		`agenty_worker_restarts_total{provider="claude",reason="interrupted"} 1`,
 		`agenty_worker_startup_duration_seconds_count{mode="interactive",provider="claude"} 2`,
 		`agenty_worker_recovery_duration_seconds_count{provider="claude"} 1`,
-		`agenty_storage_operation_duration_seconds_count{operation="insert"} 2`,
 		"agenty_reconcile_queue_depth 3", "agenty_reconcile_errors_total 1", "agenty_reconcile_retries_total 1")
 	change(session.StateRecovering, "Worker interrupted")
 	if err := svc.Restart(ctx, s); err != nil {
@@ -207,7 +209,9 @@ func TestHTTPAndSSE(t *testing.T) {
 }
 
 func TestRecoveryTimerSurvivesControllerChange(t *testing.T) {
-	a, svc, _ := setup(t)
+	_, svc, _ := setup(t)
+	a := ForRole("controller", func() int { return 0 })
+	svc.Lifecycle.OnTransition = a.Transition
 	ctx := t.Context()
 	s, err := svc.Create(ctx, session.Options{Mode: session.ModeInteractive, Provider: "codex"}, "")
 	if err != nil {
@@ -223,7 +227,7 @@ func TestRecoveryTimerSurvivesControllerChange(t *testing.T) {
 	if err = svc.Restart(ctx, s); err != nil {
 		t.Fatal(err)
 	}
-	b := New(func() int { return 0 })
+	b := ForRole("controller", func() int { return 0 })
 	replacement := *svc.Lifecycle
 	replacement.OnTransition = b.Transition
 	s, err = replacement.GetForReconcile(ctx, s.ID)

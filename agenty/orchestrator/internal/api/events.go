@@ -64,28 +64,14 @@ func (u *Updates) Publish(ctx context.Context, svc interface {
 	if len(audience) == 0 {
 		return
 	}
-	// Keep notifications ordered and give a transient read failure a chance
-	// to recover before asking the affected browsers to reload the list.
-	var s session.Summary
-	var err error
-	for _, delay := range []time.Duration{0, 100 * time.Millisecond, 300 * time.Millisecond} {
-		if delay > 0 {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(delay):
-			}
-		}
-		call, cancel := context.WithTimeout(ctx, time.Second)
-		s, err = svc.Summary(call, id)
-		cancel()
-		if err == nil || errors.Is(err, session.ErrNotFound) {
-			break
-		}
-	}
+	// The browser reconnects with a fresh snapshot after a failed lookup.
+	call, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	s, err := svc.Summary(call, id)
 	event := update{"session", s}
 	if errors.Is(err, session.ErrNotFound) {
 		event = update{"removed", id}
+		err = nil
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -93,7 +79,7 @@ func (u *Updates) Publish(ctx context.Context, svc interface {
 		if _, ok := u.listeners[ch]; !ok {
 			continue
 		}
-		if err != nil && !errors.Is(err, session.ErrNotFound) {
+		if err != nil {
 			delete(u.listeners, ch)
 			close(ch)
 			continue

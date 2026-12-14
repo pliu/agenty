@@ -16,9 +16,7 @@ export function setAccount(account) {
   retryPrefix = "agenty.retry." + account + ".";
 }
 function outstanding(id) {
-  const stored = JSON.parse(sessionStorage.getItem(retryPrefix + id));
-  // Recover a single outstanding request from older clients too.
-  return stored?.digest ? { [stored.digest]: stored.key } : stored || {};
+  return JSON.parse(sessionStorage.getItem(retryPrefix + id)) ?? {};
 }
 
 async function prepare(id, text, chooseNew) {

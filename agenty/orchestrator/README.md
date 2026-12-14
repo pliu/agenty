@@ -21,15 +21,15 @@ The [chart](helm/) uses [these defaults](helm/values.yaml). When installing thro
 | `worker.startupTimeout` | Time allowed for worker startup (default `3m`). |
 | `worker.resources.requests`, `worker.resources.limits` | CPU and memory requests and limits for worker pods. |
 
-The [Deployments](helm/templates/deployment.yaml) run the same binary with `--role=api` and `--role=controller`. The API Deployment and Service use the release name for Envoy and worker callbacks. The controller Deployment and its metrics Service add `-controller`. A combined process can use `--role=all` with the Kubernetes permissions and environment settings of both roles.
+The [Deployments](helm/templates/deployment.yaml) run the same binary with `--role=api` and `--role=controller`. The API Deployment and Service use the release name for Envoy and worker callbacks. The controller Deployment and its metrics Service add `-controller`. Each process requires one explicit role.
 
 The [Go API types](api/v1alpha1/agentprofile_types.go) define the profile schema. Run `make generate_crds` from the repository root to rebuild [the CRD](helm/crds/agenty.local_agentprofiles.yaml) and Go deep-copy methods with [controller-gen](https://book.kubebuilder.io/reference/controller-gen.html). CI checks both generated files. Adding profile instances only requires values changes.
 
 [Helm installs CRDs on first install](https://helm.sh/docs/chart_best_practices/custom_resource_definitions/) and leaves them in place on uninstall. Make applies the schema before every release. For direct Helm upgrades, run `kubectl apply --server-side -f agenty/orchestrator/helm/crds` and wait for `kubectl wait --for=condition=Established crd/agentprofiles.agenty.local` first.
 
-**Uninstalling the release** retains the PostgreSQL claim, password Secret and worker session claims. New worker pods have an owner reference to the API Service, so uninstalling the release or replacing that Service removes those pods. Stop workers created by older releases before uninstalling. Reinstall under the same name in the same namespace to recover the sessions. Interactive sessions whose target is still running may restart. Delete sessions before uninstalling to remove their workspaces. Destroying kind resets all in-cluster state.
+**Uninstalling the release** retains the PostgreSQL claim, password Secret and worker session claims. Worker pods have an owner reference to the API Service, so uninstalling the release or replacing that Service removes those pods. Reinstall under the same name in the same namespace to recover the sessions. Interactive sessions whose target is still running may restart. Delete sessions before uninstalling to remove their workspaces. Destroying kind resets all in-cluster state.
 
-The chart installs a single PostgreSQL 17 StatefulSet and generates its password once per release. PostgreSQL owns the state PVC. Coordinators use the internal Service and libpq environment variables. For local development set `DATABASE_URL` to a PostgreSQL URL. Startup initializes the schema. Use a fresh installation for the switch from SQLite. Existing SQLite files are not imported.
+The chart installs a single PostgreSQL 17 StatefulSet and generates its password once per release. PostgreSQL owns the state PVC. Coordinators use the internal Service and libpq environment variables. For local development set `DATABASE_URL` to a PostgreSQL URL. Startup creates the current schema on an empty database and reuses matching schemas on restart. Agenty does not migrate older PostgreSQL or worker SQLite schemas. Use fresh storage after incompatible changes. A kind reset deletes all in-cluster data.
 
 ## Session API
 

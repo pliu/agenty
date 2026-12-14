@@ -122,13 +122,17 @@ func (a *Runtime) Refresh(ctx context.Context, sess session.Session) (*runtime.W
 		return nil, runtime.ErrForeignWorker
 	}
 	verified := sess.ResourceKey != "" && pod.Annotations[resourceKey] == sess.ResourceKey
-	if run := podRun(pod); run == "" || run != sess.Run.ID {
+	run := podRun(pod)
+	if run == "" {
+		return nil, runtime.ErrIdentity
+	}
+	if run != sess.Run.ID {
 		return nil, &runtime.OtherRun{RunID: run, UID: string(pod.UID), Verified: verified, Reader: pod.Labels[readerLabel] == "true"}
 	}
 	if (sess.Reader.ID != "" && sess.Reader.ID == sess.Run.ID) != (pod.Labels[readerLabel] == "true") {
 		return nil, runtime.ErrIdentity
 	}
-	if (sess.Run.WorkerID != "" && !matchingPod(pod, sess)) || (sess.Run.WorkerID == "" && sess.ResourceKey != "" && !verified) {
+	if sess.Run.WorkerID == "" && !verified || sess.Run.WorkerID != "" && string(pod.UID) != sess.Run.WorkerID {
 		return nil, runtime.ErrIdentity
 	}
 	return a.describeWorker(ctx, sess, pod), nil
@@ -279,24 +283,20 @@ func podState(pod *core.Pod) (runtime.WorkerPhase, string) {
 	return runtime.Starting, ""
 }
 
-// Older pods had only the immutable worker environment. Accept it for
-// upgrades, but never accept a conflicting label and environment.
+// The run label must agree with the identity passed to the worker.
 func podRun(pod *core.Pod) string {
-	label := pod.Labels[runLabel]
+	run := pod.Labels[runLabel]
 	for _, c := range pod.Spec.Containers {
 		if c.Name != "worker" {
 			continue
 		}
 		for _, env := range c.Env {
-			if env.Name == "WORKER_RUN_ID" {
-				if label != "" && label != env.Value {
-					return ""
-				}
-				return env.Value
+			if env.Name == "WORKER_RUN_ID" && env.Value == run {
+				return run
 			}
 		}
 	}
-	return label
+	return ""
 }
 
 func matchingPod(pod *core.Pod, sess session.Session) bool {

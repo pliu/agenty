@@ -13,3 +13,11 @@ func TestStartupTimeout(t *testing.T) {
 		}
 	}
 }
+
+func TestRunRequiresSingleRole(t *testing.T) {
+	for _, role := range []string{"", "all", "other"} {
+		if err := run(role); err == nil || err.Error() != "set --role=api or --role=controller" {
+			t.Errorf("run(%q): %v", role, err)
+		}
+	}
+}

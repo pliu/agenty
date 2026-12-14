@@ -253,21 +253,28 @@ func TestUpdatesFetchOncePerChange(t *testing.T) {
 	}
 }
 
-func TestUpdatesRetrySummaryWithoutDisconnect(t *testing.T) {
+func TestFailedSummaryForcesFreshSnapshot(t *testing.T) {
 	updates := Updates{}
 	store := &summaryCounter{fail: 1}
-	ch, closeSub := updates.subscribe()
-	defer closeSub()
-	updates.Publish(t.Context(), session.New(store), "retried")
-	if store.reads != 2 || len(ch) != 1 {
-		t.Fatalf("reads=%d events=%d", store.reads, len(ch))
+	ch, unsubscribe := updates.subscribe()
+	defer unsubscribe()
+	updates.Publish(t.Context(), store, "failed")
+	if store.reads != 1 {
+		t.Fatalf("expected one lookup, got %d", store.reads)
 	}
-	if e := <-ch; e.value.(session.Summary).ID != "retried" {
-		t.Fatal(e)
+	select {
+	case _, open := <-ch:
+		if open {
+			t.Fatal("published a failed lookup")
+		}
+	default:
+		t.Fatal("stream still open after failed lookup")
 	}
-	updates.Publish(t.Context(), session.New(store), "next")
-	if len(ch) != 1 {
-		t.Fatal("lost subscriber")
+	next, closeNext := updates.subscribe()
+	defer closeNext()
+	updates.Publish(t.Context(), store, "next")
+	if len(next) != 1 || (<-next).value.(session.Summary).ID != "next" {
+		t.Fatal("lost update after reconnect")
 	}
 }
 

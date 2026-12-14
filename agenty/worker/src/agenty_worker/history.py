@@ -44,11 +44,17 @@ class History:
             INSERT OR IGNORE INTO stream VALUES (1, 0);
             CREATE TABLE IF NOT EXISTS turns (
                 id INTEGER PRIMARY KEY,
+                run_id TEXT NOT NULL DEFAULT '',
+                request_key TEXT,
                 prompt TEXT NOT NULL,
+                failure TEXT,
+                partial TEXT,
                 reply TEXT NOT NULL DEFAULT '',
                 status TEXT NOT NULL DEFAULT 'running',
                 started_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
             );
+            CREATE UNIQUE INDEX IF NOT EXISTS turns_key ON turns(request_key);
+            CREATE INDEX IF NOT EXISTS turns_run ON turns(run_id);
             CREATE TABLE IF NOT EXISTS requests (
                 id TEXT PRIMARY KEY,
                 turn_id INTEGER,
@@ -58,17 +64,6 @@ class History:
                 response TEXT
             );
         """)
-        columns = {row["name"] for row in self.db.execute("PRAGMA table_info(turns)")}
-        if "run_id" not in columns:
-            self.db.execute("ALTER TABLE turns ADD COLUMN run_id TEXT NOT NULL DEFAULT ''")
-        if "request_key" not in columns:
-            self.db.execute("ALTER TABLE turns ADD COLUMN request_key TEXT")
-        if "failure" not in columns:
-            self.db.execute("ALTER TABLE turns ADD COLUMN failure TEXT")
-        if "partial" not in columns:
-            self.db.execute("ALTER TABLE turns ADD COLUMN partial TEXT")
-        self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS turns_key ON turns(request_key)")
-        self.db.execute("CREATE INDEX IF NOT EXISTS turns_run ON turns(run_id)")
         with self.db:
             self.db.execute("UPDATE turns SET status = 'interrupted', partial = NULLIF(reply, ''), reply = '' WHERE status = 'running'")
             self.db.execute("UPDATE requests SET status = 'cancelled' WHERE status = 'pending'")

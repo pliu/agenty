@@ -186,24 +186,21 @@ func TestCancelledDispatch(t *testing.T) {
 	}
 }
 
-func TestShardMigrationMatchesGo(t *testing.T) {
+func TestShardAssignmentAndFencesSurviveReopen(t *testing.T) {
 	ctx := t.Context()
 	dsn := testdb.URL(t)
-	svc, db := testSessions(t, dsn)
+	svc, _ := testSessions(t, dsn)
 	s, err := svc.Create(ctx, session.Options{Mode: session.ModeInteractive}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.db.ExecContext(ctx, "ALTER TABLE sessions ALTER COLUMN shard_id DROP NOT NULL; UPDATE sessions SET shard_id=NULL"); err != nil {
-		t.Fatal(err)
-	}
-	_, migrated := testSessions(t, dsn)
+	_, reopened := testSessions(t, dsn)
 	var count int
-	if err := migrated.db.QueryRowContext(ctx, "SELECT count(*) FROM shard_fences").Scan(&count); err != nil || count != session.ShardCount {
+	if err := reopened.db.QueryRowContext(ctx, "SELECT count(*) FROM shard_fences").Scan(&count); err != nil || count != session.ShardCount {
 		t.Fatal(count, err)
 	}
 	var shard int
-	if err = migrated.db.QueryRowContext(ctx, "SELECT shard_id FROM sessions WHERE id=$1", s.ID).Scan(&shard); err != nil || shard != session.Shard(s.ID) {
+	if err = reopened.db.QueryRowContext(ctx, "SELECT shard_id FROM sessions WHERE id=$1", s.ID).Scan(&shard); err != nil || shard != session.Shard(s.ID) {
 		t.Fatal(shard, err)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/controller"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/storage/postgres"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/testdb"
@@ -329,8 +330,14 @@ func TestInteractiveWorkerExitObservations(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			tc.pod.ObjectMeta = metav1.ObjectMeta{Annotations: map[string]string{resourceKey: s.ResourceKey}, Name: podName(s.ID), Namespace: "agenty", Labels: map[string]string{managedLabel: s.ID, runLabel: s.Run.ID}, UID: "worker-1"}
-			client := fake.NewSimpleClientset(&tc.pod).CoreV1()
+			builder := Runtime{config: Config{Namespace: "agenty"}}
+			pod, err := builder.workerPod(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pod.UID = "worker-1"
+			pod.Status = tc.pod.Status
+			client := fake.NewSimpleClientset(pod).CoreV1()
 			workers := &Runtime{
 				config:   Config{Namespace: "agenty"},
 				pods:     client.Pods("agenty"),
@@ -365,6 +372,30 @@ func (h *runHistory) FinishedWorker(_ context.Context, _, run, uid string, _ boo
 func (h *runHistory) SaveObservation(_ context.Context, s session.Session, _ session.Observation) (bool, error) {
 	h.saved = s
 	return true, nil
+}
+
+func TestWorkerRequiresMatchingRunLabel(t *testing.T) {
+	s := session.Session{ID: "s", ResourceKey: "key", Provider: "codex", Run: session.Run{ID: "run", WorkerID: "uid"}}
+	rt := &Runtime{config: Config{Namespace: "test"}}
+	for _, label := range []string{"", "wrong"} {
+		pod, err := rt.workerPod(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pod.UID = "uid"
+		if label == "" {
+			delete(pod.Labels, runLabel)
+		} else {
+			pod.Labels[runLabel] = label
+		}
+		rt.pods = fake.NewSimpleClientset(pod).CoreV1().Pods("test")
+		if matchingPod(pod, s) {
+			t.Fatalf("cache accepted run label %q", label)
+		}
+		if _, err := rt.Refresh(t.Context(), s); !errors.Is(err, runtime.ErrIdentity) {
+			t.Fatalf("run label %q: %v", label, err)
+		}
+	}
 }
 
 func TestRunIdentityAndObsoleteCleanup(t *testing.T) {

@@ -101,7 +101,7 @@ Stopped sessions with a recorded claim UID advertise `history_available`. A hist
 ## Consistency and streaming
 
 - A session update and the associated run change commit together. A stale revision cannot overwrite a newer stop or delete request.
-- Kubernetes resource names are reusable. The runtime checks session and run labels plus recorded UIDs, applies UID preconditions to deletes, and rejects a missing or replaced session volume on restart.
+- Kubernetes resource names are reusable. The runtime requires the run label to match `WORKER_RUN_ID`, checks the session label and recorded UIDs, applies UID preconditions to deletes, and rejects a missing or replaced session volume on restart.
 - The coordinator sends `Agenty-Worker-UID` to guard against a recycled pod IP. A mismatched worker rejects the request. On a one-shot routing conflict the controller reads the pod directly from Kubernetes. A corrected address is eligible only for the same verified run and UID. For a finished run, the recorded UID must match. If creation returned too late to save a UID, the controller checks the preallocated creation marker on the resource and the run label. Deletion retains cleanup identities, including the finished runs and their pod UIDs, for ten minutes so a later owner can remove late pods and claims. Unknown identities require operator intervention. Client authentication is separate from this routing check.
 - The browser subscribes separately to [session updates](../orchestrator/README.md#session-api) and the selected [worker's conversation stream](../worker/README.md#stream-a-conversation). This lets the sidebar stay live while workers come and go.
 
