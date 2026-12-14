@@ -55,9 +55,9 @@ func (s measuredStore) Summary(ctx context.Context, id string) (result session.S
 	return s.raw.Summary(ctx, id)
 }
 
-func (s measuredStore) ListBound(ctx context.Context, binding session.Binding) (result []session.Summary, err error) {
+func (s measuredStore) ListBound(ctx context.Context, issuer, subject string, profiles []string) (result []session.Summary, err error) {
 	defer s.observe("list_bound", time.Now(), &err)
-	return s.raw.ListBound(ctx, binding)
+	return s.raw.ListBound(ctx, issuer, subject, profiles)
 }
 
 func (s measuredStore) List(ctx context.Context, states ...string) (result []session.Summary, err error) {

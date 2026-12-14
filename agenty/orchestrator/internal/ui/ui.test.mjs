@@ -11,11 +11,11 @@ test("the UI sends the selected profile without permission overrides", async t =
     assert.equal(path, "/api/sessions");
     assert.equal(options.method, "POST");
     assert.deepEqual(JSON.parse(options.body), {
-      profile: "interactive-developer", provider: "codex", model: "example",
+      profile: "team-a", provider: "codex", model: "example",
     });
     return Response.json({ id: "new" });
   });
-  const session = await create({ profile: "interactive-developer", provider: "codex", model: "example", mode: "one-shot", policy: "bypass" });
+  const session = await create({ profile: "team-a", provider: "codex", model: "example", mode: "one-shot", policy: "bypass" });
   assert.equal(session.id, "new");
 });
 
@@ -229,9 +229,11 @@ test("a closed list stream is replaced while a connecting stream is left alone",
   assert.equal(scheduled.length, 1);
   scheduled[0]();
   instances[1].snapshot({ data: "[]" });
+  instances[0].profiles({ data: '[{"id":"expired"}]' });
+  instances[1].profiles({ data: "[]" });
   listener.close();
   instances[1].onerror();
-  assert.deepEqual(updates, ["snapshot"]);
+  assert.deepEqual(updates, ["snapshot", "profiles"]);
   assert.equal(scheduled.length, 1);
 });
 

@@ -325,7 +325,7 @@ func TestHistoryIsReadOnlyAndNeverReplacesRun(t *testing.T) {
 }
 
 func TestStreamRequiresReadySubscription(t *testing.T) {
-	app := App{Updates: &Updates{}, Runtime: runtime.StoredDirectory{Synced: func() bool { return false }}}
+	app := App{Profiles: testProfiles(), Updates: &Updates{}, Runtime: runtime.StoredDirectory{Synced: func() bool { return false }}}
 	w := httptest.NewRecorder()
 	app.private().ServeHTTP(w, httptest.NewRequest("GET", "/api/sessions/events", nil))
 	if w.Code != 503 {

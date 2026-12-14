@@ -1,4 +1,5 @@
-{{- $name := .Release.Name }}
+{{- range $name := list .Release.Name (printf "%s-api" .Release.Name) }}
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
@@ -10,4 +11,5 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ $name }}
-    namespace: {{ .Release.Namespace }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}

@@ -37,7 +37,7 @@ export function updateControls() {
   const runStatus = session?.mode === "one-shot" && session.run?.status;
   const status = idle && runStatus ? "Last run " + runStatus.replaceAll("_", " ") : session?.state;
   element("status").textContent = session
-    ? [provider, session.model, mode, policy, status, sessionCost(session), session.reason].filter(Boolean).join(" · ")
+    ? [session.profile, provider, session.model, mode, policy, status, sessionCost(session), session.reason].filter(Boolean).join(" · ")
     : "";
   element("history").hidden = session?.state !== "stopped" || !session.run?.id;
   element("start").hidden = !session || idle || !restartable;

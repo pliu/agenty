@@ -22,7 +22,7 @@ spec:
       {{- if $controller }}
       serviceAccountName: {{ $name }}
       {{- else }}
-      automountServiceAccountToken: false
+      serviceAccountName: {{ $name }}-api
       {{- end }}
       securityContext:
         runAsNonRoot: true
@@ -48,6 +48,10 @@ spec:
             - name: http
               containerPort: 8080
           env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
             {{- if not $controller }}
             {{- $auth := .Values.auth }}
             - name: AGENTY_PUBLIC_URL
@@ -56,13 +60,8 @@ spec:
               value: {{ $auth.clientID | quote }}
             - name: OIDC_REQUEST_GROUPS
               value: {{ $auth.requestGroups | quote }}
-            {{- range $group := $auth.interactiveGroups }}
-            {{- if or (empty $group) (contains "," $group) }}
-            {{- fail "auth.interactiveGroups must contain nonempty group names without commas" }}
-            {{- end }}
-            {{- end }}
-            - name: INTERACTIVE_GROUPS
-              value: {{ join "," $auth.interactiveGroups | quote }}
+            - name: DEFAULT_PROFILE
+              value: {{ .Values.defaultProfile | quote }}
             {{- with $auth.localDexURL }}
             - name: LOCAL_DEX_URL
               value: {{ . | quote }}
@@ -109,10 +108,6 @@ spec:
               value: {{ $name | quote }}
             - name: COORDINATOR_SERVICE
               value: {{ $name | quote }}
-            - name: POD_NAMESPACE
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.namespace
             - name: WORKER_STORAGE
               value: {{ .Values.worker.storageSize | quote }}
             - name: WORKER_STARTUP_TIMEOUT

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/auth"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/profile"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 )
@@ -42,11 +43,17 @@ func requestError(w http.ResponseWriter, err error) {
 
 func (a *App) visible(r *http.Request) ([]session.Summary, error) {
 	user := auth.Current(r)
-	if !a.Profile.Allows(user) {
+	profiles := currentProfiles(r)
+	allowed := profiles.Allowed(user)
+	if len(allowed) == 0 {
 		return []session.Summary{}, nil
 	}
-	items, err := a.Sessions.ListBound(r.Context(), a.Profile.Binding(user))
-	return slices.DeleteFunc(items, func(s session.Summary) bool { return !a.Profile.Visible(user, s) }), err
+	ids := make([]string, len(allowed))
+	for i, p := range allowed {
+		ids[i] = p.ID
+	}
+	items, err := a.Sessions.ListBound(r.Context(), user.Issuer, user.Subject, ids)
+	return slices.DeleteFunc(items, func(s session.Summary) bool { return !profiles.Visible(user, s) }), err
 }
 
 func (a *App) list(w http.ResponseWriter, r *http.Request) {
@@ -71,11 +78,16 @@ func (a *App) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := auth.Current(r)
-	if !a.Profile.Allows(user) {
+	p, ok := currentProfiles(r).Lookup(input.Profile)
+	if !ok {
+		http.Error(w, "Unknown profile", http.StatusBadRequest)
+		return
+	}
+	if !profile.Allows(p, user) {
 		http.Error(w, "No permission to launch this profile", 403)
 		return
 	}
-	if !a.Profile.Apply(user, input.Profile, &input.Options) {
+	if !profile.Apply(p, user, &input.Options) {
 		http.Error(w, "Invalid profile or incompatible launch options", 400)
 		return
 	}

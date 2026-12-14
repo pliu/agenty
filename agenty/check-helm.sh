@@ -17,3 +17,16 @@ check_chart agenty/orchestrator/helm \
     --set-string auth.localDexURL=http://dex.dex.svc:5556/agenty-idp \
     --set-string auth.existingSecret=dex-client-agenty \
     --set-string worker.claudeAPIKey=fixture
+
+# An overlay can add profiles without replacing the chart default.
+set -- fixture agenty/orchestrator/helm --include-crds \
+    --set-string auth.issuer=https://login.example.org \
+    --set-string auth.existingSecret=agenty-oidc \
+    --set-string profiles.second.displayName=Second
+rendered=$(helm template "$@" --set-string 'profiles.second.allowedGroups[0]=team-a')
+test "$(printf '%s\n' "$rendered" | grep -c '^kind: AgentProfile$')" -eq 2
+printf '%s\n' "$rendered" | grep -q '^kind: CustomResourceDefinition$'
+if helm template "$@" >/dev/null 2>&1; then
+    echo "Expected Helm to reject a profile without allowedGroups" >&2
+    exit 1
+fi

@@ -4,7 +4,7 @@ Start with the [architecture](ARCHITECTURE.md) for request flow, persistence and
 
 ## Coordinator
 
-[main.go](../orchestrator/main.go) opens PostgreSQL, selects the requested roles and starts HTTP. [pool.go](../orchestrator/pool.go) creates and drains the watch, queue and subscriptions for each controller assignment. The coordinator is one Go module with internal packages.
+[main.go](../orchestrator/main.go) opens PostgreSQL, selects the requested roles and starts HTTP. [pool.go](../orchestrator/pool.go) creates and drains the watch, queue and subscriptions for each controller assignment. The coordinator is one Go module.
 
 | Package | Responsibility |
 | --- | --- |
@@ -20,11 +20,13 @@ Start with the [architecture](ARCHITECTURE.md) for request flow, persistence and
 | [provider](../orchestrator/internal/provider) | Public provider identities and enabled catalog, independent of pod configuration. |
 | [pricing](../orchestrator/internal/pricing) | Converts provider estimates and token counts into session cost updates. |
 | [auth](../orchestrator/internal/auth) | OIDC login, browser sessions, request authentication and stream revocation. |
-| [profile](../orchestrator/internal/profile) | Launch eligibility, permission settings and visibility for the [interactive profile](AUTH.md). |
+| [api/v1alpha1](../orchestrator/api/v1alpha1) | Kubernetes resource types and validation markers. Run `make generate_crds` after editing the types. |
+| [profile/kubernetes](../orchestrator/internal/profile/kubernetes) | Typed Kubernetes client, initial profile list, watch and recovery. |
+| [profile](../orchestrator/internal/profile) | Read-only profile snapshots, launch eligibility, session visibility and public descriptions for [agent profiles](AUTH.md#managing-agent-profiles). |
 | [api](../orchestrator/internal/api) | Public routes, request validation, session responses, run submission and session SSE. Resolves worker addresses from committed session data. |
 | [ui](../orchestrator/internal/ui) | Static assets embedded at compile time. Rebuild the coordinator after editing them. |
 
-Session state belongs in `session`. Keep Kubernetes types in `runtime/kubernetes` and SQL in `storage/postgres`. A runtime reports what it observes. The controller decides how a session changes in response.
+Session state belongs in `session`. Keep worker pod and PVC types in `runtime/kubernetes` and SQL in `storage/postgres`. A runtime reports what it observes. The controller decides how a session changes in response.
 
 ## Worker
 

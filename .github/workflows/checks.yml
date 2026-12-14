@@ -31,6 +31,11 @@ jobs:
         with:
           go-version-file: agenty/orchestrator/go.mod
           cache-dependency-path: agenty/orchestrator/go.sum
+      - name: Check generated Kubernetes API files
+        run: |
+          go generate ./api/...
+          git diff --exit-code -- api helm/crds
+          test -z "$(git ls-files --others --exclude-standard -- api helm/crds)"
       - name: Test controllers, API and persistence
         env:
           AGENTY_TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/postgres?sslmode=disable

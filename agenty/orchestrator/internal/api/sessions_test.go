@@ -75,7 +75,7 @@ func TestSessionEventsSnapshotUpdatesAndRemoval(t *testing.T) {
 	defer cancel()
 	updates := &Updates{}
 	dsn := testdb.URL(t)
-	app := &App{Sessions: session.New(database(t, dsn)), Updates: updates}
+	app := &App{Profiles: testProfiles(), Sessions: session.New(database(t, dsn)), Updates: updates}
 	listener := database(t, dsn)
 	synced := make(chan struct{}, 1)
 	doneListening := make(chan error, 1)
@@ -114,6 +114,7 @@ func TestSessionEventsSnapshotUpdatesAndRemoval(t *testing.T) {
 		}
 	}
 	check("snapshot", "[]")
+	check("profiles", "interactive-developer")
 	other, err := app.Sessions.Create(ctx, session.Options{Binding: binding(issuer, "test2"), Provider: "claude", Title: "private prompt"}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -139,7 +140,7 @@ func TestSessionEventsSnapshotUpdatesAndRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("removed", sess.ID)
-	cancel()
+	app.Profiles.Replace(nil)
 	select {
 	case <-done:
 	case <-time.After(time.Second):

@@ -1,0 +1,85 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.21.0
+  name: agentprofiles.agenty.local
+spec:
+  group: agenty.local
+  names:
+    kind: AgentProfile
+    listKind: AgentProfileList
+    plural: agentprofiles
+    singular: agentprofile
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.displayName
+      name: Display name
+      type: string
+    - jsonPath: .spec.allowedGroups
+      name: Groups
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: AgentProfile defines who can launch and access their own sessions
+          under this name.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              allowedGroups:
+                description: |-
+                  AllowedGroups grants access on any matching OIDC group. An explicit
+                  empty array allows every authenticated user.
+                items:
+                  pattern: \S
+                  type: string
+                type: array
+              displayName:
+                description: DisplayName is the label shown in the profile picker.
+                pattern: \S
+                type: string
+              identity:
+                default: delegated
+                enum:
+                - delegated
+                type: string
+              mode:
+                default: interactive
+                enum:
+                - interactive
+                type: string
+              policy:
+                default: ask
+                enum:
+                - ask
+                type: string
+            required:
+            - allowedGroups
+            - displayName
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}

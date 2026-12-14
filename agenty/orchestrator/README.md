@@ -8,7 +8,8 @@ The [chart](helm/) uses [these defaults](helm/values.yaml). When installing thro
 
 | Helm value | Purpose |
 | --- | --- |
-| `auth` | [OIDC provider, client secret and allowed groups](../docs/AUTH.md) |
+| `auth` | [OIDC provider and client secret](../docs/AUTH.md) |
+| `profiles`, `defaultProfile` | [AgentProfile resources and default launch ID](../docs/AUTH.md#managing-agent-profiles). |
 | `api.replicas`, `controller.replicas` | Scale HTTP traffic and [sharded reconciliation](../docs/SCALING.md) independently. |
 | `image`, `worker.image` | Coordinator and [worker](../worker/README.md) image references. Make sets both to the images it publishes. |
 | `gateway.name`, `gateway.namespace`, `gateway.listener` | Gateway and listener for the public HTTPRoute. |
@@ -20,7 +21,11 @@ The [chart](helm/) uses [these defaults](helm/values.yaml). When installing thro
 | `worker.startupTimeout` | Time allowed for worker startup (default `3m`). |
 | `worker.resources.requests`, `worker.resources.limits` | CPU and memory requests and limits for worker pods. |
 
-The [Deployments](helm/templates/deployment.yaml) run the same binary with `--role=api` and `--role=controller`. The API Deployment and Service use the release name for Envoy and worker callbacks. The controller Deployment and its metrics Service add `-controller`. A combined process can use `--role=all` with the controller Kubernetes identity and the environment settings of both roles.
+The [Deployments](helm/templates/deployment.yaml) run the same binary with `--role=api` and `--role=controller`. The API Deployment and Service use the release name for Envoy and worker callbacks. The controller Deployment and its metrics Service add `-controller`. A combined process can use `--role=all` with the Kubernetes permissions and environment settings of both roles.
+
+The [Go API types](api/v1alpha1/agentprofile_types.go) define the profile schema. Run `make generate_crds` from the repository root to rebuild [the CRD](helm/crds/agenty.local_agentprofiles.yaml) and Go deep-copy methods with [controller-gen](https://book.kubebuilder.io/reference/controller-gen.html). CI checks both generated files. Adding profile instances only requires values changes.
+
+[Helm installs CRDs on first install](https://helm.sh/docs/chart_best_practices/custom_resource_definitions/) and leaves them in place on uninstall. Make applies the schema before every release. For direct Helm upgrades, run `kubectl apply --server-side -f agenty/orchestrator/helm/crds` and wait for `kubectl wait --for=condition=Established crd/agentprofiles.agenty.local` first.
 
 **Uninstalling the release** retains the PostgreSQL claim, password Secret and worker session claims. New worker pods have an owner reference to the API Service, so uninstalling the release or replacing that Service removes those pods. Stop workers created by older releases before uninstalling. Reinstall under the same name in the same namespace to recover the sessions. Interactive sessions whose target is still running may restart. Delete sessions before uninstalling to remove their workspaces. Destroying kind resets all in-cluster state.
 
@@ -36,7 +41,7 @@ Use the [signed-in browser session](../docs/AUTH.md#login-flow) and send the con
 | `GET /api/providers` | List configured provider IDs and display names. Registration does not check credential validity. |
 | `POST /api/sessions` | Create an interactive session with `provider`, optional `profile` (defaults to `interactive-developer`), `model` and `title`. Supply an `Idempotency-Key` to retry session creation. |
 | `GET /api/sessions` | List your visible sessions, titles, modes and statuses. |
-| `GET /api/sessions/events` | Subscribe to server-sent events. Each connection receives a `snapshot` followed by `session` updates and `removed` IDs. |
+| `GET /api/sessions/events` | Subscribe to server-sent events. Each connection receives a `snapshot` and permitted `profiles` followed by `session` updates and `removed` IDs. |
 | `POST /api/sessions/{id}/history` | Request read-only history for a stopped session with a bound PVC. HTTP 202 returns the access deadline in `until`. |
 | `GET /api/sessions/{id}/messages` | Fetch a worker snapshot. After a history request, retry HTTP 503 using `Retry-After` while the reader starts. |
 | `GET /api/sessions/{id}/runs` | List run metadata and outcomes, newest first. |

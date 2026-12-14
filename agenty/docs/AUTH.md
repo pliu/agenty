@@ -1,6 +1,6 @@
 # Authentication and agent profiles
 
-Agenty uses OpenID Connect (OIDC) for human sign-in. The API decides which profiles a person may launch and which sessions they may access. The first profile is `interactive-developer`. It records the signed-in user as the principal for delegated work. **Downstream delegation is still a design.** Workers do not receive user access tokens or automatically inherit access to Kubernetes, Git, logs or other services.
+Agenty uses OpenID Connect (OIDC) for human sign-in. The API decides which profiles a person may launch and which sessions they may access. The default profile is `interactive-developer`. It records the signed-in user as the principal for delegated work. **Downstream delegation is still a design.** Workers do not receive user access tokens or automatically inherit access to Kubernetes, Git, logs or other services.
 
 ## Local sign-in
 
@@ -10,11 +10,45 @@ Use the loopback origin printed by Make consistently. The hostname and port are 
 
 To check isolation, start a session as `test1` and copy its URL. Open a private window, sign in as `test2` and paste the URL. Only `test2`'s sessions should appear. A direct `GET /api/sessions/{id}` for the first session should return 404. Sign back in as `test1` to resume it.
 
+## Managing agent profiles
+
+Each namespaced `agenty.local/v1alpha1` `AgentProfile` has a stable ID (`metadata.name`) and a display name. Add an entry under `profiles` in [values.yaml](../orchestrator/helm/values.yaml) or save a separate overlay such as `profiles.yaml`. Helm merges the map with the default `interactive-developer` entry.
+
+```yaml
+profiles:
+  team-a:
+    displayName: Team A developer
+    allowedGroups: [team-a]
+```
+
+Run `make coordinator_upgrade AGENTY_PROFILE_VALUES=profiles.yaml` from the repository root. Pass the overlay on subsequent installs and upgrades to keep these Helm-managed profiles. With local Dex, `test1` sees both choices and `test2` sees only the default. For external OIDC, profiles can also go in the same file as `auth` under `AGENTY_VALUES`. Move any previous `auth.interactiveGroups` setting to `profiles.interactive-developer.allowedGroups`.
+
+The key becomes `metadata.name` and its contents become `spec`. Supply a nonblank `displayName` and an explicit `allowedGroups` list. Kubernetes defaults `identity`, `mode` and `policy` to `delegated`, `interactive` and `ask`. These are the only supported settings in this API version. The API uses `defaultProfile` for requests without a profile ID. It rejects the request if that profile is missing or inaccessible.
+
+Administrators can also create profiles directly without a Helm release or a pod restart. Use distinct names for resources managed outside Helm.
+
+```sh
+kubectl -n agenty apply -f - <<'EOF'
+apiVersion: agenty.local/v1alpha1
+kind: AgentProfile
+metadata:
+  name: team-b
+spec:
+  displayName: Team B developer
+  allowedGroups: [team-b]
+EOF
+kubectl -n agenty get agentprofiles
+```
+
+Each API replica [lists and watches](https://kubernetes.io/docs/reference/using-api/api-concepts/#efficient-detection-of-changes) all profiles in its namespace. Restrict write access to trusted administrators. The API waits for its first list and watch before becoming ready. A failed sync disables profile access until recovery. Profile changes close live streams so the UI reconnects and refreshes its choices and session list. Changes propagate asynchronously across replicas. OIDC group membership still refreshes at login.
+
+Removing a profile or restricting its groups hides affected sessions and blocks further access through the API. Running workers and session volumes remain in place. Stop workers first if they should also stop running. Restoring the same name restores access for eligible owners, so avoid reusing a name for an unrelated purpose.
+
 ## Launch and access decisions
 
 | Decision | Current rule |
 | --- | --- |
-| Who can launch? | A signed-in person in any group listed in `auth.interactiveGroups`. The default is `developers`. An empty list admits every authenticated user. |
+| Who can launch? | A signed-in person in any group listed in the profile’s `spec.allowedGroups`. The default is `developers`. An empty list admits every authenticated user. |
 | What can they choose? | The profile, an enabled model provider and an optional model and title. The server enforces interactive mode and the `ask` tool policy. |
 | Who owns a session? | The verified issuer and subject (`iss`, `sub`) at creation. Names and group memberships can change. The owner and profile remain fixed when a pod is replaced or a session resumes. |
 | Who can see or control it? | The owner must still qualify for the profile. Sharing a group grants no access to colleagues' sessions. This applies to lists, updates, history, worker messages, decisions, lifecycle controls and deletion. |
@@ -22,7 +56,7 @@ To check isolation, start a session as `test1` and copy its URL. Open a private 
 
 The session table indexes creation keys by owner and profile. Two people can retry the same key independently. List queries are scoped in PostgreSQL. A live subscription checks each update and sends deletion IDs only for sessions it has shown. The API returns 404 for inaccessible IDs before contacting a worker. Owner identifiers stay out of session JSON.
 
-The profile catalog currently exposes only this interactive profile. The coordinator retains the one-shot lifecycle internally. No human profile grants one-shot or bypass access. Pre-auth sessions lack verified owners and remain hidden, including any workers still running. Stop or delete those sessions before upgrading if needed. Agenty never assigns them to the first account to sign in.
+The coordinator retains the one-shot lifecycle internally. No human profile grants one-shot or bypass access. Pre-auth sessions lack verified owners and remain hidden, including any workers still running. Stop or delete those sessions before upgrading if needed. Agenty never assigns them to the first account to sign in.
 
 ## Login flow
 
@@ -45,7 +79,6 @@ auth:
   clientID: agenty
   existingSecret: agenty-oidc
   requestGroups: false
-  interactiveGroups: [developers]
 ```
 
 Set `AGENTY_VALUES` to the file path on each Make installation or upgrade. Configure a dedicated HTTPS origin and matching gateway listener separately. The API uses discovery at the configured issuer. For local kind only, Envoy routes `/agenty-idp` to Dex and the API reaches the token and signing-key endpoints over the internal Dex Service. Only the API deployment reads the OAuth client secret from the environment.

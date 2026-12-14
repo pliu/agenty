@@ -1,0 +1,15 @@
+{{- if hasKey .Values.auth "interactiveGroups" }}
+{{- fail "Move auth.interactiveGroups to profiles.interactive-developer.allowedGroups" }}
+{{- end }}
+{{- range $id, $spec := .Values.profiles }}
+{{- if not (kindIs "slice" $spec.allowedGroups) }}
+{{- fail (printf "profiles.%s.allowedGroups must be an explicit list" $id) }}
+{{- end }}
+---
+apiVersion: agenty.local/v1alpha1
+kind: AgentProfile
+metadata:
+  name: {{ $id | quote }}
+spec:
+  {{- toYaml $spec | nindent 2 }}
+{{- end }}

@@ -1,9 +1,11 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/auth"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/profile"
@@ -15,7 +17,7 @@ import (
 
 type App struct {
 	Auth     *auth.Server
-	Profile  profile.Profile
+	Profiles *profile.Catalog
 	Sessions *session.Service
 	Runtime  runtime.Directory
 	Worker   *worker.Client
@@ -28,8 +30,8 @@ func (a *App) Handler() http.Handler {
 		w.WriteHeader(http.StatusOK)
 	})
 	router.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if !a.Runtime.Ready() {
-			http.Error(w, "Waiting for worker runtime", http.StatusServiceUnavailable)
+		if !a.Runtime.Ready() || a.Profiles.Current() == nil {
+			http.Error(w, "Waiting for worker runtime and profiles", http.StatusServiceUnavailable)
 			return
 		}
 		w.WriteHeader(http.StatusOK)
@@ -56,10 +58,7 @@ func (a *App) private() http.Handler {
 	router := http.NewServeMux()
 	router.HandleFunc("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
 		user := auth.Current(r)
-		profiles := []profile.Profile{}
-		if a.Profile.Allows(user) {
-			profiles = append(profiles, a.Profile)
-		}
+		profiles := currentProfiles(r).Allowed(user)
 		jsonResponse(w, 200, map[string]any{"name": user.Name, "account": fmt.Sprintf("%x", sha256.Sum256([]byte(user.Issuer+"\x00"+user.Subject))), "profiles": profiles})
 	})
 	router.HandleFunc("GET /api/providers", func(w http.ResponseWriter, _ *http.Request) {
@@ -71,7 +70,28 @@ func (a *App) private() http.Handler {
 	protected := a.authorize(a.endpoints())
 	router.Handle("/api/sessions/{id}", protected)
 	router.Handle("/api/sessions/{id}/{rest...}", protected)
-	return router
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		snapshot := a.Profiles.Current()
+		if snapshot == nil {
+			http.Error(w, "Agent profiles temporarily unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		ctx := context.WithValue(r.Context(), profilesKey{}, snapshot)
+		// A reconnect rechecks access and sends fresh sessions and profiles.
+		if strings.HasSuffix(r.URL.Path, "/events") {
+			stream, cancel := context.WithCancel(ctx)
+			defer cancel()
+			defer context.AfterFunc(snapshot.Lifetime(), cancel)()
+			ctx = stream
+		}
+		router.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+type profilesKey struct{}
+
+func currentProfiles(r *http.Request) *profile.Snapshot {
+	return r.Context().Value(profilesKey{}).(*profile.Snapshot)
 }
 
 // Every operation below a session ID, including the worker proxy, must pass
@@ -83,7 +103,7 @@ func (a *App) authorize(next http.Handler) http.Handler {
 			requestError(w, err)
 			return
 		}
-		if !a.Profile.Visible(auth.Current(r), s) {
+		if !currentProfiles(r).Visible(auth.Current(r), s) {
 			requestError(w, session.ErrNotFound)
 			return
 		}

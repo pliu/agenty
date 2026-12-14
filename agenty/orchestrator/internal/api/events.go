@@ -136,7 +136,8 @@ func (a *App) sessionEvents(w http.ResponseWriter, r *http.Request) {
 	for _, s := range items {
 		known[s.ID] = true
 	}
-	if !send("snapshot", items) {
+	profiles := currentProfiles(r)
+	if !send("snapshot", items) || !send("profiles", profiles.Allowed(user)) {
 		return
 	}
 	ticker := time.NewTicker(15 * time.Second)
@@ -150,12 +151,12 @@ func (a *App) sessionEvents(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case event, ok := <-updates:
-			if !ok {
+			if !ok || profiles.Lifetime().Err() != nil {
 				return
 			}
 			switch v := event.value.(type) {
 			case session.Summary:
-				if !a.Profile.Visible(user, v) {
+				if !profiles.Visible(user, v) {
 					continue
 				}
 				known[v.ID] = true

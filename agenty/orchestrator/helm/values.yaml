@@ -42,5 +42,12 @@ auth:
   localDexURL: ""
   existingSecret: ""
   requestGroups: true
-  # Any matching group grants access. An empty list allows all signed-in users.
-  interactiveGroups: [developers]
+
+# Used when an API client omits the profile ID.
+defaultProfile: interactive-developer
+# Each key becomes the name of an AgentProfile in the release namespace.
+# Set allowedGroups to [] to allow all signed-in users.
+profiles:
+  interactive-developer:
+    displayName: Interactive developer
+    allowedGroups: [developers]

@@ -12,7 +12,7 @@ export function watchSessions(onUpdate, onConnection) {
       const delay = Math.min(10000, 500 * 2 ** failures++);
       timer = setTimeout(connect, delay * (0.8 + Math.random() * 0.2));
     };
-    for (const kind of ["snapshot", "session", "removed"]) {
+    for (const kind of ["snapshot", "profiles", "session", "removed"]) {
       source.addEventListener(kind, event => {
         if (source !== events) return;
         onUpdate(kind, JSON.parse(event.data));

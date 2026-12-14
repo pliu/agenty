@@ -21,6 +21,7 @@ import (
 	"github.com/pliu/agenty/agenty/orchestrator/internal/coordination"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/metrics"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/profile"
+	profilekube "github.com/pliu/agenty/agenty/orchestrator/internal/profile/kubernetes"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/provider"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime/kubernetes"
@@ -95,10 +96,12 @@ func run() error {
 	var public http.Handler
 
 	if *role != "controller" {
-		var groups []string
-		if raw := os.Getenv("INTERACTIVE_GROUPS"); raw != "" {
-			groups = strings.Split(raw, ",")
+		source, err := profilekube.New(os.Getenv("POD_NAMESPACE"))
+		if err != nil {
+			return err
 		}
+		profiles := profile.NewCatalog(os.Getenv("DEFAULT_PROFILE"))
+		group.Go(func() { source.Run(ctx, profiles) })
 		login, err := auth.New(ctx, auth.Config{
 			PublicURL: os.Getenv("AGENTY_PUBLIC_URL"), Issuer: os.Getenv("OIDC_ISSUER"), ClientID: os.Getenv("OIDC_CLIENT_ID"),
 			ClientSecret: os.Getenv("OIDC_CLIENT_SECRET"), LocalDexURL: os.Getenv("LOCAL_DEX_URL"),
@@ -123,7 +126,7 @@ func run() error {
 			}
 		})
 		directory := runtime.StoredDirectory{Catalog: provider.Catalog(os.Getenv("CLAUDE_ENABLED") != "false", os.Getenv("CODEX_ENABLED") != "false"), Synced: func() bool { return apiReady.Load() && (*role != "all" || controllerSynced()) }}
-		app := api.App{Auth: login, Profile: profile.Interactive(groups), Sessions: sessions, Runtime: directory, Worker: client, Updates: updates}
+		app := api.App{Auth: login, Profiles: profiles, Sessions: sessions, Runtime: directory, Worker: client, Updates: updates}
 		mux := http.NewServeMux()
 		mux.HandleFunc("POST /internal/turns/{id}", turns.Handler(measured, monitor.Record))
 		mux.Handle("/", app.Handler())

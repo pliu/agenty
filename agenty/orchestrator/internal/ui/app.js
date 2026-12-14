@@ -224,17 +224,21 @@ async function signIn() {
   }
   window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
   window.addEventListener("focus", checkAccount);
-  if (!user.profiles.length) {
-    element("create").hidden = true;
-    element("empty").textContent = "Your account has no agent profiles. Contact your administrator.";
-    return;
+  const emptyMessage = element("empty").textContent;
+  function renderProfiles(profiles) {
+    const picker = element("profile");
+    const selected = picker.value;
+    picker.replaceChildren(...profiles.map(p => new Option(p.name, p.id)));
+    if (profiles.some(p => p.id === selected)) picker.value = selected;
+    element("create").hidden = !profiles.length;
+    element("empty").textContent = profiles.length ? emptyMessage
+      : "Your account has no agent profiles. Contact your administrator.";
   }
-  for (const profile of user.profiles) {
-    element("profile").add(new Option(profile.name, profile.id));
-  }
+  renderProfiles(user.profiles);
   window.addEventListener("hashchange", selectSession);
   selectSession();
   watchSessions((kind, data) => {
+    if (kind === "profiles") return renderProfiles(data);
     updateSessions(kind, data);
     syncSelection();
   }, online => {

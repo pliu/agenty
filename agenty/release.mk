@@ -43,8 +43,16 @@ coordinator_dex_client: check_profile
 	printf '{"apiVersion":"v1","kind":"Secret","metadata":{"name":"dex-client-agenty"},"data":{"client-secret":"%s"}}\n' "$$key" | \
 		$(KUBECTL) -n "$(COORDINATOR_NAMESPACE)" apply --server-side -f -
 
-.PHONY: helm_release
-helm_release: check_profile $(if $(strip $(AGENTY_VALUES)),,coordinator_dex_client)
+.PHONY: generate_crds coordinator_crds helm_release
+generate_crds:
+	cd agenty/orchestrator && go generate ./api/...
+
+# Helm only installs CRDs on the first install. Apply them before upgrades too.
+coordinator_crds: check_profile
+	$(KUBECTL) apply --server-side -f agenty/orchestrator/helm/crds
+	$(KUBECTL) wait --for=condition=Established --timeout=1m crd/agentprofiles.agenty.local
+
+helm_release: coordinator_crds $(if $(strip $(AGENTY_VALUES)),,coordinator_dex_client)
 	@set -eu; \
 	worker="$(WORKER_REF)"; \
 	if [ -z "$$worker" ]; then worker="$$(cat "agenty/.images/$(WORKER_IMAGE)")"; fi; \
@@ -58,12 +66,13 @@ helm_release: check_profile $(if $(strip $(AGENTY_VALUES)),,coordinator_dex_clie
 			--set-string "auth.localDexURL=http://dex.$(DEX_NAMESPACE).svc:5556/agenty-idp" \
 			--set-string auth.existingSecret=dex-client-agenty; \
 	fi; \
+	if [ -n "$(AGENTY_PROFILE_VALUES)" ]; then set -- "$$@" -f "$(AGENTY_PROFILE_VALUES)"; fi; \
 	if [ -s "$(CLAUDE_CREDENTIAL_FILE)" ]; then set -- "$$@" --set-file "worker.claudeAPIKey=$(CLAUDE_CREDENTIAL_FILE)"; fi; \
 	if [ -z "$$CODEX_HOST_DIR" ] || [ ! -f "$$CODEX_HOST_DIR/auth.json" ]; then \
 		if [ ! -s "$(CLAUDE_CREDENTIAL_FILE)" ]; then echo 'Warning: no provider credentials found. The session picker will be empty.' >&2; fi; \
 		set -- "$$@" --set worker.codexEnabled=false; \
 	fi; \
-	helm upgrade --install agenty-coordinator agenty/orchestrator/helm \
+	helm upgrade --install --skip-crds agenty-coordinator agenty/orchestrator/helm \
 		--kubeconfig "$(KIND_KUBECONFIG)" --namespace "$(COORDINATOR_NAMESPACE)" --create-namespace \
 		--set-string "image=$$image" --set-string "worker.image=$$worker" \
 		"$$@" --wait --timeout 3m

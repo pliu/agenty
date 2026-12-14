@@ -3,47 +3,60 @@ package profile
 
 import (
 	"slices"
+	"strings"
 
+	"github.com/pliu/agenty/agenty/orchestrator/api/v1alpha1"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/auth"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 )
 
-type Profile struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Identity      string `json:"identity"`
-	Mode          string `json:"mode"`
-	Policy        string `json:"policy"`
-	allowedGroups []string
+// Description is the public projection. Omit group rules and Kubernetes metadata.
+type Description struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Identity string `json:"identity"`
+	Mode     string `json:"mode"`
+	Policy   string `json:"policy"`
 }
 
-func Interactive(groups []string) Profile {
-	return Profile{ID: "interactive-developer", Name: "Interactive developer", Identity: "delegated",
-		Mode: session.ModeInteractive, Policy: session.PolicyAsk, allowedGroups: groups}
-}
-
-func (p Profile) Allows(u auth.User) bool {
-	if p.ID == "" || u.Issuer == "" || u.Subject == "" {
+// Valid rejects unsupported policies even if the installed CRD is newer
+// than this API replica. Only an explicit empty list grants universal access.
+func Valid(p *v1alpha1.AgentProfile) bool {
+	if p == nil || p.Name == "" || p.DeletionTimestamp != nil {
 		return false
 	}
-	return len(p.allowedGroups) == 0 || slices.ContainsFunc(p.allowedGroups, func(group string) bool {
-		return group != "" && slices.Contains(u.Groups, group)
+	spec := p.Spec
+	if strings.TrimSpace(spec.DisplayName) == "" || spec.Identity != "delegated" ||
+		spec.Mode != session.ModeInteractive || spec.Policy != session.PolicyAsk || spec.AllowedGroups == nil {
+		return false
+	}
+	return !slices.ContainsFunc(spec.AllowedGroups, func(g string) bool { return strings.TrimSpace(g) == "" })
+}
+
+func Allows(p *v1alpha1.AgentProfile, u auth.User) bool {
+	if !Valid(p) || u.Issuer == "" || u.Subject == "" {
+		return false
+	}
+	groups := p.Spec.AllowedGroups
+	return len(groups) == 0 || slices.ContainsFunc(groups, func(group string) bool {
+		return slices.Contains(u.Groups, group)
 	})
 }
 
-func (p Profile) Binding(u auth.User) session.Binding {
-	return session.Binding{Profile: p.ID, Issuer: u.Issuer, Subject: u.Subject}
+func binding(p *v1alpha1.AgentProfile, u auth.User) session.Binding {
+	return session.Binding{Profile: p.Name, Issuer: u.Issuer, Subject: u.Subject}
 }
 
-func (p Profile) Visible(u auth.User, s session.Summary) bool {
-	return p.Allows(u) && s.Binding == p.Binding(u) && s.Mode == p.Mode && s.Policy == p.Policy
+func (s *Snapshot) Visible(u auth.User, item session.Summary) bool {
+	p := s.byID[item.Profile]
+	return Allows(p, u) && item.Binding == binding(p, u) && item.Mode == p.Spec.Mode && item.Policy == p.Spec.Policy
 }
 
 // Apply rejects attempts to override profile-controlled settings.
-func (p Profile) Apply(u auth.User, id string, options *session.Options) bool {
-	if !p.Allows(u) || (id != "" && id != p.ID) || (options.Mode != "" && options.Mode != p.Mode) || (options.Policy != "" && options.Policy != p.Policy) {
+func Apply(p *v1alpha1.AgentProfile, u auth.User, options *session.Options) bool {
+	if !Allows(p, u) || (options.Mode != "" && options.Mode != p.Spec.Mode) || (options.Policy != "" && options.Policy != p.Spec.Policy) {
 		return false
 	}
-	options.Binding, options.Mode, options.Policy = p.Binding(u), p.Mode, p.Policy
+	options.Binding, options.Mode, options.Policy = binding(p, u), p.Spec.Mode, p.Spec.Policy
 	return true
 }

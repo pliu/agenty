@@ -152,8 +152,8 @@ func (s *Store) List(ctx context.Context, states ...string) ([]session.Summary, 
 	return s.list(ctx, "($1::text[] IS NULL OR s.state = ANY($1))", pq.Array(states))
 }
 
-func (s *Store) ListBound(ctx context.Context, b session.Binding) ([]session.Summary, error) {
-	return s.list(ctx, "s.owner_issuer=$1 AND s.owner_subject=$2 AND s.profile_id=$3", b.Issuer, b.Subject, b.Profile)
+func (s *Store) ListBound(ctx context.Context, issuer, subject string, profiles []string) ([]session.Summary, error) {
+	return s.list(ctx, "s.owner_issuer=$1 AND s.owner_subject=$2 AND s.profile_id=ANY($3)", issuer, subject, pq.Array(profiles))
 }
 
 func (s *Store) list(ctx context.Context, condition string, args ...any) ([]session.Summary, error) {

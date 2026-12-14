@@ -35,8 +35,8 @@ func (s *Service) List(ctx context.Context, states ...string) ([]Summary, error)
 	return s.store.List(ctx, states...)
 }
 
-func (s *Service) ListBound(ctx context.Context, binding Binding) ([]Summary, error) {
-	return s.store.ListBound(ctx, binding)
+func (s *Service) ListBound(ctx context.Context, issuer, subject string, profiles []string) ([]Summary, error) {
+	return s.store.ListBound(ctx, issuer, subject, profiles)
 }
 
 func (s *Service) Runs(ctx context.Context, id string) ([]RunSummary, error) {

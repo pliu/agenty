@@ -15,6 +15,7 @@ flowchart LR
     API <-->|sessions and notifications| DB[(PostgreSQL)]
     Controller[Controller replicas] <-->|assigned sessions| DB
     Controller <-->|leases, pod watches and PVCs| K8s[Kubernetes API]
+    API -->|list and watch AgentProfiles| K8s
     API <-->|HTTP and SSE over pod IP| Worker
     Worker -->|turn measurements| API
     Controller -->|one-shot dispatch| Worker
@@ -106,6 +107,6 @@ A history request records a temporary reader identity. The controller verifies t
 
 ## Deployment boundaries
 
-Only controller pods use the [Role](../orchestrator/helm/templates/role.yaml) for pods, claims and Leases in their namespace. They can also read the release Service for worker ownership and list events to diagnose credential mount failures. API and worker pods have service account token mounting disabled. The local runtime sets `WORKER_ALLOW_UNAUTHENTICATED=true` and relies on a trusted cluster network.
+Only controller pods use the [Role](../orchestrator/helm/templates/role.yaml) for pods, claims and Leases in their namespace. They can also read the release Service for worker ownership and list events to diagnose credential mount failures. API pods use a separate [namespaced Role](https://kubernetes.io/docs/reference/access-authn-authz/rbac/#role-and-clusterrole) to list and watch AgentProfiles. Worker pods have service account token mounting disabled. The local runtime sets `WORKER_ALLOW_UNAUTHENTICATED=true` and relies on a trusted cluster network.
 
 The provider registry selects the [credential setup](../README.md#credentials) when building a worker pod. The authenticated provider catalog exposes only IDs and display names.

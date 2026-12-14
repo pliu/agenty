@@ -2,6 +2,8 @@
 
 The [chart](../orchestrator/README.md#helm-configuration) runs two API pods and two controller pods by default. Scale the API for HTTP traffic and concurrent streams. Scale controllers for worker startup, recovery and lifecycle work. The bundled PostgreSQL instance is a single point of failure. Increasing replicas also increases connection demand.
 
+Each API replica maintains one [profile watch](AUTH.md#managing-agent-profiles) for its namespace. Authorization reads the local snapshot. The number of watches scales with API replicas, independently of the number of sessions.
+
 ## Shard assignment and failover
 
 Each session has one stable shard, the first byte of SHA-256 of its ID modulo 16. The database records the shard and both worker pods and PVCs carry `agenty.local/shard`. Changing the replica count leaves session assignments and running workers intact. Changing the shard count requires migrating labels and rows.
