@@ -99,3 +99,57 @@ type CostUpdate struct {
 	Cumulative bool
 	Partial    bool
 }
+
+// RunSummary is a read-only projection. It cannot be used for lifecycle writes.
+type RunSummary struct {
+	ID         string    `json:"id"`
+	Status     RunStatus `json:"status"`
+	StartedAt  string    `json:"started_at"`
+	FinishedAt string    `json:"finished_at,omitempty"`
+	TurnID     int64     `json:"turn_id,omitempty"`
+}
+
+func (s Run) Summary() RunSummary {
+	return RunSummary{
+		ID:         s.ID,
+		Status:     s.Status,
+		StartedAt:  s.StartedAt,
+		FinishedAt: s.FinishedAt,
+		TurnID:     s.TurnID,
+	}
+}
+
+// Summary is a read-only projection. It cannot be used for lifecycle writes.
+type Summary struct {
+	EstimatedCostUSD *float64   `json:"estimated_cost_usd"`
+	CostPartial      bool       `json:"cost_partial"`
+	ID               string     `json:"id"`
+	Provider         string     `json:"provider"`
+	Model            string     `json:"model,omitempty"`
+	State            string     `json:"state"`
+	DesiredState     string     `json:"desired_state"`
+	Reason           string     `json:"reason,omitempty"`
+	CreatedAt        string     `json:"created_at"`
+	Policy           string     `json:"policy"`
+	Mode             string     `json:"mode"`
+	Title            string     `json:"title,omitempty"`
+	Run              RunSummary `json:"run,omitzero"`
+}
+
+func (s Session) Summary() Summary {
+	return Summary{
+		EstimatedCostUSD: s.EstimatedCostUSD,
+		CostPartial:      s.CostPartial,
+		ID:               s.ID,
+		Provider:         s.Provider,
+		Model:            s.Model,
+		State:            s.State,
+		DesiredState:     s.DesiredState,
+		Reason:           s.Reason,
+		CreatedAt:        s.CreatedAt,
+		Policy:           s.Policy,
+		Mode:             s.Mode,
+		Title:            s.Title,
+		Run:              s.Run.Summary(),
+	}
+}

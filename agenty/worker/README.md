@@ -48,10 +48,12 @@ Keep this endpoint internal. Standalone workers require `WORKER_TOKEN` unless `W
 | `GET /session` | Returns the selected provider and current state |
 | `GET /events` | Server-sent events. Open with `?after=<cursor>` and reconnect with `Last-Event-ID` |
 | `GET /messages` | Returns `messages`, approval and question `requests`, and the snapshot's `through_event_id` |
-| `POST /messages` | Starts a turn with `{"text":"..."}` and returns its `turn_id`. Returns `409` while a turn is active |
+| `POST /messages` | Starts a turn with `{"text":"..."}` and returns its `turn_id`. Returns `409` while a turn is active and `413` for JSON bodies over 1 MiB |
 | `GET /requests` | Lists pending approvals and questions |
 | `POST /requests/{id}` | Replies with `{"allow":true}` or `{"answers":{"<question id>":["<answer>"]}}` |
-| `POST /interrupt` | Interrupts the active turn |
+| `POST /interrupt` | Send `{"run_id":"…","turn_id":7}` for the visible turn. A stale target returns 409. Standalone workers without a run ID accept just `turn_id`. |
+
+For interactive prompts, set a unique `Idempotency-Key` of up to 128 bytes per intended turn. Retrying the same key and text returns the original turn ID, including after a restart. Different text with the same key returns 409. The optional `Agenty-Run-ID` header prevents delivery of new work to a replacement run.
 
 A one-shot worker waits up to 90 seconds for its first prompt. The coordinator reports a delivery failure if the worker exits idle with a pending prompt. For coordinator retries, see [one-shot dispatch](../docs/ARCHITECTURE.md#one-shot-dispatch).
 
@@ -65,4 +67,4 @@ A one-shot worker waits up to 90 seconds for its first prompt. The coordinator r
 
 For standalone persistence, mount a writable volume and set `WORKER_HISTORY_PATH` to a file inside it, such as `/state/history.sqlite3`. Use one worker per database. To resume the provider conversation, also preserve its files under `WORKER_STATE_DIR`.
 
-The worker saves prompts and approval responses immediately. It batches streamed text for up to 200 ms or 64 chunks. Snapshots, completion and shutdown flush pending text. See [restart behavior](../docs/ARCHITECTURE.md#what-survives-a-restart) for the lifetime of each kind of state.
+The worker saves prompts, interactive retry keys and approval responses immediately. The transcript stores a safe `failure` category for failed turns and keeps incomplete output in `partial_text` when there is no final answer. The browser displays terminal notices and final responses. Event IDs may jump on restart so that stale clients reload their snapshots. It batches streamed text for up to 200 ms or 64 chunks. Snapshots, completion and shutdown flush pending text. See [restart behavior](../docs/ARCHITECTURE.md#what-survives-a-restart) for the lifetime of each kind of state.

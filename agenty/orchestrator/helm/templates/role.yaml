@@ -5,6 +5,13 @@ metadata:
   name: {{ $name }}
 rules:
   - apiGroups: [""]
+    resources: ["services"]
+    resourceNames: [{{ $name | quote }}]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["list"]
+  - apiGroups: [""]
     resources: ["pods"]
     verbs: ["create", "get", "list", "watch", "delete"]
   - apiGroups: [""]

@@ -1,0 +1,91 @@
+package kubernetes
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pliu/agenty/agenty/orchestrator/internal/controller"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
+	core "k8s.io/api/core/v1"
+	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/tools/cache"
+)
+
+type readinessStore struct {
+	session.Store
+	current session.Session
+}
+
+func (s *readinessStore) CompareAndSwap(_ context.Context, n session.Session) (bool, error) {
+	if n.Revision != s.current.Revision {
+		return false, nil
+	}
+	n.Revision++
+	s.current = n
+	return true, nil
+}
+
+func TestStaleReadinessNeverDeletesHealthyWorker(t *testing.T) {
+	for _, state := range []string{"starting", "ready"} {
+		t.Run(state, func(t *testing.T) {
+			s := session.Session{ID: "s", Mode: "interactive", DesiredState: "running", State: state, Provider: "codex", Run: session.Run{ID: "r", WorkerID: "uid", StartedAt: time.Now().Add(-5 * time.Minute).Format(time.RFC3339Nano)}}
+			rt := &Runtime{config: Config{Namespace: "test"}, informer: cache.NewSharedIndexInformer(&cache.ListWatch{}, &core.Pod{}, 0, cache.Indexers{})}
+			p, err := rt.workerPod(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.UID = "uid"
+			p.Status.Conditions = []core.PodCondition{{Type: core.PodReady, Status: core.ConditionFalse, LastTransitionTime: meta.NewTime(time.Now().Add(-time.Minute))}}
+			if err := rt.informer.GetStore().Add(p.DeepCopy()); err != nil {
+				t.Fatal(err)
+			}
+			p.Status.Conditions[0].Status = core.ConditionTrue
+			p.Status.Phase = core.PodRunning
+			p.Status.PodIP = "10.0.0.2"
+			rt.pods = fake.NewSimpleClientset(p).CoreV1().Pods("test")
+			store := &readinessStore{current: s}
+			r := controller.Reconciler{Sessions: session.New(store), Runtime: rt}
+			for range 2 {
+				if err := r.Reconcile(t.Context(), store.current); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err = rt.pods.Get(t.Context(), p.Name, meta.GetOptions{})
+			if err != nil {
+				t.Errorf("live pod ready; DB state=%s reason=%q; post-reconcile lookup=%v", store.current.State, store.current.Reason, err)
+			}
+		})
+	}
+}
+
+func TestWorkerOwnershipAndCredentialDiagnostic(t *testing.T) {
+	svc := &core.Service{ObjectMeta: meta.ObjectMeta{Name: "app", Namespace: "test", UID: "owner"}}
+	event := &core.Event{ObjectMeta: meta.ObjectMeta{Name: "mount", Namespace: "test"}, InvolvedObject: core.ObjectReference{UID: "pod"}, Reason: "FailedMount", Message: "MountVolume.SetUp failed for volume \"codex-auth\": hostPath type check failed"}
+	client := fake.NewSimpleClientset(svc, event).CoreV1()
+	r := &Runtime{config: Config{Namespace: "test", CoordinatorService: "app"}, services: client.Services("test"), events: client.Events("test"), pods: client.Pods("test")}
+	s := session.Session{ID: "s", Provider: "codex", State: session.StateStarting, Run: session.Run{ID: "run"}}
+	if _, err := r.Ensure(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	p, err := r.pods.Get(t.Context(), podName(s.ID), meta.GetOptions{})
+	if err != nil || len(p.OwnerReferences) != 1 || p.OwnerReferences[0].UID != "owner" {
+		t.Fatal(err, p)
+	}
+	p.UID = "other"
+	p.Spec.NodeName = "worker"
+	p.Status.Phase = core.PodPending
+	if r.missingCredential(t.Context(), s, p) {
+		t.Fatal("different pod's mount error")
+	}
+	p.UID = "pod"
+	if _, err := r.pods.Update(t.Context(), p, meta.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	w, err := r.Refresh(t.Context(), s)
+	if err != nil || w.State != session.StateFailed || !strings.Contains(w.Reason, "auth.json") {
+		t.Fatal(w, err)
+	}
+}

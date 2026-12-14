@@ -1,15 +1,17 @@
 import asyncio
+from io import BytesIO
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from aiohttp import web
-from aiohttp.test_utils import make_mocked_request
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from claude_agent_sdk import ResultMessage
 
 from agenty_worker.history import History
-from agenty_worker.server import create_app
+from agenty_worker.server import MAX_KEY_BYTES, create_app
 from agenty_worker.worker import AgentRejected, TurnConflict, Worker
 
 
@@ -17,9 +19,40 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         state = TemporaryDirectory()
         self.addCleanup(state.cleanup)
+        self.state_path = state.name
         self.history = History(Path(state.name) / "history.sqlite3")
         self.addCleanup(self.history.close)
         self.worker = Worker("claude", None, self.history)
+
+    def test_policy_contract(self):
+        fixture = Path(__file__).resolve().parents[2] / "contracts" / "worker.json"
+        contract = json.loads(fixture.read_text())
+        self.assertEqual(contract["max_key_bytes"], MAX_KEY_BYTES)
+        for entry in contract["policies"]:
+            opts = {"one_shot": entry["mode"] == "one-shot", "policy": entry["policy"] or None}
+            with self.subTest(entry=entry):
+                if entry["expected"]:
+                    self.assertEqual(Worker("codex", None, self.history, **opts).policy, entry["expected"])
+                else:
+                    with self.assertRaises(ValueError):
+                        Worker("codex", None, self.history, **opts)
+
+    async def test_prompt_body_limit(self):
+        fixture = Path(__file__).resolve().parents[2] / "contracts" / "worker.json"
+        limit = json.loads(fixture.read_text())["max_prompt_bytes"]
+        text = "x" * (limit - len('{"text":""}'))
+        body = ('{"text":"' + text + '"}').encode()
+        self.worker.run = AsyncMock()
+        self.worker.submit = AsyncMock(return_value=1)
+        async with TestClient(TestServer(create_app(self.worker, ""))) as client:
+            headers = {"Content-Type": "application/json"}
+            for data, status in [(body, 202), (body + b" ", 413)]:
+                response = await client.post("/messages", data=BytesIO(data), headers=headers)
+                self.assertEqual(response.status, status)
+                await response.read()
+            self.worker.submit.assert_awaited_once_with(text, None, expected_run=None)
+            response = await client.post("/requests/missing", data=BytesIO(body), headers=headers)
+            self.assertEqual(response.status, 413)
 
     async def test_proxy_request_for_previous_pod_is_rejected(self):
         with patch.dict("os.environ", WORKER_POD_UID="new-pod"):
@@ -59,7 +92,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             agent.notification("turn/started", {"turn": {"id": "provider-turn"}})
             raise TimeoutError
 
-        with patch.object(agent, "call", delayed_response):
+        with patch.object(agent.rpc, "call", delayed_response):
             await agent.send("test")
         self.assertEqual(worker.state, "running")
         self.assertEqual(agent.turn_id, "provider-turn")
@@ -74,7 +107,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
     async def test_ambiguous_timeout_does_not_admit_a_second_turn(self):
         worker = Worker("codex", None, self.history)
         worker.ready()
-        with self.assertLogs(level="ERROR"), patch.object(worker.agent, "call", side_effect=TimeoutError):
+        with self.assertLogs(level="ERROR"), patch.object(worker.agent.rpc, "call", side_effect=TimeoutError):
             with self.assertRaises(AgentRejected):
                 await worker.submit("first")
         worker.agent.notification("turn/started", {"turn": {"id": "old"}})
@@ -131,9 +164,9 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
                     agent = worker.agent
                     with (
                         patch("asyncio.create_subprocess_exec"),
-                        patch.object(agent, "read_events"),
-                        patch.object(agent, "write"),
-                        patch.object(agent, "call", return_value={"thread": {"id": "test"}}) as rpc,
+                        patch.object(agent.rpc, "read_events"),
+                        patch.object(agent.rpc, "write"),
+                        patch.object(agent.rpc, "call", return_value={"thread": {"id": "test"}}) as rpc,
                         patch.object(worker, "provider_session", return_value=previous),
                     ):
                         await agent.run()
@@ -189,3 +222,82 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.worker.complete({"status": "completed", "result": "final"})
         row = self.history.db.execute("SELECT reply, status FROM turns").fetchone()
         self.assertEqual(tuple(row), ("final", "completed"))
+
+    async def test_interactive_receipt_survives_replacement(self):
+        self.worker.ready()
+        with patch.object(self.worker.agent, "send", new_callable=AsyncMock) as send:
+            first = await self.worker.submit("hi", "intent")
+            self.assertEqual(await self.worker.submit("hi", "intent"), first)
+            self.worker.complete({"status": "completed", "result": "done"})
+            self.assertEqual(await self.worker.submit("hi", "intent"), first)
+            send.assert_awaited_once_with("hi")
+        self.history.close()
+        history = History(Path(self.state_path) / "history.sqlite3")
+        self.addCleanup(history.close)
+        replacement = Worker("codex", None, history, run_id="next")
+        replacement.ready()
+        with patch.object(replacement.agent, "send", new_callable=AsyncMock) as send:
+            self.assertEqual(await replacement.submit("hi", "intent", expected_run="old"), first)
+            with self.assertRaises(TurnConflict):
+                await replacement.submit("changed", "intent")
+            with self.assertRaises(TurnConflict):
+                await replacement.submit("hi", "fresh", expected_run="old")
+            send.assert_not_awaited()
+            self.assertNotEqual(await replacement.submit("hi", "fresh"), first)
+            send.assert_awaited_once_with("hi")
+
+    async def test_late_interrupt_cannot_cancel_a_different_turn(self):
+        worker = Worker("codex", None, self.history, run_id="new")
+        worker.ready()
+        worker.run = AsyncMock()
+        first = worker.start_turn("first")
+        worker.complete({"status": "completed", "result": "ok"})
+        second = worker.start_turn("second")
+        worker.agent.interrupt = AsyncMock(return_value=True)
+        async with TestClient(TestServer(create_app(worker, ""))) as client:
+            for run, turn, code in [("new", first, 409), ("old", second, 409), ("new", second, 202)]:
+                response = await client.post("/interrupt", json={"run_id": run, "turn_id": turn})
+                self.assertEqual(response.status, code)
+                await response.read()
+            worker.agent.interrupt.assert_awaited_once()
+
+    async def test_crash_cursors_are_always_expired(self):
+        from agenty_worker.events import CursorExpired, EventStream
+        from agenty_worker.history import DELTA_BATCH_SIZE
+
+        for count in (1, 2, DELTA_BATCH_SIZE - 1, DELTA_BATCH_SIZE, DELTA_BATCH_SIZE + 1):
+            path = Path(self.state_path) / f"crash-{count}.sqlite"
+            original = History(path)
+            stream = EventStream(original)
+            stream.publish("turn.started", {"turn_id": 1, "text": "hello"})
+            for _ in range(count):
+                stream.publish("text.delta", {"turn_id": 1, "text": "x"})
+            cursor = original.event_id
+            if original._flush_timer:
+                original._flush_timer.cancel()
+            original.db.close()  # Simulate process death without a graceful flush.
+            restored = History(path)
+            self.addCleanup(restored.close)
+            stream = EventStream(restored)
+            stream.publish("session.ready", {})
+            with self.assertRaises(CursorExpired):
+                stream.subscribe(cursor)
+            self.assertEqual(restored.snapshot()["messages"][-1]["status"], "interrupted")
+
+    async def test_codex_partial_and_failure_are_distinct_from_final_answer(self):
+        worker = Worker("codex", None, self.history)
+        worker.ready()
+        for status in ("failed", "interrupted", "completed"):
+            worker.start_turn("prompt")
+            notify = worker.agent.notification
+            notify("turn/started", {"turn": {"id": status}})
+            notify("item/agentMessage/delta", {"turnId": status, "itemId": "i", "delta": "progress"})
+            notify("turn/completed", {"turn": {"id": status, "status": status, "error": {
+                "message": "private", "codexErrorInfo": "rateLimitExceeded"}}})
+            message = self.history.snapshot()["messages"][-1]
+            self.assertEqual(message["text"], "")
+            self.assertEqual(message["partial_text"], "progress")
+            self.assertEqual(message["status"], status)
+            self.assertNotIn("private", str(message))
+            if status == "failed":
+                self.assertEqual(message["failure"], "rate_limit")

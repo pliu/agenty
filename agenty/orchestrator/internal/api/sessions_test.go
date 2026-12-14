@@ -206,11 +206,15 @@ func TestEmbeddedUIAssets(t *testing.T) {
 type summaryCounter struct {
 	session.Store
 	reads int
+	fail  int
 }
 
-func (s *summaryCounter) Summary(ctx context.Context, id string) (session.Session, error) {
+func (s *summaryCounter) Summary(ctx context.Context, id string) (session.Summary, error) {
 	s.reads++
-	return session.Session{ID: id}, nil
+	if s.reads <= s.fail {
+		return session.Summary{}, context.DeadlineExceeded
+	}
+	return session.Summary{ID: id}, nil
 }
 func TestUpdatesFetchOncePerChange(t *testing.T) {
 	updates := Updates{}
@@ -228,5 +232,23 @@ func TestUpdatesFetchOncePerChange(t *testing.T) {
 	updates.Reset()
 	if _, ok := <-first; ok {
 		t.Fatal("subscriber survived reset")
+	}
+}
+
+func TestUpdatesRetrySummaryWithoutDisconnect(t *testing.T) {
+	updates := Updates{}
+	store := &summaryCounter{fail: 1}
+	ch, closeSub := updates.subscribe()
+	defer closeSub()
+	updates.Publish(t.Context(), session.New(store), "retried")
+	if store.reads != 2 || len(ch) != 1 {
+		t.Fatalf("reads=%d events=%d", store.reads, len(ch))
+	}
+	if e := <-ch; e.value.(session.Summary).ID != "retried" {
+		t.Fatal(e)
+	}
+	updates.Publish(t.Context(), session.New(store), "next")
+	if len(ch) != 1 {
+		t.Fatal("lost subscriber")
 	}
 }

@@ -24,6 +24,10 @@ func jsonResponse(w http.ResponseWriter, status int, result any) {
 }
 
 func requestError(w http.ResponseWriter, err error) {
+	if errors.Is(err, session.ErrInvalidOptions) {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if errors.Is(err, session.ErrBusy) || errors.Is(err, session.ErrIdempotencyConflict) || errors.Is(err, session.ErrWrongMode) {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
@@ -58,38 +62,14 @@ func (a *App) create(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unknown provider", http.StatusBadRequest)
 		return
 	}
-	if input.Mode == "" {
-		input.Mode = session.ModeInteractive
-	}
-	if input.Mode != session.ModeInteractive && input.Mode != session.ModeOneShot {
-		http.Error(w, "Mode must be interactive or one-shot", http.StatusBadRequest)
-		return
-	}
-	switch input.Policy {
-	case "", session.PolicyAsk:
-	case session.PolicyBypass:
-		if input.Mode != session.ModeOneShot {
-			http.Error(w, "Bypass requires one-shot mode", http.StatusBadRequest)
-			return
-		}
-	default:
-		http.Error(w, "Policy must be ask or bypass", http.StatusBadRequest)
-		return
-	}
 	key := r.Header.Get("Idempotency-Key")
-	input.Model = strings.TrimSpace(input.Model)
-	input.Title = strings.TrimSpace(input.Title)
-	if len(input.Model) > 128 || len(key) > 128 || utf8.RuneCountInString(input.Title) > 80 {
-		http.Error(w, "Model, title, or idempotency key is too long", http.StatusBadRequest)
-		return
-	}
 	sess, err := a.Sessions.Create(r.Context(), input, key)
 	if err != nil {
 		requestError(w, err)
 		return
 	}
 	w.Header().Set("Location", "/api/sessions/"+sess.ID)
-	jsonResponse(w, http.StatusAccepted, sess)
+	jsonResponse(w, http.StatusAccepted, sess.Summary())
 }
 
 func (a *App) get(w http.ResponseWriter, r *http.Request) {
@@ -98,7 +78,7 @@ func (a *App) get(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
-	jsonResponse(w, http.StatusOK, sess)
+	jsonResponse(w, http.StatusOK, sess.Summary())
 }
 
 func (a *App) stop(w http.ResponseWriter, r *http.Request) {
@@ -107,7 +87,7 @@ func (a *App) stop(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
-	jsonResponse(w, http.StatusAccepted, sess)
+	jsonResponse(w, http.StatusAccepted, sess.Summary())
 }
 
 func (a *App) start(w http.ResponseWriter, r *http.Request) {
@@ -124,7 +104,7 @@ func (a *App) start(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Worker is "+sess.State, http.StatusConflict)
 		return
 	}
-	jsonResponse(w, http.StatusAccepted, sess)
+	jsonResponse(w, http.StatusAccepted, sess.Summary())
 }
 
 func (a *App) delete(w http.ResponseWriter, r *http.Request) {
@@ -133,7 +113,7 @@ func (a *App) delete(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
-	jsonResponse(w, http.StatusAccepted, sess)
+	jsonResponse(w, http.StatusAccepted, sess.Summary())
 }
 
 func (a *App) rename(w http.ResponseWriter, r *http.Request) {
@@ -149,7 +129,7 @@ func (a *App) rename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input.Title = strings.TrimSpace(input.Title)
-	if input.Title == "" || utf8.RuneCountInString(input.Title) > 80 {
+	if input.Title == "" || strings.ContainsRune(input.Title, 0) || utf8.RuneCountInString(input.Title) > session.MaxTitleRunes {
 		http.Error(w, "Title must be between 1 and 80 characters", http.StatusBadRequest)
 		return
 	}
@@ -158,7 +138,7 @@ func (a *App) rename(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
-	jsonResponse(w, http.StatusOK, sess)
+	jsonResponse(w, http.StatusOK, sess.Summary())
 }
 
 func (a *App) proxy(workerPath string) http.HandlerFunc {

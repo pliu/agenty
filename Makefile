@@ -25,18 +25,14 @@ CLAUDE_CREDENTIAL_FILE ?= $(CURDIR)/agenty/worker/claude-credential
 
 export HTTP_PORT CODEX_HOST_DIR
 
-# Append the optional Codex profile mount to the worker config.
+# Render the optional mount at the worker placeholder.
 define render_kind_config
 case "$$HTTP_PORT" in ''|0*|*[!0-9]*) echo 'HTTP_PORT must be an integer from 1 to 65535' >&2; exit 1;; esac; \
 if [ "$${#HTTP_PORT}" -gt 5 ] || [ "$$HTTP_PORT" -gt 65535 ]; then \
 	echo 'HTTP_PORT must be an integer from 1 to 65535' >&2; exit 1; \
 fi; \
 case "$$CODEX_HOST_DIR" in ''|/*) ;; *) echo 'CODEX_HOST_DIR must be an absolute path' >&2; exit 1;; esac; \
-sed "s/@HTTP_PORT@/$$HTTP_PORT/" kind/config.yaml.in; \
-if [ -n "$$CODEX_HOST_DIR" ]; then \
-	escaped_path=$$(printf '%s' "$$CODEX_HOST_DIR" | sed "s/'/''/g"); \
-	printf "    extraMounts:\n      - hostPath: '%s'\n        containerPath: /mnt/codex\n" "$$escaped_path"; \
-fi
+awk -f kind/render.awk kind/config.yaml.in
 endef
 
 .PHONY: kind_create kind_cluster kind_config kind_use_context kind_cache kind_registry envoy_apply kind_destroy worker_push coordinator_install coordinator_upgrade
@@ -67,7 +63,7 @@ kind_cluster:
 		printf '%s\n' "$$config" | kind create cluster --name "$(CLUSTER_NAME)" \
 			--kubeconfig "$(KIND_KUBECONFIG)" --config=- --wait 5m; \
 	fi
-	$(MAKE) kind_use_context
+	@if [ "$(SET_DEFAULT_CONTEXT)" != "false" ]; then $(MAKE) kind_use_context; fi
 
 kind_use_context:
 	kind export kubeconfig --name "$(CLUSTER_NAME)" --kubeconfig "$$HOME/.kube/config"
@@ -153,8 +149,15 @@ worker_push: kind_registry
 coordinator_install: kind_create worker_push
 	$(MAKE) coordinator_upgrade
 
+.PHONY: coordinator_install_minimal
+coordinator_install_minimal: envoy_apply worker_push
+	$(MAKE) coordinator_upgrade
+
 # Reuse an existing cluster, registry and worker image during coordinator development.
 coordinator_upgrade:
+	@if [ -z "$$CODEX_HOST_DIR" ] || [ ! -f "$$CODEX_HOST_DIR/auth.json" ]; then \
+		echo "Warning: Codex workers require CODEX_HOST_DIR/auth.json. Claude workers are unaffected." >&2; \
+	fi
 	docker build --tag "$(COORDINATOR_IMAGE)" agenty/orchestrator
 	docker push "$(COORDINATOR_IMAGE)"
 	@set -e; \

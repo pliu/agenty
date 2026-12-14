@@ -16,12 +16,12 @@ class EventStream:
         self.event_bytes = 0
         self.subscribers = set()
 
-    def publish(self, kind, data):
+    def publish(self, kind, data, *, request_key=None):
         event_id = self.history.event_id + 1
         frame = f"id: {event_id}\nevent: {kind}\ndata: {json.dumps(data)}\n\n".encode()
         if len(frame) > 256 * 1024:
             if kind == "turn.completed":
-                status = {key: data[key] for key in ("status", "turn_id") if key in data}
+                status = {key: data[key] for key in ("status", "turn_id", "failure") if key in data}
                 frame = f"id: {event_id}\nevent: {kind}\ndata: {json.dumps(status)}\n\n".encode()
             elif kind in {"turn.started", "input.requested"}:
                 # The snapshot retains the full prompt or approval details.
@@ -29,7 +29,7 @@ class EventStream:
             else:
                 frame = (f"id: {event_id}\nevent: agent.error\n"
                          'data: {"message":"Agent event exceeded the stream size limit"}\n\n').encode()
-        self.history.record(event_id, kind, data)
+        self.history.record(event_id, kind, data, request_key=request_key)
         self.events.append((event_id, frame))
         self.event_bytes += len(frame)
         while len(self.events) > 512 or self.event_bytes > 1024 * 1024:

@@ -50,7 +50,9 @@ type update struct {
 
 // A single listener serializes changes per API replica. Capture the audience
 // before reading so a new subscriber cannot receive a pre-snapshot lookup.
-func (u *Updates) Publish(ctx context.Context, svc *session.Service, id string) {
+func (u *Updates) Publish(ctx context.Context, svc interface {
+	Summary(context.Context, string) (session.Summary, error)
+}, id string) {
 	u.mu.Lock()
 	audience := make([]chan update, 0, len(u.listeners))
 	for ch := range u.listeners {
@@ -60,20 +62,38 @@ func (u *Updates) Publish(ctx context.Context, svc *session.Service, id string) 
 	if len(audience) == 0 {
 		return
 	}
-	call, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	s, err := svc.Summary(call, id)
+	// Keep notifications ordered and give a transient read failure a chance
+	// to recover before asking the affected browsers to reload the list.
+	var s session.Summary
+	var err error
+	for _, delay := range []time.Duration{0, 100 * time.Millisecond, 300 * time.Millisecond} {
+		if delay > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+		}
+		call, cancel := context.WithTimeout(ctx, time.Second)
+		s, err = svc.Summary(call, id)
+		cancel()
+		if err == nil || errors.Is(err, session.ErrNotFound) {
+			break
+		}
+	}
 	event := update{"session", s}
 	if errors.Is(err, session.ErrNotFound) {
 		event = update{"removed", id}
-	} else if err != nil {
-		u.Reset()
-		return
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	for _, ch := range audience {
 		if _, ok := u.listeners[ch]; !ok {
+			continue
+		}
+		if err != nil && !errors.Is(err, session.ErrNotFound) {
+			delete(u.listeners, ch)
+			close(ch)
 			continue
 		}
 		select {

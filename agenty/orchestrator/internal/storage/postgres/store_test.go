@@ -275,3 +275,30 @@ func TestZeroThenMissingUsageSurvivesStop(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeCostResetKeepsBalanceAndCountsSubsequentDeltas(t *testing.T) {
+	ctx := t.Context()
+	svc, db := testSessions(t, testdb.URL(t))
+	s, err := svc.Create(ctx, session.Options{Provider: "claude", Mode: session.ModeInteractive}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.Transition(ctx, s, session.StateReady, "", "pod"); err != nil {
+		t.Fatal(err)
+	}
+	for i, tc := range []struct {
+		reading, want float64
+		partial       bool
+	}{
+		{1, 1, false}, {0.2, 1, true}, {0.3, 1.1, true}, {1.4, 2.2, true},
+	} {
+		cost := pricing.EstimateCost("claude", &tc.reading, nil)
+		if ok, err := db.AdvanceReport(ctx, s.ID, s.Run.ID, "pod", int64(i+1), cost); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		item, err := svc.Summary(ctx, s.ID)
+		if err != nil || item.EstimatedCostUSD == nil || *item.EstimatedCostUSD != tc.want || item.CostPartial != tc.partial {
+			t.Fatal(tc, item, err)
+		}
+	}
+}

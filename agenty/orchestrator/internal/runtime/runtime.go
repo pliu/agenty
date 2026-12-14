@@ -14,9 +14,18 @@ type Provider struct {
 	Name string `json:"name"`
 }
 
+type WorkerPhase string
+
+const (
+	Starting WorkerPhase = "starting"
+	Ready    WorkerPhase = "ready"
+	Failed   WorkerPhase = "failed"
+)
+
 type Worker struct {
+	Cached       bool // A destructive lifecycle decision requires a live observation.
 	ID           string
-	State        string
+	State        WorkerPhase
 	Reason       string
 	Address      string            // host:port, only valid when ready
 	Outcome      session.RunStatus // terminal result, if reported
@@ -46,7 +55,7 @@ func (e *Rejected) Error() string { return e.Reason }
 // An existing identity must match before any destructive operation.
 type WorkerRuntime interface {
 	Observe(context.Context, session.Session) (*Worker, error)
-	// Refresh bypasses cached routing data after a worker identity conflict.
+	// Refresh verifies identity and state directly before automatic teardown or rerouting.
 	Refresh(context.Context, session.Session) (*Worker, error)
 	EnsureVolume(context.Context, session.Session) (string, error)
 	Ensure(context.Context, session.Session) (*Worker, error)

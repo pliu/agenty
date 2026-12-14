@@ -4,6 +4,9 @@ from pathlib import Path
 import sqlite3
 
 
+DELTA_BATCH_SIZE = 64
+
+
 class History:
     def __init__(self, path):
         path = Path(path).expanduser()
@@ -40,13 +43,24 @@ class History:
         columns = {row["name"] for row in self.db.execute("PRAGMA table_info(turns)")}
         if "run_id" not in columns:
             self.db.execute("ALTER TABLE turns ADD COLUMN run_id TEXT NOT NULL DEFAULT ''")
+        if "request_key" not in columns:
+            self.db.execute("ALTER TABLE turns ADD COLUMN request_key TEXT")
+        if "failure" not in columns:
+            self.db.execute("ALTER TABLE turns ADD COLUMN failure TEXT")
+        if "partial" not in columns:
+            self.db.execute("ALTER TABLE turns ADD COLUMN partial TEXT")
+        self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS turns_key ON turns(request_key)")
         self.db.execute("CREATE INDEX IF NOT EXISTS turns_run ON turns(run_id)")
         with self.db:
-            self.db.execute("UPDATE turns SET status = 'interrupted' WHERE status = 'running'")
+            self.db.execute("UPDATE turns SET status = 'interrupted', partial = NULLIF(reply, ''), reply = '' WHERE status = 'running'")
             self.db.execute("UPDATE requests SET status = 'cancelled' WHERE status = 'pending'")
-            # Leave a gap so clients with a pre-restart cursor reload the transcript.
-            self.db.execute("UPDATE stream SET event_id = event_id + 1 WHERE event_id > 0")
+            # At most one batch minus one delta has reached clients without
+            # being committed. Skip the entire range, including the replay gap.
+            self.db.execute("UPDATE stream SET event_id = event_id + ? WHERE event_id > 0", (DELTA_BATCH_SIZE,))
         self.event_id = self.db.execute("SELECT event_id FROM stream WHERE id = 1").fetchone()[0]
+
+    def turn_for_key(self, key):
+        return self.db.execute("SELECT id, prompt FROM turns WHERE request_key = ?", (key,)).fetchone()
 
     def turn_for_run(self, run_id):
         return self.db.execute("SELECT id, prompt FROM turns WHERE run_id = ? LIMIT 1", (run_id,)).fetchone()
@@ -63,7 +77,7 @@ class History:
             self.db.execute("UPDATE stream SET event_id = ? WHERE id = 1", (self.event_id,))
         self._chunks.clear()
 
-    def record(self, event_id, kind, data):
+    def record(self, event_id, kind, data, *, request_key=None):
         turn_id = data.get("turn_id")
         if kind == "text.delta" and turn_id is not None:
             if self._pending_turn != turn_id:
@@ -71,7 +85,7 @@ class History:
                 self._pending_turn = turn_id
             self._chunks.append(data["text"])
             self.event_id = event_id
-            if len(self._chunks) >= 64:
+            if len(self._chunks) >= DELTA_BATCH_SIZE:
                 self.flush()
             elif self._flush_timer is None:
                 try:
@@ -84,12 +98,14 @@ class History:
         self.flush()
         with self.db:
             if kind == "turn.started":
-                self.db.execute("INSERT INTO turns (id, prompt, run_id) VALUES (?, ?, ?)",
-                                (turn_id, data["text"], data.get("run_id", "")))
+                self.db.execute("INSERT INTO turns (id, prompt, run_id, request_key) VALUES (?, ?, ?, ?)",
+                                (turn_id, data["text"], data.get("run_id", ""), request_key))
             elif kind == "turn.completed":
                 self.db.execute(
-                    "UPDATE turns SET status = ?, reply = COALESCE(?, reply) WHERE id = ?",
-                    (data["status"], data.get("result"), turn_id),
+                    """UPDATE turns SET status = ?, failure = ?,
+                       partial = CASE WHEN ? THEN NULLIF(reply, '') END,
+                       reply = COALESCE(?, '') WHERE id = ?""",
+                    (data["status"], data.get("failure"), not data.get("result"), data.get("result"), turn_id),
                 )
             elif kind == "input.requested":
                 self.db.execute(
@@ -114,6 +130,8 @@ class History:
             messages.append({
                 **common, "id": f"{turn['id']}:assistant", "role": "assistant", "text": turn["reply"],
                 "status": turn["status"],
+                **({"failure": turn["failure"]} if turn["failure"] else {}),
+                **({"partial_text": turn["partial"]} if turn["partial"] else {}),
             })
         requests = [
             {

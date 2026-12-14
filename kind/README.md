@@ -18,6 +18,7 @@ The [Makefile](../Makefile) accepts these overrides. Use `make kind_config` to p
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `CLUSTER_NAME` | `agenty` | Selects the cluster and its `kind/.kubeconfig-<name>` file. Pass the same name to subsequent targets. |
+| `SET_DEFAULT_CONTEXT` | enabled | Set to `false` to leave the default kubeconfig untouched during startup. |
 | `HTTP_PORT` | `8080` | Binds the Mac's loopback port to Envoy NodePort `30000` on the worker. |
 | `REGISTRY_PORT` | `5001` | Sets the local registry port. Include it in image names. |
 | `CODEX_HOST_DIR` | `~/.codex` | Use an absolute path. Mounts the entire host directory at `/mnt/codex` on the worker node. Make creates the directory if missing. Set `CODEX_HOST_DIR=` to disable the mount. |

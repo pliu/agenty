@@ -41,6 +41,7 @@ UPDATE sessions SET shard_id = get_byte(sha256(convert_to(id, 'UTF8')), 0) % @sh
 ALTER TABLE sessions ALTER COLUMN shard_id SET NOT NULL;
 CREATE INDEX IF NOT EXISTS sessions_shard_state ON sessions (shard_id, state);
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS recovery_started text NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS last_provider_total bigint;
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS address text NOT NULL DEFAULT '';
 
 -- No assignment or heartbeat data here. This is a write barrier for old processes.

@@ -6,8 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type Service struct {
@@ -23,7 +25,7 @@ func (s *Service) Get(ctx context.Context, id string) (Session, error) {
 	return s.store.Get(ctx, id)
 }
 
-func (s *Service) List(ctx context.Context, states ...string) ([]Session, error) {
+func (s *Service) List(ctx context.Context, states ...string) ([]Summary, error) {
 	return s.store.List(ctx, states...)
 }
 
@@ -39,12 +41,43 @@ func newID() string {
 
 func now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
-func (s *Service) Create(ctx context.Context, opts Options, key string) (Session, error) {
+const (
+	MaxTitleRunes = 80
+	MaxKeyBytes   = 128
+)
+
+var ErrInvalidOptions = errors.New("invalid session options")
+
+func (opts *Options) Normalize() error {
+	if opts.Mode == "" {
+		opts.Mode = ModeInteractive
+	}
+	if opts.Mode != ModeInteractive && opts.Mode != ModeOneShot {
+		return fmt.Errorf("%w: expected interactive or one-shot", ErrInvalidOptions)
+	}
 	if opts.Policy == "" {
 		opts.Policy = PolicyAsk
 		if opts.Mode == ModeOneShot {
 			opts.Policy = PolicyBypass
 		}
+	}
+	if opts.Policy != PolicyAsk && !(opts.Mode == ModeOneShot && opts.Policy == PolicyBypass) {
+		return fmt.Errorf("%w: expected ask, or bypass for one-shot only", ErrInvalidOptions)
+	}
+	opts.Model = strings.TrimSpace(opts.Model)
+	opts.Title = strings.TrimSpace(opts.Title)
+	if len(opts.Model) > 128 || utf8.RuneCountInString(opts.Title) > MaxTitleRunes || strings.ContainsRune(opts.Model+opts.Title, 0) {
+		return fmt.Errorf("%w: invalid model or title", ErrInvalidOptions)
+	}
+	return nil
+}
+
+func (s *Service) Create(ctx context.Context, opts Options, key string) (Session, error) {
+	if err := opts.Normalize(); err != nil {
+		return Session{}, err
+	}
+	if len(key) > MaxKeyBytes {
+		return Session{}, fmt.Errorf("%w: idempotency key too long", ErrInvalidOptions)
 	}
 	session := Session{ID: newID(), Provider: opts.Provider, Model: opts.Model, Mode: opts.Mode,
 		Title: opts.Title, Policy: opts.Policy, CreatedAt: now(), State: StateStopped, DesiredState: DesiredStopped}
@@ -74,7 +107,7 @@ func (r *Run) Finish(outcome RunStatus) {
 	}
 }
 
-func (s *Service) Save(ctx context.Context, next Session) (bool, error) {
+func (s *Service) save(ctx context.Context, next Session) (bool, error) {
 	return s.store.CompareAndSwap(ctx, next)
 }
 
@@ -230,7 +263,7 @@ func (s *Service) Submit(ctx context.Context, id, key, text string) (Run, error)
 		session.Run.Status = RunQueued
 		if session.Title == "" {
 			title := []rune(strings.Join(strings.Fields(text), " "))
-			session.Title = string(title[:min(len(title), 80)])
+			session.Title = string(title[:min(len(title), MaxTitleRunes)])
 		}
 		ok, err := s.transition(ctx, before, session)
 		if err != nil {
@@ -243,13 +276,13 @@ func (s *Service) Submit(ctx context.Context, id, key, text string) (Run, error)
 }
 
 func (s *Service) transition(ctx context.Context, before, after Session) (bool, error) {
-	ok, err := s.Save(ctx, after)
+	ok, err := s.save(ctx, after)
 	if ok && err == nil && before.State != after.State && s.OnTransition != nil {
 		s.OnTransition(before, after)
 	}
 	return ok, err
 }
 
-func (s *Service) Summary(ctx context.Context, id string) (Session, error) {
+func (s *Service) Summary(ctx context.Context, id string) (Summary, error) {
 	return s.store.Summary(ctx, id)
 }

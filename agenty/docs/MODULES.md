@@ -8,12 +8,12 @@ Start with the [architecture](ARCHITECTURE.md) for request flow, persistence and
 
 | Package | Responsibility |
 | --- | --- |
-| [session](../orchestrator/internal/session) | Domain types, storage contracts, dispatch admission, run creation, policy defaults, idempotency and conditional state transitions. Depends only on the standard library. |
+| [session](../orchestrator/internal/session) | Domain types, read-only session and run summaries, storage contracts, dispatch admission, run creation, policy defaults, idempotency and conditional state transitions. Depends only on the standard library. |
 | [storage/postgres](../orchestrator/internal/storage/postgres) | Schema initialization, atomic writes, revision checks, fencing, notifications and run queries. Maps the existing `pod_uid` and `claim_uid` columns to runtime-independent IDs. |
 | [runtime](../orchestrator/internal/runtime) | `WorkerRuntime` for lifecycle operations and `Directory` for readiness, provider discovery and endpoint resolution. |
 | [runtime/kubernetes](../orchestrator/internal/runtime/kubernetes) | Kubernetes configuration, informer, pod and claim ownership, provider credential wiring and conversion of pod status into worker observations. |
 | [coordination](../orchestrator/internal/coordination) | Kubernetes membership and shard Leases, rendezvous hashing, renewal and cancellation. |
-| [controller](../orchestrator/internal/controller) | Reconciles desired and observed state, including interactive recovery and backoff. `reconciler.go` uses runtime and sender interfaces. `queue.go` uses the client-go workqueue library for scheduling. |
+| [controller](../orchestrator/internal/controller) | Reconciles desired and observed state, including interactive recovery and backoff. `decision.go` evaluates worker observations and deadlines independently of I/O. `reconciler.go` uses runtime and sender interfaces. `queue.go` uses the client-go workqueue library for scheduling. |
 | [worker](../orchestrator/internal/worker) | Go HTTP client for one-shot delivery and reverse proxy for live chat, approvals and events. Receives a resolved address and worker ID. |
 | [metrics](../orchestrator/internal/metrics) | Prometheus registry, session and storage observations, HTTP and SSE instrumentation and aggregation of accepted reports. |
 | [turns](../orchestrator/internal/turns) | Internal report validation, worker identity checks and atomic cost updates. Shares a [contract fixture](../contracts/worker.json) with Python. |
@@ -58,7 +58,7 @@ The UI uses native ES modules and requires no build step. [app.js](../orchestrat
 
 ### Add a storage backend
 
-Implement [session.Store](../orchestrator/internal/session/store.go) under `internal/storage` and select it in `main.go`. Preserve creation-key uniqueness, per-session run-key uniqueness, atomic session and run updates, revision checks, desired state, restart counts and deletion of associated runs. Implement grouped session counts and a per-run report cursor independent of the session revision. Advance the cursor and update the cost in the same transaction. Lifecycle writes must preserve the balance. Return `session.ErrNotFound` for a missing session. Implement `WithDispatch` to serialize worker admission with session cancellation. Public summaries exclude private routing and prompt data. Implement `Changes` for subscription and resynchronization, `ControllerStore` for active scans and fenced assignments, and `ScopedStore` to verify ownership. Use the [PostgreSQL tests](../orchestrator/internal/storage/postgres/store_test.go) as examples.
+Implement [session.Store](../orchestrator/internal/session/store.go) under `internal/storage` and select it in `main.go`. Preserve creation-key uniqueness, per-session run-key uniqueness, atomic session and run updates, revision checks, desired state, restart counts and deletion of associated runs. Implement grouped session counts and a per-run report cursor independent of the session revision. Advance the cursor and update the cost in the same transaction. Lifecycle writes must preserve the balance. Return `session.ErrNotFound` for a missing session. Implement `WithDispatch` to serialize worker admission with session cancellation. Return `session.Summary` from Summary and List. This projection excludes private routing and prompt data and cannot be passed to a conditional write. Implement `Changes` for subscription and resynchronization, `ControllerStore` for active scans and fenced assignments, and `ScopedStore` to verify ownership. Use the [PostgreSQL tests](../orchestrator/internal/storage/postgres/store_test.go) as examples.
 
 ### Add a worker runtime
 

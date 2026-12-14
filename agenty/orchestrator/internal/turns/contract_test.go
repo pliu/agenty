@@ -9,6 +9,7 @@ import (
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime/kubernetes"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/worker"
 )
 
 func TestWorkerContract(t *testing.T) {
@@ -17,14 +18,31 @@ func TestWorkerContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	var wire struct {
-		Providers []string
-		Outcomes  []session.RunStatus
-		Report    Report
+		MaxPromptBytes int `json:"max_prompt_bytes"`
+		MaxKeyBytes    int `json:"max_key_bytes"`
+		MaxTitleRunes  int `json:"max_title_runes"`
+		Policies       []struct{ Mode, Policy, Expected string }
+		Providers      []string
+		Outcomes       []session.RunStatus
+		Report         Report
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&wire); err != nil {
 		t.Fatal(err)
+	}
+	if wire.MaxPromptBytes != worker.MaxPromptBytes {
+		t.Fatalf("prompt size limit differs from worker contract: %d", worker.MaxPromptBytes)
+	}
+	if wire.MaxKeyBytes != session.MaxKeyBytes || wire.MaxTitleRunes != session.MaxTitleRunes {
+		t.Fatal("coordinator request limits differ from contract")
+	}
+	for _, tc := range wire.Policies {
+		opt := session.Options{Mode: tc.Mode, Policy: tc.Policy}
+		err := opt.Normalize()
+		if (err != nil) != (tc.Expected == "") || err == nil && opt.Policy != tc.Expected {
+			t.Fatal(tc, opt, err)
+		}
 	}
 	var providers []string
 	for _, p := range kubernetes.Providers() {

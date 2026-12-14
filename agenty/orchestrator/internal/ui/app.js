@@ -1,6 +1,6 @@
 import * as api from "./api.js";
 import { listen, watchSessions } from "./streams.js";
-import { state, currentSession, providerName, submissionFor, updateSessions } from "./state.js";
+import { state, currentSession, providerName, firstTitle, updateSessions } from "./state.js";
 import {
   clearTranscript, element, renderMessage, renderProviders, renderRequest,
   renderSessions, renderTranscript, showError, updateControls,
@@ -9,6 +9,7 @@ import {
 function syncSelection() {
   renderSessions();
   const session = currentSession();
+  if (!session && !state.drafts.has(state.selected)) element("prompt").value = "";
   if (!session || (session.mode !== "one-shot" && session.state === "stopped")) {
     clearTranscript();
     state.turn = null;
@@ -91,11 +92,12 @@ function acceptEvent(event, data) {
       renderMessage({ id: id + ":user", role: "user", text: data.text });
       break;
     case "turn.completed": {
-      if (data.status === "completed") {
-        if (data.result) renderMessage({ id: id + ":assistant", turn_id: id, role: "assistant", text: data.result });
-        else if (data.result === undefined && state.connection) loadCompletedMessage(id, state.connection);
+      if (data.status === "completed" && data.result === undefined && state.connection) {
+        loadCompletedMessage(id, state.connection);
+      } else {
+        renderTranscript([{ id: id + ":assistant", turn_id: id, role: "assistant",
+          status: data.status, text: data.result, failure: data.failure }]);
       }
-      if (data.status === "failed") showError(data.error?.message || data.error || data.result || "Agent turn failed.");
       if (state.turn === id) state.turn = null;
       break;
     }
@@ -109,21 +111,6 @@ function acceptEvent(event, data) {
   updateControls();
 }
 
-function showPolicyWarning() {
-  element("bypass-warning").hidden = element("policy").value !== "bypass";
-}
-
-function setDefaultPolicy() {
-  const oneShot = element("mode").value === "one-shot";
-  element("policy").disabled = !oneShot;
-  element("policy").value = oneShot ? "bypass" : "ask";
-  showPolicyWarning();
-}
-
-element("mode").onchange = setDefaultPolicy;
-element("policy").onchange = showPolicyWarning;
-setDefaultPolicy();
-
 element("create").onsubmit = async event => {
   event.preventDefault();
   const button = element("create").querySelector("button");
@@ -131,7 +118,6 @@ element("create").onsubmit = async event => {
   try {
     const session = await api.create({
       provider: element("provider").value, model: element("model").value,
-      mode: element("mode").value, policy: element("policy").value,
     });
     location.hash = session.id;
   } catch (error) {
@@ -156,19 +142,14 @@ element("compose").onsubmit = async event => {
   state.sending.add(id);
   updateControls();
   try {
-    if (session.mode === "one-shot") {
-      await api.submit(id, text, submissionFor(id, text).key);
-      state.submissions.delete(id);
-    } else {
-      await api.submit(id, text);
-    }
+    await api.submit(session, text);
     if (state.drafts.get(id)?.trim() === text) state.drafts.delete(id);
     if (state.selected === id && prompt.value.trim() === text) {
       prompt.value = "";
       showError();
     }
     if (!session.title && session.mode === "interactive") {
-      const title = Array.from(text.split(/\s+/).join(" ")).slice(0, 80).join("");
+      const title = firstTitle(text);
       try {
         await api.rename(id, title, true);
       } catch {
@@ -200,7 +181,8 @@ for (const button of ["stop", "start", "interrupt", "delete"]) {
     if (button === "delete" && !window.confirm("Delete this session and its saved history and files?")) return;
     const id = state.selected;
     try {
-      await api.action(id, button);
+      const target = button === "interrupt" ? { run_id: currentSession()?.run?.id, turn_id: state.turn } : undefined;
+      await api.action(id, button, target);
       if (button === "delete") {
         state.drafts.delete(id);
         if (state.selected === id) location.hash = "";

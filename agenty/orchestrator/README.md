@@ -20,7 +20,7 @@ The [chart](helm/) uses [these defaults](helm/values.yaml). When installing thro
 
 The [Deployments](helm/templates/deployment.yaml) run the same binary with `--role=api` and `--role=controller`. The API Deployment and Service use the release name for Envoy and worker callbacks. The controller Deployment and its metrics Service add `-controller`. A combined process can use `--role=all` with the same Kubernetes identity and environment as a controller.
 
-**Uninstalling the release** deletes the chart-managed database claim and password Secret. Worker pods and session claims created by controllers are outside the release. Stop and delete sessions before uninstalling to clean them up. To reuse a database across installs, supply both `storage.existingClaim` and `postgres.existingSecret` with the original database password. Destroying kind resets all in-cluster storage.
+**Uninstalling the release** retains the PostgreSQL claim, password Secret and worker session claims. New worker pods have an owner reference to the API Service, so uninstalling the release or replacing that Service removes those pods. Stop workers created by older releases before uninstalling. Reinstall under the same name in the same namespace to recover the sessions. Interactive sessions whose target is still running may restart. Delete sessions before uninstalling to remove their workspaces. Destroying kind resets all in-cluster state.
 
 The chart installs a single PostgreSQL 17 StatefulSet and generates its password once per release. PostgreSQL owns the state PVC. Coordinators use the internal Service and libpq environment variables. For local development set `DATABASE_URL` to a PostgreSQL URL. Startup initializes the schema. Use a fresh installation for the switch from SQLite. Existing SQLite files are not imported.
 
@@ -43,6 +43,8 @@ Use the same origin as the browser UI. A session's `state` describes the observe
 | `POST /api/sessions/{id}/delete` | Permanently delete the session and its PVC. |
 
 For live chat, prefix the [worker API](../worker/README.md#worker-api) paths `/messages`, `/events`, `/requests`, `/requests/{request}` and `/interrupt` with `/api/sessions/{id}`. For example, send decisions to `POST /api/sessions/{id}/requests/{request}`.
+
+Interactive messages and one-shot submissions accept JSON bodies up to **1 MiB** (1,048,576 bytes), including field names and JSON escaping. The coordinator also checks the encoded worker request before queuing one-shot work. Oversized prompts return HTTP 413.
 
 ## Upgrading one-shot clients
 

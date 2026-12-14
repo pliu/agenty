@@ -1,4 +1,16 @@
 {
+  "max_prompt_bytes": 1048576,
+  "max_key_bytes": 128,
+  "max_title_runes": 80,
+  "policies": [
+    {"mode":"interactive","policy":"","expected":"ask"},
+    {"mode":"interactive","policy":"ask","expected":"ask"},
+    {"mode":"interactive","policy":"bypass","expected":""},
+    {"mode":"one-shot","policy":"","expected":"bypass"},
+    {"mode":"one-shot","policy":"bypass","expected":"bypass"},
+    {"mode":"one-shot","policy":"ask","expected":"ask"},
+    {"mode":"one-shot","policy":"unattended","expected":""}
+  ],
   "providers": ["claude", "codex"],
   "outcomes": ["completed", "failed", "interrupted", "cancelled"],
   "report": {

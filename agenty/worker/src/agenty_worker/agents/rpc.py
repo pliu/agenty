@@ -1,14 +1,46 @@
 """Line-delimited JSON-RPC plumbing for a provider subprocess."""
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 
 
 class JsonRPC:
-    def init_rpc(self):
+    def __init__(self, notification, handle_request):
+        self.notification = notification
+        self.handle_request = handle_request
+        self.process = None
         self.next_id = 0
         self.calls = {}
         self.requests = {}
+
+    @asynccontextmanager
+    async def connect(self, *command):
+        self.process = await asyncio.create_subprocess_exec(
+            *command, stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, limit=8 * 1024 * 1024,
+        )
+        reader = asyncio.create_task(self.read_events())
+        try:
+            yield reader
+        finally:
+            reader.cancel()
+            requests = list(self.requests.values())
+            for task in requests:
+                task.cancel()
+            await asyncio.gather(reader, *requests, return_exceptions=True)
+            if self.process.returncode is None:
+                self.process.terminate()
+                try:
+                    await asyncio.wait_for(self.process.wait(), timeout=5)
+                except TimeoutError:
+                    self.process.kill()
+                    await self.process.wait()
+
+    def cancel_request(self, request_id):
+        task = self.requests.get(request_id)
+        if task:
+            task.cancel()
 
     async def write(self, message):
         self.process.stdin.write(json.dumps(message).encode() + b"\n")
@@ -35,6 +67,7 @@ class JsonRPC:
                 if method is not None and request_id is not None:
                     task = asyncio.create_task(self.handle_request(request_id, method, params))
                     self.requests[request_id] = task
+                    task.add_done_callback(lambda _, key=request_id: self.requests.pop(key, None))
                 elif request_id is not None:
                     future = self.calls.get(request_id)
                     if future and not future.done():
@@ -47,4 +80,4 @@ class JsonRPC:
         finally:
             for future in self.calls.values():
                 if not future.done():
-                    future.set_exception(RuntimeError("Codex connection closed"))
+                    future.set_exception(RuntimeError("Provider connection closed"))

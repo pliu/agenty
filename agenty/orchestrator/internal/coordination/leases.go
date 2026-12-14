@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"log"
 	"slices"
@@ -142,11 +141,10 @@ func (m *Manager) renew(ctx context.Context) ([]int, error) {
 	return owned, nil
 }
 
-type Serve func(context.Context, []int, func()) error
+type Serve func(context.Context, int, func()) error
 
-// Run swaps the entire filtered informer and work queue on assignment changes.
-// Stop and drain old work before starting a new set. Never release an in-flight
-// lease early: a different holder must observe a full TTL without a renewal.
+// Run keeps the watch, queue, subscription and fence for each retained shard.
+// A failed renewal stops every shard. Never release an in-flight lease early.
 func (m *Manager) Run(ctx context.Context, serve Serve, ready func(bool)) {
 	m.run(ctx, serve, ready, 2*ttl)
 }
@@ -154,25 +152,8 @@ func (m *Manager) Run(ctx context.Context, serve Serve, ready func(bool)) {
 func (m *Manager) run(ctx context.Context, serve Serve, ready func(bool), startup time.Duration) {
 	tick := time.NewTicker(heartbeat)
 	defer tick.Stop()
-	var owned []int
-	var cancel context.CancelFunc
-	var deadline *time.Timer
-	var done chan error
-	var synced chan struct{}
-	var limit <-chan time.Time
-	stop := func() {
-		ready(false)
-		if cancel == nil {
-			return
-		}
-		deadline.Stop()
-		cancel()
-		if err := <-done; err != nil && !errors.Is(err, context.Canceled) && ctx.Err() == nil {
-			log.Printf("shard controller stopped: %v", err)
-		}
-		cancel, done, owned, synced, limit = nil, nil, nil, nil, nil
-	}
-	defer stop()
+	group := newAssignments(serve, startup)
+	defer func() { ready(false); group.stop() }()
 	for ctx.Err() == nil {
 		start := time.Now()
 		call, end := context.WithTimeout(ctx, 4*time.Second)
@@ -180,64 +161,26 @@ func (m *Manager) run(ctx context.Context, serve Serve, ready func(bool), startu
 		end()
 		if err != nil || time.Since(start) >= 2*heartbeat {
 			log.Printf("lease renewal failed or expired: %v", err)
-			stop()
-		} else {
-			if !slices.Equal(next, owned) || (cancel != nil && !deadline.Stop()) {
-				stop()
-			}
-			if len(next) == 0 {
-				ready(true)
-			} else if time.Since(start) < 2*heartbeat {
-				if cancel == nil {
-					owned = next
-					log.Printf("controller %s owns shards %v", m.identity, owned)
-					active, endAssignment := context.WithCancel(ctx)
-					cancel = endAssignment
-					done = make(chan error, 1)
-					synced = make(chan struct{})
-					limit = time.After(startup)
-					go func(result chan<- error, signal chan struct{}) {
-						result <- serve(active, next, func() { close(signal) })
-					}(done, synced)
-				}
-				deadline = time.AfterFunc(time.Until(start.Add(2*heartbeat)), cancel)
-			}
-		}
-	wait:
-		for {
+			ready(false)
+			group.stop()
 			select {
 			case <-ctx.Done():
 				return
-			case <-synced:
-				synced, limit = nil, nil
-				ready(true)
 			case <-tick.C:
-				break wait
-			case <-limit:
-				log.Printf("assignment startup timed out, suspending lease renewal")
-				stop()
-				// Leave membership unchanged long enough for peers to observe expiry.
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(2 * ttl):
-				}
-				break wait
-			case err := <-done:
-				if err != nil && ctx.Err() == nil {
-					log.Printf("shard controller failed: %v", err)
-				}
-				deadline.Stop()
-				cancel()
-				cancel, done, owned, synced, limit = nil, nil, nil, nil, nil
-				ready(false)
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(2 * ttl):
-				}
-				break wait
 			}
+			continue
+		}
+		group.update(ctx, next, start.Add(2*heartbeat))
+		if group.wait(ctx, tick.C, ready) {
+			continue
+		}
+		ready(false)
+		group.stop()
+		// A failed controller suspends renewals long enough for peers to take over.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * ttl):
 		}
 	}
 }

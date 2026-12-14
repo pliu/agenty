@@ -163,3 +163,52 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requests[0], requests[1])
         self.assertEqual(requests[0]["turn_id"], turn)
         self.assertNotIn("private", json.dumps(requests))
+
+    async def test_codex_malformed_observations_preserve_baseline(self):
+        from agenty_worker.agents.usage import CodexUsage
+        from agenty_worker.metrics import TurnMetrics
+
+        usage = CodexUsage()
+        usage.update({"total": {"inputTokens": 100}, "last": {"inputTokens": 100}}, TurnMetrics())
+        for total in [{}, {"inputTokens": None}, {"inputTokens": -1}, {"inputTokens": True},
+                      {"outputTokens": 1}, {"cachedInputTokens": 10}]:
+            bad = TurnMetrics()
+            usage.update({"total": total, "last": {}}, bad)
+            self.assertFalse(bad.tokens)
+        metrics = TurnMetrics("model")
+        usage.update({"total": {"inputTokens": 110}, "last": {"inputTokens": 10}}, metrics)
+        self.assertEqual(metrics.tokens, {"model": {"input": 10}})
+
+    async def test_codex_late_usage_included_before_next_turn(self):
+        worker = self.worker(model="gpt-test")
+        reports = []
+        worker.reporter.url = "mock"
+        worker.reporter.submit = reports.append
+        worker.start_turn("hi")
+        notify = worker.agent.notification
+        notify("turn/started", {"turn": {"id": "first"}})
+        notify("turn/completed", {"turn": {"id": "first", "status": "completed"}})
+        self.assertEqual(worker.state, "ready")
+        counts = {"inputTokens": 10, "outputTokens": 2}
+        late = {"turnId": "first", "tokenUsage": {"total": counts, "last": counts}}
+        notify("thread/tokenUsage/updated", late)
+        worker.start_turn("second")
+        notify("turn/started", {"turn": {"id": "second"}})
+        notify("thread/tokenUsage/updated", late)
+        self.assertEqual(len(reports), 1)
+        self.assertEqual(reports[0]["tokens"], {"gpt-test": {"input": 10, "output": 2}})
+        self.assertEqual(worker.metrics.tokens, {})
+
+    async def test_codex_gap_does_not_bill_missed_turn_to_next_model(self):
+        from agenty_worker.agents.usage import CodexUsage
+        from agenty_worker.metrics import TurnMetrics
+
+        usage = CodexUsage()
+        usage.start_turn()
+        usage.update({"total": {"inputTokens": 100}, "last": {"inputTokens": 100}}, TurnMetrics("a"))
+        usage.start_turn()
+        usage.update({"total": {}}, TurnMetrics("b"))
+        usage.start_turn()
+        metrics = TurnMetrics("c")
+        usage.update({"total": {"inputTokens": 180}, "last": {"inputTokens": 20}}, metrics)
+        self.assertEqual(metrics.tokens, {"c": {"input": 20}})

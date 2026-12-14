@@ -1,4 +1,3 @@
-import asyncio
 import os
 from pathlib import Path
 
@@ -7,7 +6,7 @@ from .rpc import JsonRPC
 from .usage import CodexUsage, codex_error
 
 
-class CodexAgent(Agent, JsonRPC):
+class CodexAgent(Agent):
     @staticmethod
     def prepare_state(state_dir: Path) -> None:
         home = Path(os.environ["CODEX_HOME"])
@@ -21,7 +20,8 @@ class CodexAgent(Agent, JsonRPC):
         super().__init__(worker, model)
         self.thread_id = None
         self.usage = CodexUsage()
-        self.init_rpc()
+        self.rpc = JsonRPC(self.notification, self.handle_request)
+        self.completed_turn = None
         self.turn_id = None
         self.turns_started = 0
         self.streamed_message_ids = set()
@@ -29,19 +29,14 @@ class CodexAgent(Agent, JsonRPC):
         self.unphased_answer = None
 
     async def initialize(self):
-        await self.call("initialize", {
+        await self.rpc.call("initialize", {
             "clientInfo": {"name": "agenty_worker", "version": "0.1.0"},
             "capabilities": {"experimentalApi": True},
         })
-        await self.write({"method": "initialized"})
+        await self.rpc.write({"method": "initialized"})
 
     async def run(self):
-        self.process = await asyncio.create_subprocess_exec(
-            "codex", "app-server", stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE, limit=8 * 1024 * 1024,
-        )
-        reader = asyncio.create_task(self.read_events())
-        try:
+        async with self.rpc.connect("codex", "app-server") as reader:
             await self.initialize()
             params = {
                 "cwd": os.getcwd(),
@@ -54,54 +49,47 @@ class CodexAgent(Agent, JsonRPC):
             if previous:
                 params["threadId"] = previous
             method = "thread/resume" if previous else "thread/start"
-            response = await self.call(method, params)
+            response = await self.rpc.call(method, params)
             self.thread_id = response["thread"]["id"]
             self.model = response.get("model")
             self.worker.ready()
             await reader
-        finally:
-            reader.cancel()
-            requests = list(self.requests.values())
-            for task in requests:
-                task.cancel()
-            await asyncio.gather(reader, *requests, return_exceptions=True)
-            if self.process.returncode is None:
-                self.process.terminate()
-                try:
-                    await asyncio.wait_for(self.process.wait(), timeout=5)
-                except TimeoutError:
-                    self.process.kill()
-                    await self.process.wait()
+
+    def current_event(self, method, params):
+        if self.thread_id and params.get("threadId", self.thread_id) != self.thread_id:
+            return False
+        if method == "turn/started":
+            return self.turn_id is None and self.worker.turn_id is not None
+        if method == "turn/completed":
+            return bool(self.turn_id and params["turn"]["id"] == self.turn_id)
+        if method == "thread/tokenUsage/updated":
+            return bool(params.get("turnId") and params["turnId"] in (self.turn_id, self.completed_turn))
+        if method and method.startswith("item/") and not self.turn_id:
+            return False
+        return params.get("turnId", self.turn_id) == self.turn_id
 
     def notification(self, method, params):
-        if self.thread_id and params.get("threadId", self.thread_id) != self.thread_id:
-            return
-        # Never let delayed messages close or charge a subsequent turn.
-        if method == "turn/started":
-            if self.turn_id is not None or self.worker.turn_id is None:
-                return
-        elif method == "turn/completed":
-            if not self.turn_id or params["turn"]["id"] != self.turn_id:
-                return
-        elif params.get("turnId") is not None and params["turnId"] != self.turn_id:
-            if self.turn_id or method != "thread/tokenUsage/updated":
-                return
-        if method and method.startswith("item/") and not self.turn_id:
+        if not self.current_event(method, params):
             return
         metrics = self.worker.metrics
         if method == "turn/started":
             metrics.model = self.model or "unknown"
+            self.usage.start_turn()
+            self.completed_turn = None
             self.turns_started += 1
             self.turn_id = params["turn"]["id"]
             self.worker.save_provider_session(self.thread_id)
         elif method == "model/rerouted" and params["turnId"] == self.turn_id:
             metrics.model = params["toModel"]
         elif method == "thread/tokenUsage/updated":
-            active = self.turn_id and params.get("turnId") == self.turn_id
-            self.usage.update(params.get("tokenUsage"), metrics if active else None)
+            # A final usage event can follow completion. Never charge it to a new turn.
+            if not self.turn_id:
+                metrics = self.worker.pending_metrics()
+            self.usage.update(params.get("tokenUsage"), metrics)
         elif method == "turn/completed":
             if params["turn"].get("error"):
                 metrics.errors.add(codex_error(params["turn"]["error"]))
+            self.completed_turn = self.turn_id
             self.turn_id = None
             self.streamed_message_ids.clear()
             turn = params["turn"]
@@ -111,11 +99,10 @@ class CodexAgent(Agent, JsonRPC):
             self.final_answer = None
             self.unphased_answer = None
             self.worker.save_provider_session(self.thread_id)
-            self.worker.complete({"status": turn["status"], "error": turn.get("error"), "result": answer or ""})
+            self.worker.complete({"status": turn["status"], "error": turn.get("error"), "result": answer},
+                                 usage_grace=0.25)
         elif method == "serverRequest/resolved":
-            task = self.requests.get(params["requestId"])
-            if task:
-                task.cancel()
+            self.rpc.cancel_request(params["requestId"])
         elif method == "item/agentMessage/delta":
             self.streamed_message_ids.add(params["itemId"])
             self.worker.emit("text.delta", {"text": params["delta"]})
@@ -147,7 +134,7 @@ class CodexAgent(Agent, JsonRPC):
     async def handle_request(self, request_id, method, params):
         try:
             if not self.turn_id or params.get("threadId", self.thread_id) != self.thread_id or params.get("turnId", self.turn_id) != self.turn_id:
-                await self.write({"id": request_id, "error": {"code": -32602, "message": "Inactive turn"}})
+                await self.rpc.write({"id": request_id, "error": {"code": -32602, "message": "Inactive turn"}})
                 return
             if method in {"item/commandExecution/requestApproval", "item/fileChange/requestApproval"}:
                 reply = await self.worker.ask("approval", {"tool": method.split("/")[1], "input": params})
@@ -159,19 +146,17 @@ class CodexAgent(Agent, JsonRPC):
                 reply = await self.worker.ask("question", {"questions": params["questions"]})
                 result = {"answers": {key: {"answers": values} for key, values in reply["answers"].items()}}
             else:
-                await self.write({"id": request_id, "error": {"code": -32601, "message": "Unsupported worker request"}})
+                await self.rpc.write({"id": request_id, "error": {"code": -32601, "message": "Unsupported worker request"}})
                 return
-            await self.write({"id": request_id, "result": result})
+            await self.rpc.write({"id": request_id, "result": result})
         except (BrokenPipeError, ConnectionResetError):
             # The reader reports a closed connection to the worker.
             pass
-        finally:
-            self.requests.pop(request_id, None)
 
     async def send(self, text):
         before = self.turns_started
         try:
-            await self.call("turn/start", {"threadId": self.thread_id, "input": [{"type": "text", "text": text}]})
+            await self.rpc.call("turn/start", {"threadId": self.thread_id, "input": [{"type": "text", "text": text}]})
         except TimeoutError:
             # A turn/started notification can precede the RPC response. An
             # acknowledged turn is still running or has already completed.
@@ -184,5 +169,5 @@ class CodexAgent(Agent, JsonRPC):
     async def interrupt(self):
         if not self.turn_id:
             return False
-        await self.call("turn/interrupt", {"threadId": self.thread_id, "turnId": self.turn_id})
+        await self.rpc.call("turn/interrupt", {"threadId": self.thread_id, "turnId": self.turn_id})
         return True

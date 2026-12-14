@@ -55,7 +55,7 @@ func (svc *Service) Dispatch(ctx context.Context, s *Session, send func(context.
 	}
 	if s.Run.Status == RunQueued {
 		s.Run.Status = RunDispatching
-		ok, err := svc.Save(ctx, *s)
+		ok, err := svc.save(ctx, *s)
 		if !ok || err != nil {
 			return err
 		}
@@ -73,6 +73,19 @@ func (svc *Service) Dispatch(ctx context.Context, s *Session, send func(context.
 	s.Run.Pending = ""
 	s.Run.TurnID = turn
 	s.Run.Status = RunRunning
-	_, err = svc.Save(ctx, *s)
+	_, err = svc.save(ctx, *s)
 	return err
+}
+
+// BindVolume persists the first claim identity before a worker can mount it.
+func (svc *Service) BindVolume(ctx context.Context, s *Session, uid string) (bool, error) {
+	if s.VolumeID != "" {
+		return s.VolumeID == uid, nil
+	}
+	s.VolumeID = uid
+	ok, err := svc.save(ctx, *s)
+	if ok && err == nil {
+		s.Revision++
+	}
+	return ok, err
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -25,14 +26,35 @@ func New() *Client {
 	}}
 }
 
-func (c *Client) Send(ctx context.Context, address, workerID, runID, text string) (int64, error) {
+const MaxPromptBytes = 1 << 20
+
+var ErrPromptTooLarge = errors.New("prompt JSON body exceeds 1 MiB")
+
+// EncodePrompt is also used at admission. JSON escaping can expand the body
+// between the public runs endpoint and the worker's messages endpoint.
+func EncodePrompt(text string) ([]byte, error) {
 	var body bytes.Buffer
 	enc := json.NewEncoder(&body)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(map[string]string{"text": text}); err != nil {
+		return nil, err
+	}
+	data := bytes.TrimSpace(body.Bytes())
+	if len(data) > MaxPromptBytes {
+		return nil, ErrPromptTooLarge
+	}
+	return data, nil
+}
+
+func (c *Client) Send(ctx context.Context, address, workerID, runID, text string) (int64, error) {
+	data, err := EncodePrompt(text)
+	if errors.Is(err, ErrPromptTooLarge) {
+		return 0, session.ErrRejected
+	}
+	if err != nil {
 		return 0, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+address+"/messages", bytes.NewReader(bytes.TrimSpace(body.Bytes())))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+address+"/messages", bytes.NewReader(data))
 	if err != nil {
 		return 0, err
 	}

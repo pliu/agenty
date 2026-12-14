@@ -55,6 +55,12 @@ class TurnMetrics:
             tool, start = opened
             self.tools.append({"tool": tool, "outcome": outcome, "duration": max(0.0, self.elapsed() - start)})
 
+    def failure_category(self):
+        for category in ("authentication", "billing", "rate_limit", "timeout", "transport", "server", "process", "request"):
+            if category in self.errors:
+                return category
+        return "other"
+
     def report(self, turn_id, outcome):
         for key in list(self.open_tools):
             self.tool_end(key, "interrupted")

@@ -1,6 +1,7 @@
 package turns
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -59,7 +60,12 @@ func (r Report) valid() bool {
 
 type Observer func(session.Session, Report)
 
-func Handler(store session.Store, observe Observer) http.HandlerFunc {
+type ReportStore interface {
+	Get(context.Context, string) (session.Session, error)
+	AdvanceReport(context.Context, string, string, string, int64, session.CostUpdate) (bool, error)
+}
+
+func Handler(store ReportStore, observe Observer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var data Report
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))

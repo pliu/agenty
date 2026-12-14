@@ -95,7 +95,7 @@ func TestBlockedStartupNeverReadyAndStopsRenewing(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		m.run(ctx, func(c context.Context, shards []int, synced func()) error {
+		m.run(ctx, func(c context.Context, shard int, synced func()) error {
 			<-c.Done()
 			cancel()
 			return c.Err()
@@ -120,7 +120,7 @@ func TestAssignmentReadyAfterSync(t *testing.T) {
 	defer cancel()
 	m := Manager{identity: "a", release: "test", pod: meta.OwnerReference{UID: "pod"}, leases: fake.NewSimpleClientset().CoordinationV1().Leases("test")}
 	var ready atomic.Bool
-	m.Run(ctx, func(c context.Context, shards []int, synced func()) error {
+	m.Run(ctx, func(c context.Context, shard int, synced func()) error {
 		synced()
 		<-c.Done()
 		return c.Err()
@@ -132,5 +132,43 @@ func TestAssignmentReadyAfterSync(t *testing.T) {
 	})
 	if !ready.Load() {
 		t.Fatal("successful assignment never ready")
+	}
+}
+
+func TestAssignmentChangeRetainsUnmovedShard(t *testing.T) {
+	ctx := t.Context()
+	starts := make(chan int, 4)
+	g := newAssignments(func(ctx context.Context, id int, synced func()) error {
+		starts <- id
+		synced()
+		<-ctx.Done()
+		return ctx.Err()
+	}, time.Second)
+	defer g.stop()
+	tick := make(chan time.Time, 1)
+	ready := func(ok bool) {
+		if ok {
+			select {
+			case tick <- time.Now():
+			default:
+			}
+		}
+	}
+	g.update(ctx, []int{1, 3}, time.Now().Add(time.Minute))
+	if !g.wait(ctx, tick, ready) {
+		t.Fatal("initial assignment failed")
+	}
+	retained, lost := g.active[3], g.active[1]
+	g.update(ctx, []int{3, 5}, time.Now().Add(time.Minute))
+	if !g.wait(ctx, tick, ready) {
+		t.Fatal("changed assignment failed")
+	}
+	if retained != g.active[3] || len(starts) != 3 {
+		t.Fatal("restarted an unaffected shard")
+	}
+	select {
+	case <-lost.done:
+	default:
+		t.Fatal("lost assignment still running")
 	}
 }

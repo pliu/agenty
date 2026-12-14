@@ -14,29 +14,32 @@ import (
 )
 
 type controllerPool struct {
-	config  kubernetes.Config
+	factory *kubernetes.Factory
 	timeout time.Duration
 	store   session.ControllerStore
 	verify  func(context.Context, []int) error
 	client  *worker.Client
 	monitor *metrics.Metrics
-	current *atomic.Pointer[controller.Queue]
+	current *[session.ShardCount]atomic.Pointer[controller.Queue]
+	slots   chan struct{}
 }
 
 // All resources in an assignment share a cancellation boundary. Never reuse
 // informer cache entries or delayed work after lease loss.
-func (p controllerPool) serve(parent context.Context, shards []int, synced func()) error {
+func (p controllerPool) serve(parent context.Context, shard int, synced func()) error {
+	shards := []int{shard}
 	ctx, cancel := context.WithCancel(parent)
 	q := controller.NewQueue(shards)
+	q.Slots = p.slots
 	q.OnProcessed = p.monitor.Reconciled
 	q.OnSynced = sync.OnceFunc(synced)
-	p.current.Store(q)
-	defer p.current.Store(nil)
+	p.current[shard].Store(q)
+	defer p.current[shard].Store(nil)
 	defer q.Close()
 	var group sync.WaitGroup
 	defer group.Wait()
 	defer cancel()
-	workers, err := kubernetes.New(p.config, shards, q.Enqueue)
+	workers, err := p.factory.Runtime(shards, q.Enqueue)
 	if err != nil {
 		return err
 	}

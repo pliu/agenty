@@ -1,4 +1,4 @@
-import { state, currentSession, providerName, sessionCost } from "./state.js";
+import { state, currentSession, providerName, sessionCost, terminalNotice } from "./state.js";
 
 export const element = id => document.getElementById(id);
 
@@ -90,8 +90,8 @@ export function renderTranscript(messages) {
   for (const message of messages) {
     if (message.role === "user" || (message.status === "completed" && message.text)) {
       renderMessage(message);
-    } else if (message.status === "interrupted") {
-      renderMessage({ ...message, text: "_Turn interrupted._" });
+    } else if (message.status && message.status !== "running") {
+      renderMessage({ ...message, text: terminalNotice(message) });
     }
   }
 }

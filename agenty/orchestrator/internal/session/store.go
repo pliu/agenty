@@ -15,9 +15,9 @@ type Store interface {
 	Insert(ctx context.Context, session Session, key string) (Session, error)
 	Get(ctx context.Context, id string) (Session, error)
 	// Summary and List exclude private worker addresses and queued prompts.
-	Summary(ctx context.Context, id string) (Session, error)
+	Summary(ctx context.Context, id string) (Summary, error)
 	Population(ctx context.Context) ([]Population, error)
-	List(ctx context.Context, states ...string) ([]Session, error)
+	List(ctx context.Context, states ...string) ([]Summary, error)
 	// WithDispatch serializes a bounded worker admission request against Stop, Delete and takeover.
 	// Return zero without calling send when the snapshot is obsolete.
 	WithDispatch(ctx context.Context, expected Session, send func(context.Context) (int64, error)) (int64, error)

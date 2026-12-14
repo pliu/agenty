@@ -8,7 +8,7 @@ Each session has one stable shard, the first byte of SHA-256 of its ID modulo 16
 
 1. Every five seconds each controller lists the release's [Kubernetes Leases](https://kubernetes.io/docs/concepts/architecture/leases/) and renews its pod's membership Lease. Membership uses a fresh process identity on restart. The pod owns the membership Lease for garbage collection.
 2. Rendezvous hashing ranks live members for each shard. Only the preferred member tries to claim or renew the shard Lease. Kubernetes resource versions protect concurrent updates. A contender waits until it has observed an unchanged Lease for 15 seconds before taking it over. Failover also includes polling, cache synchronization and database recovery time.
-3. On an assignment change the controller cancels the previous queue, subscriptions and watch. It builds a combined label selector such as `agenty.local/session,agenty.local/shard in (1,4,9)` for the initial pod list and subsequent watch. The API server filters those events before delivery.
+3. Each owned shard has an independent queue, PostgreSQL listener and pod watch. On a membership change the controller drains only lost shards and starts newly acquired ones. Each list and watch uses a label selector such as `agenty.local/session,agenty.local/shard in (4)`. The API server filters those events before delivery.
 4. After cache sync the controller installs a new write token in each assigned PostgreSQL `shard_fences` row. It rechecks the Kubernetes Lease holders while holding those row locks and commits only if it still owns the shards. Controller lifecycle writes lock the matching token for the transaction. A former owner cannot commit after takeover even with a fresh session revision. API requests continue to use revision and idempotency checks.
 5. A failed renewal stops reconciliation. A local watchdog cancels the assignment after ten seconds without a successful renewal. Controllers also check their token before issuing external mutations. An in-flight Kubernetes or worker request cannot be rolled back by PostgreSQL. UID preconditions, stable pod names and durable run receipts protect retries.
 
@@ -57,12 +57,12 @@ Adding worker nodes requires the `agenty.local/worker=true` label, enough storag
 
 | Symptom | Current behavior | Proposed change |
 | --- | --- | --- |
-| New pods appear slowly during bursts | The [client-go defaults](https://github.com/kubernetes/client-go/blob/v0.36.1/rest/config.go) allow 5 requests per second with a burst of 10. A cold start can require a pod lookup, claim lookup, claim creation and pod creation. | Measure client throttling separately from scheduling and image pull time. Make client QPS, burst and queue concurrency configurable. Cap outstanding starts and budget API traffic across replicas. |
+| New pods appear slowly during bursts | Shard watches share one Kubernetes client per controller with 20 requests per second and a burst of 40. A cold start can require pod, Service and claim lookups plus claim and pod creation. | Measure client throttling separately from scheduling and image pull time. Make client QPS, burst and queue concurrency configurable. Cap outstanding starts and budget API traffic across replicas. |
 | Session updates slow down | Each API replica with subscribers loads one [session summary](../orchestrator/internal/api/events.go) per change and shares it with local browsers. Slow subscribers reconnect for a snapshot. | Measure notification delay and coalesce bursts for the same session if necessary. |
 | Writes or snapshots delay requests | Each browser reconnect loads all sessions. | Measure store latency and snapshot size. Page older stopped sessions, then tune database connections. |
 | Live chat saturates the process | The coordinator proxies worker HTTP and server-sent events (SSE). | Track open streams, bytes per second, memory and file descriptors. Scale API replicas independently of lifecycle work. |
 
-Tune one limit at a time. Increasing queue concurrency while the Kubernetes client is throttled can simply move the wait into the client. Each replica can open ten pooled PostgreSQL connections plus a dedicated listener per role. Budget connections for rolling upgrades as well.
+Tune one limit at a time. Increasing queue concurrency while the Kubernetes client is throttled can simply move the wait into the client. Each replica can open ten pooled PostgreSQL connections. Add one dedicated listener per API replica and one per owned shard across the controllers, up to 16 shard listeners in steady state. Budget connections for rolling upgrades as well.
 
 ## How to choose the next step
 

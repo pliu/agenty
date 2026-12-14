@@ -22,6 +22,8 @@ var _ runtime.WorkerRuntime = (*Runtime)(nil)
 type Runtime struct {
 	config   Config
 	pods     coreclient.PodInterface
+	services coreclient.ServiceInterface
+	events   coreclient.EventInterface
 	claims   coreclient.PersistentVolumeClaimInterface
 	informer cache.SharedIndexInformer
 	changed  func(string)
@@ -35,25 +37,37 @@ func podSelector(shards []int) string {
 	return managedLabel + "," + shardLabel + " in (" + strings.Join(ids, ",") + ")"
 }
 
-func New(config Config, shards []int, changed func(string)) (*Runtime, error) {
+// Factory shares one API client and request budget across shard watches.
+type Factory struct {
+	config Config
+	client coreclient.CoreV1Interface
+}
+
+func NewFactory(config Config) (*Factory, error) {
 	kubeConfig, err := rest.InClusterConfig()
 	if err != nil {
 		return nil, err
 	}
+	kubeConfig.QPS, kubeConfig.Burst = 20, 40
 	client, err := coreclient.NewForConfig(kubeConfig)
 	if err != nil {
 		return nil, err
 	}
+	return &Factory{config: config, client: client}, nil
+}
+func (f *Factory) Runtime(shards []int, changed func(string)) (*Runtime, error) {
+	config, client := f.config, f.client
 	source := cache.NewFilteredListWatchFromClient(client.RESTClient(), "pods", config.Namespace,
 		func(options *metav1.ListOptions) { options.LabelSelector = podSelector(shards) })
 	informer := cache.NewSharedIndexInformer(source, &core.Pod{}, 0, cache.Indexers{})
 
 	r := &Runtime{
 		config: config, informer: informer, changed: changed,
+		services: client.Services(config.Namespace), events: client.Events(config.Namespace),
 		pods:   client.Pods(config.Namespace),
 		claims: client.PersistentVolumeClaims(config.Namespace),
 	}
-	_, err = informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
+	_, err := informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc:    r.podChanged,
 		UpdateFunc: func(_, obj any) { r.podChanged(obj) },
 		DeleteFunc: r.podChanged,
@@ -99,7 +113,12 @@ func (a *Runtime) Observe(ctx context.Context, sess session.Session) (*runtime.W
 		sess.State == session.StateRecovering || sess.State == session.StateStopping || sess.State == session.StateDeleting {
 		return a.Refresh(ctx, sess)
 	}
-	return describe(pod), nil
+	w := describe(pod)
+	if a.missingCredential(ctx, sess, pod) {
+		return a.Refresh(ctx, sess)
+	}
+	w.Cached = true
+	return w, nil
 }
 
 func (a *Runtime) Refresh(ctx context.Context, sess session.Session) (*runtime.Worker, error) {
@@ -119,13 +138,52 @@ func (a *Runtime) Refresh(ctx context.Context, sess session.Session) (*runtime.W
 	if sess.Run.WorkerID != "" && !matchingPod(pod, sess) {
 		return nil, runtime.ErrIdentity
 	}
-	return describe(pod), nil
+	w := describe(pod)
+	if a.missingCredential(ctx, sess, pod) {
+		w.State = runtime.Failed
+		w.Reason = "Codex auth.json is missing or is not a file. Check CODEX_HOST_DIR and sign in before restarting."
+	}
+	return w, nil
+}
+
+// Mount failures happen before the credential init container can run.
+func (a *Runtime) missingCredential(ctx context.Context, s session.Session, pod *core.Pod) bool {
+	if a.events == nil || s.Provider != "codex" || s.State != session.StateStarting || pod.Status.Phase != core.PodPending || pod.UID == "" || pod.Spec.NodeName == "" {
+		return false
+	}
+	for _, c := range pod.Status.InitContainerStatuses {
+		if c.Name == "seed-codex" && c.State.Waiting == nil {
+			return false
+		}
+	}
+	events, err := a.events.List(ctx, metav1.ListOptions{FieldSelector: "involvedObject.uid=" + string(pod.UID) + ",reason=FailedMount"})
+	if err != nil {
+		return false
+	}
+	for _, e := range events.Items {
+		if e.InvolvedObject.UID == pod.UID && e.Reason == "FailedMount" && strings.Contains(e.Message, "codex-auth") && strings.Contains(e.Message, "hostPath type check failed") {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *Runtime) Ensure(ctx context.Context, sess session.Session) (*runtime.Worker, error) {
 	spec, err := a.workerPod(sess)
 	if err != nil {
 		return nil, err
+	}
+	// The release's stable API Service survives controller rollouts. Removing
+	// it on uninstall also removes the running pods, leaving claims intact.
+	if a.services != nil {
+		svc, err := a.services.Get(ctx, a.config.CoordinatorService, metav1.GetOptions{})
+		if err != nil {
+			return nil, err
+		}
+		if svc.DeletionTimestamp != nil {
+			return nil, nil
+		}
+		spec.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "Service", Name: svc.Name, UID: svc.UID}}
 	}
 	pod, err := a.pods.Create(ctx, spec, metav1.CreateOptions{})
 	if apierrors.IsAlreadyExists(err) {
@@ -157,7 +215,7 @@ func describe(pod *core.Pod) *runtime.Worker {
 	// Permanent setup failures need operator action. A previously running
 	// worker can also be evicted without an exit code.
 	worker.Exited = pod.Status.Phase == core.PodSucceeded || pod.Status.Phase == core.PodFailed && !setupFailed(pod)
-	if state == session.StateReady {
+	if state == runtime.Ready {
 		worker.Address = net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(workerPort))
 	}
 	for _, condition := range pod.Status.Conditions {
@@ -167,7 +225,7 @@ func describe(pod *core.Pod) *runtime.Worker {
 	}
 	for _, status := range pod.Status.ContainerStatuses {
 		if exit := status.State.Terminated; status.Name == "worker" && exit != nil {
-			worker.Outcome = "interrupted"
+			worker.Outcome = session.RunInterrupted
 			if exit.ExitCode == 0 {
 				switch session.RunStatus(exit.Message) {
 				case session.RunCompleted, session.RunFailed, session.RunIdle, session.RunStartupFailed:
@@ -192,33 +250,33 @@ func setupFailed(pod *core.Pod) bool {
 	return false
 }
 
-func podState(pod *core.Pod) (string, string) {
+func podState(pod *core.Pod) (runtime.WorkerPhase, string) {
 	if pod.DeletionTimestamp != nil {
-		return session.StateFailed, "Worker pod is being deleted"
+		return runtime.Failed, "Worker pod is being deleted"
 	}
 	if setupFailed(pod) {
-		return session.StateFailed, "Worker credential setup failed"
+		return runtime.Failed, "Worker credential setup failed"
 	}
 	if pod.Status.Phase == core.PodFailed || pod.Status.Phase == core.PodSucceeded {
-		return session.StateFailed, "Worker pod exited"
+		return runtime.Failed, "Worker pod exited"
 	}
 	for _, status := range pod.Status.ContainerStatuses {
 		if status.State.Terminated != nil {
-			return session.StateFailed, "Worker process exited"
+			return runtime.Failed, "Worker process exited"
 		}
 		if waiting := status.State.Waiting; waiting != nil {
-			return session.StateStarting, waiting.Reason
+			return runtime.Starting, waiting.Reason
 		}
 	}
 	for _, condition := range pod.Status.Conditions {
 		if condition.Type == core.PodScheduled && condition.Status == core.ConditionFalse && condition.Reason == "Unschedulable" {
-			return session.StateStarting, condition.Reason
+			return runtime.Starting, condition.Reason
 		}
 		if condition.Type == core.PodReady && condition.Status == core.ConditionTrue && pod.Status.PodIP != "" {
-			return session.StateReady, ""
+			return runtime.Ready, ""
 		}
 	}
-	return session.StateStarting, ""
+	return runtime.Starting, ""
 }
 
 // Older pods had only the immutable worker environment. Accept it for

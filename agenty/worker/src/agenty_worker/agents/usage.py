@@ -8,7 +8,7 @@ def _counts(raw, fields):
     if not isinstance(raw, dict):
         return Counter()
     return Counter({kind: raw[key] for kind, key in fields.items()
-                    if isinstance(raw.get(key), int) and raw[key] > 0})
+                    if type(raw.get(key)) is int and raw[key] > 0})
 
 
 _CLAUDE = {"input": "inputTokens", "output": "outputTokens",
@@ -92,11 +92,29 @@ def codex_error(error):
 class CodexUsage:
     def __init__(self):
         self.previous = None
+        self.observed = False
+
+    def start_turn(self):
+        if not self.observed:
+            # A missing turn must not be charged to the next model.
+            self.previous = None
+        self.observed = False
 
     def update(self, snapshot, metrics):
         if not isinstance(snapshot, dict) or not isinstance(snapshot.get("total"), dict):
             return
-        total = _counts(snapshot["total"], _CODEX)
+        raw = snapshot["total"]
+        if not any(key in raw for key in ("inputTokens", "outputTokens")):
+            return
+        if any(type(raw[key]) is not int or raw[key] < 0 for key in _CODEX.values() if key in raw):
+            return
+        total = _counts(raw, _CODEX)
+        if self.previous and any(_CODEX[k] not in raw for k in self.previous):
+            # Partial totals must not discard the last reliable baseline.
+            return
+        if total["cache_read"] + total["cache_write"] > total["input"] or total["reasoning"] > total["output"]:
+            return
+        self.observed = True
         previous, self.previous = self.previous, total
         if metrics is None:
             return

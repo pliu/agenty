@@ -36,6 +36,15 @@ func (r *Reconciler) check(ctx context.Context, id string) error {
 
 func (r *Reconciler) Reconcile(ctx context.Context, s session.Session) error {
 	w, err := r.Runtime.Observe(ctx, s)
+	now := time.Now()
+	if err == nil && w != nil && w.Cached && (s.State == session.StateStarting || s.State == session.StateReady) {
+		d := decide(s, *w, now, r.StartupTimeout)
+		if d.action == retireWorker || d.action == recoverWorker {
+			// Confirm before recording teardown intent. Once recorded, an explicit
+			// Stop or Delete must win even if the worker becomes ready again.
+			w, err = r.Runtime.Refresh(ctx, s)
+		}
+	}
 	var other *runtime.OtherRun
 	if errors.As(err, &other) {
 		obsolete, checkErr := r.Sessions.Obsolete(ctx, s, other.RunID, other.UID)
@@ -53,14 +62,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, s session.Session) error {
 	if errors.Is(err, runtime.ErrIdentity) || errors.Is(err, runtime.ErrForeignWorker) {
 		switch s.State {
 		case session.StateStopping:
-			return r.Sessions.Transition(ctx, s, session.StateFailed, "Worker identity changed during stop, refusing to delete an unverified pod", "")
+			return r.Sessions.Transition(ctx, s, session.StateFailed, "Stop blocked by worker identity mismatch. Verify and remove the conflicting pod before retrying.", "")
 		case session.StateDeleting:
 			if errors.Is(err, runtime.ErrForeignWorker) {
 				return r.deleteState(ctx, s)
 			}
-			return r.Sessions.Transition(ctx, s, session.StateFailed, "Worker identity changed during deletion", "")
+			return r.Sessions.Transition(ctx, s, session.StateFailed, "Delete blocked by worker identity mismatch. Verify and remove the conflicting pod before retrying.", "")
 		default:
-			return r.Sessions.Transition(ctx, s, session.StateFailed, "Worker identity changed", "")
+			return r.Sessions.Transition(ctx, s, session.StateFailed, "Worker identity changed. Verify the conflicting pod before restarting.", "")
 		}
 	}
 	if err != nil {
@@ -91,7 +100,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, s session.Session) error {
 		if w == nil {
 			return r.ensure(ctx, s)
 		}
-		return r.observe(ctx, s, w)
+		return r.observe(ctx, s, w, now)
 	default:
 		return nil
 	}
@@ -118,7 +127,7 @@ func (r *Reconciler) ensure(ctx context.Context, s session.Session) error {
 		}
 		return r.Sessions.Transition(ctx, s, session.StateFailed, "Worker pod was removed", "")
 	}
-	if r.startupExpired(s) {
+	if startupExpired(s, time.Now(), r.StartupTimeout) {
 		return r.Sessions.Transition(ctx, s, session.StateFailed, "Worker could not be created in time", "")
 	}
 	rejected := func(err error) error {
@@ -136,13 +145,8 @@ func (r *Reconciler) ensure(ctx context.Context, s session.Session) error {
 		return rejected(err)
 	}
 	// Persist the volume identity before any worker can mount it.
-	if s.VolumeID == "" {
-		s.VolumeID = volume
-		ok, err := r.Sessions.Save(ctx, s)
-		if err != nil || !ok {
-			return err
-		}
-		s.Revision++
+	if ok, err := r.Sessions.BindVolume(ctx, &s, volume); err != nil || !ok {
+		return err
 	}
 	if err := r.check(ctx, s.ID); err != nil {
 		return err
@@ -154,7 +158,7 @@ func (r *Reconciler) ensure(ctx context.Context, s session.Session) error {
 	if w == nil {
 		return nil
 	}
-	return r.observe(ctx, s, w)
+	return r.observe(ctx, s, w, time.Now())
 }
 
 // The first replacement is immediate. Bound the rate of repeated crashes,
@@ -171,56 +175,23 @@ func restartDelay(s session.Session) time.Duration {
 	return time.Until(finished.Add(delay))
 }
 
-func (r *Reconciler) startupExpired(s session.Session) bool {
-	timeout := r.StartupTimeout
-	if timeout <= 0 {
-		timeout = DefaultStartupTimeout
-	}
-	started, err := time.Parse(time.RFC3339Nano, s.Run.StartedAt)
-	return err == nil && time.Since(started) >= timeout
-}
-
-func (r *Reconciler) observe(ctx context.Context, s session.Session, w *runtime.Worker) error {
-	if w.Outcome == session.RunStartupFailed {
-		return r.Sessions.Retire(ctx, s, w.Outcome, "Worker provider failed to initialize", w.ID)
-	}
-	if s.WantsRecovery() && (w.Deleting || w.Outcome != "" || w.Exited) {
+func (r *Reconciler) observe(ctx context.Context, s session.Session, w *runtime.Worker, now time.Time) error {
+	d := decide(s, *w, now, r.StartupTimeout)
+	switch d.action {
+	case retireWorker:
+		return r.Sessions.Retire(ctx, s, d.outcome, d.reason, w.ID)
+	case recoverWorker:
 		return r.Sessions.Interrupt(ctx, s, w.ID)
-	}
-	if s.Mode == session.ModeOneShot && w.Outcome != "" {
-		return r.Sessions.Retire(ctx, s, w.Outcome, "", w.ID)
-	}
-	state, reason := w.State, w.Reason
-	if state == session.StateStarting {
-		switch {
-		case s.State == session.StateReady:
-			// A transient readiness failure can precede a terminal outcome.
-			if !w.UnreadySince.IsZero() && time.Since(w.UnreadySince) < 30*time.Second {
-				if s.Run.Address != "" {
-					if err := r.Sessions.Observe(ctx, s, s.State, s.Reason, w.ID, ""); err != nil {
-						return err
-					}
-				}
-				if r.RetryAfter != nil {
-					r.RetryAfter(s.ID, 5*time.Second)
-				}
-				return nil
-			}
-			if s.WantsRecovery() {
-				return r.Sessions.Interrupt(ctx, s, w.ID)
-			}
-			state, reason = session.StateFailed, "Worker lost readiness"
-		case r.startupExpired(s):
-			state, reason = session.StateFailed, "Worker startup timed out"
+	case waitForReady:
+		if r.RetryAfter != nil {
+			r.RetryAfter(s.ID, 5*time.Second)
 		}
-	}
-	if state == session.StateFailed {
-		return r.Sessions.Retire(ctx, s, session.RunFailed, reason, w.ID)
-	}
-	if s.State != state || s.Reason != reason || s.Run.WorkerID != w.ID || s.Run.Address != w.Address {
-		return r.Sessions.Observe(ctx, s, state, reason, w.ID, w.Address)
-	}
-	if state == session.StateReady && s.Run.Pending != "" {
+		if s.Run.Address != "" {
+			return r.Sessions.Observe(ctx, s, s.State, s.Reason, w.ID, "")
+		}
+	case recordWorker:
+		return r.Sessions.Observe(ctx, s, string(w.State), w.Reason, w.ID, w.Address)
+	case sendPrompt:
 		return r.dispatch(ctx, s, w.Address)
 	}
 	return nil
@@ -243,8 +214,8 @@ func (r *Reconciler) dispatch(ctx context.Context, s session.Session, address st
 				return lookupErr
 			}
 		}
-		if observed != nil && observed.ID == s.Run.WorkerID && observed.State == session.StateReady && observed.Address != address {
-			return r.Sessions.Observe(ctx, s, observed.State, observed.Reason, observed.ID, observed.Address)
+		if observed != nil && observed.ID == s.Run.WorkerID && observed.State == runtime.Ready && observed.Address != address {
+			return r.Sessions.Observe(ctx, s, string(observed.State), observed.Reason, observed.ID, observed.Address)
 		}
 		return r.Sessions.Retire(ctx, s, session.RunFailed, "Worker identity could not be verified", s.Run.WorkerID)
 	}

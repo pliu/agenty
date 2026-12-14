@@ -19,6 +19,72 @@ import (
 
 type readyWorker struct{ runtime.WorkerRuntime }
 
+func TestPromptBodyLimit(t *testing.T) {
+	svc := session.New(database(t, testdb.URL(t)))
+	client := worker.New()
+	defer client.Transport.CloseIdleConnections()
+	h := (&App{Sessions: svc, Runtime: runtime.StoredDirectory{}, Worker: client}).Handler()
+	const limit = 1 << 20
+	body := `{"text":"` + strings.Repeat("x", limit-len(`{"text":""}`)) + `"}`
+	client.Transport.RegisterProtocol("http", roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		got, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		if string(got) != body {
+			t.Fatalf("unexpected worker request of %d bytes", len(got))
+		}
+		return &http.Response{StatusCode: 202, Body: io.NopCloser(strings.NewReader(`{"turn_id":1}`))}, nil
+	}))
+	for _, mode := range []string{session.ModeInteractive, session.ModeOneShot} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			s, err := svc.Create(ctx, session.Options{Provider: "codex", Mode: mode}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := "/api/sessions/" + s.ID
+			if mode == session.ModeInteractive {
+				if err := svc.Observe(ctx, s, session.StateReady, "", "pod", "127.0.0.1:8080"); err != nil {
+					t.Fatal(err)
+				}
+				path += "/messages"
+			} else {
+				path += "/runs"
+			}
+			check := func(data string, chunked bool, want int) {
+				t.Helper()
+				req := httptest.NewRequest("POST", path, strings.NewReader(data))
+				req.Header.Set("Idempotency-Key", "test")
+				if chunked {
+					req.ContentLength = -1
+				}
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, req)
+				if w.Code != want {
+					t.Fatalf("got %d, want %d: %s", w.Code, want, w.Body)
+				}
+			}
+			check(body+" ", false, 413)
+			check(body+" ", true, 413)
+			if mode == session.ModeOneShot {
+				// A literal line separator expands to six bytes when Go marshals it.
+				check(strings.Replace(body, "xxx", "\u2028", 1), false, 413)
+			}
+			check(body, false, 202)
+			if mode == session.ModeOneShot {
+				stored, err := svc.Get(ctx, s.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := client.Send(ctx, "127.0.0.1:8080", "pod", stored.Run.ID, stored.Run.Pending); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func (readyWorker) Observe(context.Context, session.Session) (*runtime.Worker, error) {
 	return &runtime.Worker{ID: "pod-a", Address: "127.0.0.1:8080", State: session.StateReady}, nil
 }

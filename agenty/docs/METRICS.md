@@ -20,7 +20,7 @@ The coordinator stores a running USD estimate for each session alongside its met
 
 Stopping or replacing a worker preserves the total. Deleting the session removes it. Prometheus keeps aggregate token counters by model and token type.
 
-- Claude workers forward the [SDK's cumulative USD estimate](https://code.claude.com/docs/en/agent-sdk/cost-tracking). This includes restored spend on resume. The coordinator uses the highest reported total and marks a lower reading partial.
+- Claude workers forward the [SDK's cumulative USD estimate](https://code.claude.com/docs/en/agent-sdk/cost-tracking). The coordinator adds the increase from each cumulative reading. A decrease may represent a reset or partially restored history. In that case the coordinator retains the previous estimate, marks it partial, and counts subsequent increases from the lower baseline. Spend during the reset itself is uncertain.
 - Codex workers report disjoint token counts. The coordinator prices each turn using the resolved models and the [rate table](../orchestrator/internal/pricing/cost.go). Rates use [standard short-context API pricing](https://developers.openai.com/api/docs/pricing), with 30-minute cache writes where supported, and output pricing for reasoning tokens. An explicit zero token count costs zero. Missing counts or nonzero tokens without a known price mark the estimate partial. Previously priced spend remains visible. A session without any priced usage shows “Cost unavailable” after an incomplete report. Update the table and rebuild the coordinator when prices change. Stored amounts keep their original rates.
 
 Use estimates to compare workloads. Actual subscription charges, special service tiers, long-context adjustments and separate tool fees can differ. An abrupt worker loss or exhausted delivery retries can leave unreported usage out of the estimate. Earlier Codex turns cannot be reconstructed from aggregate Prometheus counters.
@@ -39,7 +39,7 @@ The worker starts timing each [turn](ARCHITECTURE.md#session-lifecycle) after pr
 | `agenty_tool_duration_seconds` | Observed time between tool start and result, grouped by provider and tool category. |
 | `agenty_provider_errors_total` | Affected turns counted once per provider and error category. Filter with `agenty_provider_errors_total{reason="rate_limit"}` for rate limits. |
 
-Claude reports cumulative usage by model. The first turn after resuming uses deduplicated assistant messages or turn totals so restored usage is excluded. Codex reports thread totals and last-request counts separately from model selection. The worker uses the thread's resolved model and follows reroute events. Attribution is approximate when multiple models contribute between usage updates. Unavailable usage is omitted. Model labels are limited to 64 distinct names per coordinator process, with `unknown` for missing or invalid names and `other` for overflow.
+Claude reports cumulative usage by model. The first turn after resuming uses deduplicated assistant messages or turn totals so restored usage is excluded. Codex reports thread totals and last-request counts separately from model selection. Malformed totals leave the previous baseline intact. After a turn with no usable usage update, the next turn starts from its last-request counts. The worker allows up to 250 ms for late usage before sending its report. A new turn or shutdown ends the wait early. The worker uses the thread's resolved model and follows reroute events. Attribution is approximate when multiple models contribute between usage updates. Unavailable usage is omitted. Model labels are limited to 64 distinct names per coordinator process, with `unknown` for missing or invalid names and `other` for overflow.
 
 ## Coordinator
 
@@ -53,7 +53,7 @@ Claude reports cumulative usage by model. The first turn after resuming uses ded
 | `agenty_worker_recovery_duration_seconds` | Observed interruption to replacement readiness, including retry delays across controller handoffs. |
 | `agenty_reconcile_queue_depth` | Sessions awaiting a consumer, excluding delayed retries and active work. |
 | `agenty_reconcile_duration_seconds`, `agenty_reconcile_errors_total`, `agenty_reconcile_retries_total` | Processing time, failed attempts and retries processed. |
-| `agenty_storage_operation_duration_seconds`, `agenty_storage_errors_total` | Store latency and unexpected failures by operation. |
+| `agenty_storage_operation_duration_seconds`, `agenty_storage_errors_total` | Store latency and unexpected failures by operation. The `dispatch` operation includes waiting for admission and the worker receipt. |
 | `agenty_http_requests_total`, `agenty_http_request_duration_seconds` | Requests by route pattern and response code, latency by route. Closed event streams count as requests and are excluded from latency. |
 | `agenty_sse_connections` | Open coordinator and proxied worker event streams. |
 

@@ -23,9 +23,11 @@ Make [creates or reuses the cluster](../kind/README.md#create-or-reuse-a-cluster
 
 For coordinator-only changes on an existing installation, run `make coordinator_upgrade`. It builds and pushes the coordinator and upgrades the chart using the existing worker image. It skips the kind, monitoring and logging setup. Run `make coordinator_install` when worker code changes.
 
+For a smaller installation, `make coordinator_install_minimal` provisions kind, the registries, Envoy Gateway and Agenty without installing the monitoring and logging stacks. It leaves existing add-ons in place.
+
 ## Use a session
 
-Select a provider, choose a mode, optionally enter a model, and click **New session**.
+Select a provider, optionally enter a model, and click **New session**. The UI always creates interactive sessions with tool approvals enabled. Create one-shot sessions through the [session API](orchestrator/README.md#session-api). You can open those sessions in the UI and send follow-ups.
 
 | Mode | When to use it | Default tool policy |
 | --- | --- | --- |

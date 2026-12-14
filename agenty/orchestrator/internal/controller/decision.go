@@ -1,0 +1,71 @@
+package controller
+
+import (
+	"time"
+
+	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
+)
+
+type action uint8
+
+const (
+	noChange action = iota
+	recordWorker
+	waitForReady
+	retireWorker
+	recoverWorker
+	sendPrompt
+)
+
+type decision struct {
+	action  action
+	outcome session.RunStatus
+	reason  string
+}
+
+func startupExpired(s session.Session, now time.Time, timeout time.Duration) bool {
+	if timeout <= 0 {
+		timeout = DefaultStartupTimeout
+	}
+	started, err := time.Parse(time.RFC3339Nano, s.Run.StartedAt)
+	return err == nil && now.Sub(started) >= timeout
+}
+
+// decide is pure. Reconciliation verifies destructive decisions against the
+// live worker and applies the resulting transition with a revision check.
+func decide(s session.Session, w runtime.Worker, now time.Time, timeout time.Duration) decision {
+	if w.Outcome == session.RunStartupFailed {
+		return decision{retireWorker, w.Outcome, "Worker provider failed to initialize"}
+	}
+	if s.WantsRecovery() && (w.Deleting || w.Outcome != "" || w.Exited) {
+		return decision{action: recoverWorker}
+	}
+	if s.Mode == session.ModeOneShot && w.Outcome != "" {
+		return decision{retireWorker, w.Outcome, ""}
+	}
+	switch w.State {
+	case runtime.Starting:
+		if s.State == session.StateReady {
+			if !w.UnreadySince.IsZero() && now.Sub(w.UnreadySince) < 30*time.Second {
+				return decision{action: waitForReady}
+			}
+			if s.WantsRecovery() {
+				return decision{action: recoverWorker}
+			}
+			return decision{retireWorker, session.RunFailed, "Worker lost readiness"}
+		}
+		if startupExpired(s, now, timeout) {
+			return decision{retireWorker, session.RunFailed, "Worker startup timed out"}
+		}
+	case runtime.Failed:
+		return decision{retireWorker, session.RunFailed, w.Reason}
+	}
+	if s.State != string(w.State) || s.Reason != w.Reason || s.Run.WorkerID != w.ID || s.Run.Address != w.Address {
+		return decision{action: recordWorker}
+	}
+	if w.State == runtime.Ready && s.Run.Pending != "" {
+		return decision{action: sendPrompt}
+	}
+	return decision{action: noChange}
+}

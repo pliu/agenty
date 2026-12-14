@@ -24,7 +24,7 @@ flowchart LR
 
 Envoy routes the embedded UI and [session API](../orchestrator/README.md#session-api) to the API Service. Any replica can proxy a chat using the worker address and UID recorded in PostgreSQL. Only ready workers with a known identity are eligible. Workers send [turn reports](METRICS.md#delivery-and-limits) to the same internal Service. They have no individual ingress routes.
 
-Controllers own all Kubernetes operations. Each watches the worker pods for its assigned shards. Four queue consumers per controller process distinct sessions concurrently. A keyed queue serializes work on each session and backs off after transient errors. See [shard assignment and failover](SCALING.md#shard-assignment-and-failover) for membership, fencing and recovery.
+Controllers own all Kubernetes operations. Each watches the worker pods for its assigned shards. Shard queues share four reconciliation slots per controller. A keyed queue serializes work on each session and backs off after transient errors. See [shard assignment and failover](SCALING.md#shard-assignment-and-failover) for membership, fencing and recovery.
 
 ## What survives a restart
 
@@ -34,7 +34,8 @@ Controllers own all Kubernetes operations. Each watches the worker pods for its 
 | Coordinator pending run | One-shot prompt text awaiting a worker receipt | Cleared on acknowledgement or run termination |
 | Session PVC | `history.sqlite3`, workspace, provider conversation ID and provider state | Created on first start, retained on stop, removed on session deletion |
 | Worker memory | Active provider connection, pending input futures and bounded event replay | One worker process |
-| Browser memory | Drafts, retry keys and displayed messages | Current page |
+| Browser memory | Drafts and displayed messages | Current page |
+| Browser session storage | Opaque key and request digest for an unacknowledged submission | Current tab, including page reloads when storage is available |
 
 Only the worker reads and writes the transcript. The coordinator can serve session metadata independently of worker availability.
 
@@ -72,9 +73,11 @@ The diagram shows typical paths. A session can have only one active run. The coo
 
 When an interactive worker disappears or exits while the target is `running`, the coordinator records the interrupted run and enters `recovering`. It waits for the previous pod to disappear before starting a new run on the same volume. The adapter resumes saved provider state. The worker marks unfinished turns interrupted and cancels pending approvals. It never resubmits the prompt.
 
-A provider crash ends the worker process. An interactive worker that remains unready for 30 seconds also enters recovery. If a Codex start request times out before the adapter can establish whether it was accepted, the worker retires the connection before another prompt can be submitted. Late messages for a different provider turn are ignored. Startup timeouts and permanent setup errors retire the verified pod and retain the session volume.
+Before automatic teardown based on a cached pod observation, the controller verifies the live pod and re-evaluates the decision. A provider crash ends the worker process. An interactive worker that remains unready for 30 seconds also enters recovery. If a Codex start request times out before the adapter can establish whether it was accepted, the worker retires the connection before another prompt can be submitted. Late messages for a different provider turn are ignored. Startup timeouts and permanent setup errors retire the verified pod and retain the session volume.
 
 The first replacement is immediate. Repeated short-lived runs trigger exponential backoff from two seconds to one minute. A run lasting at least a minute resets the delay on its next interruption. The recovery state and delay survive a coordinator restart. An explicit Stop or Delete supersedes recovery. Resource identity mismatches and permanent provisioning errors still require intervention.
+
+The browser reuses an idempotency key when retrying session creation or a prompt after an ambiguous response. The worker saves the interactive key and prompt in the same transaction on the session volume. A retry receives the previous turn ID even if the worker has restarted. If the worker died after saving a prompt, the turn may be interrupted. Sending the prompt again intentionally requires a fresh key.
 
 ### One-shot dispatch
 
@@ -97,6 +100,6 @@ The coordinator retains a digest for checking client retries. A lost one-shot wo
 
 ## Deployment boundaries
 
-Only controller pods use the [Role](../orchestrator/helm/templates/role.yaml) for pods, claims and Leases in their namespace. API and worker pods have service account token mounting disabled. The local runtime sets `WORKER_ALLOW_UNAUTHENTICATED=true` and relies on a trusted cluster network.
+Only controller pods use the [Role](../orchestrator/helm/templates/role.yaml) for pods, claims and Leases in their namespace. They can also read the release Service for worker ownership and list events to diagnose credential mount failures. API and worker pods have service account token mounting disabled. The local runtime sets `WORKER_ALLOW_UNAUTHENTICATED=true` and relies on a trusted cluster network.
 
 The provider registry selects the [credential setup](../README.md#credentials) when building a worker pod. The public provider catalog exposes only IDs and display names.

@@ -11,6 +11,10 @@ from .events import CursorExpired
 from .worker import AgentRejected, TurnConflict
 
 
+MAX_KEY_BYTES = 128
+MAX_PROMPT_BYTES = 1 << 20
+
+
 def create_app(worker, token):
     pod_uid = os.environ.get("WORKER_POD_UID")
 
@@ -85,10 +89,13 @@ def create_app(worker, token):
     @routes.post("/messages")
     async def message(request):
         text = (await read_object(request)).get("text")
+        key = request.headers.get("Idempotency-Key")
+        if key is not None and (not key.strip() or len(key.encode()) > MAX_KEY_BYTES):
+            raise web.HTTPBadRequest(text="Invalid idempotency key")
         if not isinstance(text, str) or not text.strip():
             raise web.HTTPBadRequest(text="Expected nonempty text")
         try:
-            turn_id = await worker.submit(text, request.headers.get("Idempotency-Key"))
+            turn_id = await worker.submit(text, key, expected_run=request.headers.get("Agenty-Run-ID"))
         except TurnConflict as error:
             raise web.HTTPConflict(text=str(error))
         except AgentRejected as error:
@@ -96,14 +103,15 @@ def create_app(worker, token):
         return web.json_response({"turn_id": turn_id}, status=202)
 
     @routes.post("/interrupt")
-    async def interrupt(_request):
-        if not await worker.interrupt():
-            raise web.HTTPConflict(text="No interruptible turn")
+    async def interrupt(request):
+        target = await read_object(request)
+        if not await worker.interrupt(target.get("run_id", ""), target.get("turn_id")):
+            raise web.HTTPConflict(text="The active turn has changed")
         return web.Response(status=202)
 
     @routes.post("/requests/{request_id}")
     async def answer(request):
-        body = await read_object(request)
+        body = await read_object(request.clone(client_max_size=64 * 1024))
         pending = worker.pending.get(request.match_info["request_id"])
         if not pending or pending[1].done():
             raise web.HTTPNotFound(text="No pending request with that ID")
@@ -150,7 +158,7 @@ def create_app(worker, token):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    app = web.Application(client_max_size=64 * 1024, middlewares=[authorize])
+    app = web.Application(client_max_size=MAX_PROMPT_BYTES, middlewares=[authorize])
     app.add_routes(routes)
     app.cleanup_ctx.append(run_agent)
     app.cleanup_ctx.append(stop_on_finish)

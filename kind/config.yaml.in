@@ -5,6 +5,7 @@ nodes:
   - role: worker
     labels:
       agenty.local/worker: "true"
+    @CODEX_MOUNT@
     extraPortMappings:
       - containerPort: 30000
         hostPort: @HTTP_PORT@

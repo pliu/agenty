@@ -12,7 +12,10 @@ import (
 	"k8s.io/client-go/util/workqueue"
 )
 
+const Concurrency = 4
+
 type Queue struct {
+	Slots       chan struct{} // shared across owned shards
 	OnSynced    func()
 	OnProcessed func(elapsed time.Duration, retry, failed bool)
 	shards      []int
@@ -45,14 +48,25 @@ func (a *Queue) Run(ctx context.Context, r Reconciler, scan func(context.Context
 	var group sync.WaitGroup
 	defer group.Wait()
 	defer a.Close()
-	for range 4 {
+	for range Concurrency {
 		group.Go(func() {
 			for ctx.Err() == nil {
 				id, shutdown := a.queue.Get()
 				if shutdown {
 					return
 				}
+				if a.Slots != nil {
+					select {
+					case a.Slots <- struct{}{}:
+					case <-ctx.Done():
+						a.queue.Done(id)
+						return
+					}
+				}
 				a.process(ctx, &r, id)
+				if a.Slots != nil {
+					<-a.Slots
+				}
 			}
 		})
 	}

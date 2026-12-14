@@ -64,12 +64,15 @@ func run() error {
 	defer store.Close()
 	client := worker.New()
 	defer client.Transport.CloseIdleConnections()
-	var queue atomic.Pointer[controller.Queue]
+	var queues [session.ShardCount]atomic.Pointer[controller.Queue]
 	monitor := metrics.New(func() int {
-		if q := queue.Load(); q != nil {
-			return q.Depth()
+		depth := 0
+		for i := range queues {
+			if q := queues[i].Load(); q != nil {
+				depth += q.Depth()
+			}
 		}
-		return 0
+		return depth
 	})
 
 	var group sync.WaitGroup
@@ -112,7 +115,11 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		pool := controllerPool{config: config, timeout: timeout, store: store, verify: manager.Verify, client: client, monitor: monitor, current: &queue}
+		factory, err := kubernetes.NewFactory(config)
+		if err != nil {
+			return err
+		}
+		pool := controllerPool{factory: factory, timeout: timeout, store: store, verify: manager.Verify, client: client, monitor: monitor, current: &queues, slots: make(chan struct{}, controller.Concurrency)}
 		group.Go(func() { manager.Run(ctx, pool.serve, controllerReady.Store) })
 	}
 	if *role == "controller" {

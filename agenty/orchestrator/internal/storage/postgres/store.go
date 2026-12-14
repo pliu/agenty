@@ -119,23 +119,24 @@ func (s *Store) Get(ctx context.Context, id string) (session.Session, error) {
 	return readSession(s.db.QueryRowContext(ctx, selectSessions+" WHERE s.id = $1", id))
 }
 
-func (s *Store) Summary(ctx context.Context, id string) (session.Session, error) {
-	return scanSession(s.db.QueryRowContext(ctx, selectSummaries+" WHERE s.id=$1", id), false)
+func (s *Store) Summary(ctx context.Context, id string) (session.Summary, error) {
+	item, err := scanSession(s.db.QueryRowContext(ctx, selectSummaries+" WHERE s.id=$1", id), false)
+	return item.Summary(), err
 }
-func (s *Store) List(ctx context.Context, states ...string) ([]session.Session, error) {
+func (s *Store) List(ctx context.Context, states ...string) ([]session.Summary, error) {
 	rows, err := s.db.QueryContext(ctx, selectSummaries+
 		" WHERE ($1::text[] IS NULL OR s.state = ANY($1)) ORDER BY s.created_at::timestamptz DESC, s.id", pq.Array(states))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []session.Session{}
+	items := []session.Summary{}
 	for rows.Next() {
 		sess, err := scanSession(rows, false)
 		if err != nil {
 			return nil, err
 		}
-		items = append(items, sess)
+		items = append(items, sess.Summary())
 	}
 	return items, rows.Err()
 }
@@ -251,9 +252,12 @@ func (s *Store) AdvanceReport(ctx context.Context, id, runID, workerID string, t
 	case cost.NanoUSD == nil:
 		_, err = tx.ExecContext(ctx, `UPDATE sessions SET cost_partial=true WHERE id=$1`, id)
 	case cost.Cumulative:
+		// A lower reading may contain restored history. Keep the balance,
+		// flag that gap and use this reading as the next delta baseline.
 		_, err = tx.ExecContext(ctx, `UPDATE sessions SET
-            cost_nano_usd=greatest(coalesce(cost_nano_usd,0),$1),
-            cost_partial=coalesce(cost_nano_usd,0)>$1 WHERE id=$2`, *cost.NanoUSD, id)
+            cost_nano_usd=coalesce(cost_nano_usd,0)+greatest(0,$1::bigint-coalesce(last_provider_total,cost_nano_usd,0)),
+            cost_partial=coalesce(cost_nano_usd,0)>least($1,coalesce(last_provider_total,$1)),
+            last_provider_total=$1 WHERE id=$2`, *cost.NanoUSD, id)
 	default:
 		_, err = tx.ExecContext(ctx, `UPDATE sessions SET
             cost_nano_usd=coalesce(cost_nano_usd,0)+$1, cost_partial=cost_partial OR $2 WHERE id=$3`, *cost.NanoUSD, cost.Partial, id)
