@@ -6,6 +6,7 @@ import logging
 from uuid import uuid4
 
 from .agents import PROVIDERS
+from .agents.base import TurnStatus
 from .supervisor import Supervisor
 from .events import EventStream
 from .metrics import Reporter, TurnMetrics, TurnReports
@@ -99,18 +100,23 @@ class Worker:
         self.emit("session.ready", {"provider": self.provider})
         self.supervisor.ready(self.one_shot)
 
-    async def send_once(self, text):
+    async def _deliver(self, turn_id, text):
+        """Handle provider failures once, regardless of how admission was acknowledged."""
         try:
             await self.agent.send(text)
         except Exception as exc:
-            if self.finished.is_set():
-                return
-            if isinstance(exc, TimeoutError):
-                self.metrics.errors.add("timeout")
             logging.exception("Agent rejected a message")
-            self.complete({"status": "failed", "error": "Agent rejected the message"})
+            if self.turn_id == turn_id:
+                if isinstance(exc, TimeoutError):
+                    self.metrics.errors.add("timeout")
+                self.complete("failed")
+            # A terminal event can win the race with the send response.
+            if not self.one_shot:
+                receipt = self.history.turn(turn_id)
+                if not receipt or receipt["status"] != "completed":
+                    raise AgentRejected(turn_id, receipt["status"] if receipt else "failed") from exc
 
-    def complete(self, result, *, usage_grace=0):
+    def complete(self, status: TurnStatus, *, answer: str | None = None, usage_grace: float = 0):
         if self.state == "running":
             for item, future in tuple(self.pending.values()):
                 if item["turn_id"] == self.turn_id:
@@ -119,15 +125,18 @@ class Worker:
                     self.emit("input.resolved", {
                         "id": item["id"], "turn_id": self.turn_id, "status": "cancelled",
                     })
-            if result["status"] == "failed":
-                result = {**result, "failure": self.metrics.failure_category()}
+            # Only a successful answer is public. Error payloads may include
+            # provider details and must never replace a streamed partial reply.
+            result = {"status": status, "result": answer if status == "completed" else None}
+            if status == "failed":
+                result["failure"] = self.metrics.failure_category()
             self.emit("turn.completed", result)
-            if result.get("result"):
+            if result["result"]:
                 self.metrics.text()
-            self.reports.finish(self.metrics, self.turn_id, result["status"], usage_grace)
+            self.reports.finish(self.metrics, self.turn_id, status, usage_grace)
             self.turn_id = None
             if self.one_shot:
-                self.supervisor.finish(result["status"])
+                self.supervisor.finish(status)
 
     async def ask(self, kind, details):
         if self.policy == "bypass":
@@ -159,7 +168,7 @@ class Worker:
             return
         starting = self.state == "starting"
         try:
-            self.complete({"status": "failed", "error": "The agent process stopped"})
+            self.complete("failed")
             self.emit("agent.error", {"message": "The agent process stopped"})
         except Exception:
             logging.exception("Could not persist provider failure")
@@ -197,28 +206,23 @@ class Worker:
             raise WorkerUnavailable(f"Agent state is {self.state}")
         turn_id = self.start_turn(text, None if self.one_shot else key or None)
         if self.one_shot:
-            self.dispatch = asyncio.create_task(self.send_once(text))
-            return turn_id
-        try:
-            await self.agent.send(text)
-        except Exception as exc:
-            if isinstance(exc, TimeoutError):
-                self.metrics.errors.add("timeout")
-            logging.exception("Agent rejected a message")
-            if self.turn_id == turn_id:
-                self.complete({"status": "failed", "error": "Agent rejected the message"})
-            # A provider exception can race a completed turn. Report only
-            # the durable outcome, never infer whether tools ran.
-            receipt = self.history.turn(turn_id)
-            if receipt and receipt["status"] == "completed":
-                return turn_id
-            raise AgentRejected(turn_id, receipt["status"] if receipt else "failed") from exc
+            self.dispatch = asyncio.create_task(self._deliver(turn_id, text))
+        else:
+            await self._deliver(turn_id, text)
         return turn_id
 
     async def interrupt(self, run_id, turn_id):
         if run_id != self.run_id or type(turn_id) is not int or turn_id != self.turn_id:
             return False
-        return self.state == "running" and await self.agent.interrupt()
+        if self.state != "running":
+            return False
+        try:
+            return await self.agent.interrupt()
+        except (TimeoutError, ConnectionError) as exc:
+            if self.turn_id == turn_id:
+                self.metrics.errors.add("timeout" if isinstance(exc, TimeoutError) else "transport")
+                self.fail_provider()
+            raise WorkerUnavailable("Provider did not acknowledge the interrupt") from exc
 
     async def shutdown(self, task):
         task.cancel()

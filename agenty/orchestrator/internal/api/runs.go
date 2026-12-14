@@ -51,10 +51,6 @@ func (a *App) submit(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) runs(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, err := a.Sessions.Summary(r.Context(), id); err != nil {
-		requestError(w, err)
-		return
-	}
 	runs, err := a.Sessions.Runs(r.Context(), id)
 	if err != nil {
 		requestError(w, err)

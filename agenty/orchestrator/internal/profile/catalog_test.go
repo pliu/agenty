@@ -17,29 +17,39 @@ func TestSnapshotLifetime(t *testing.T) {
 	c.Replace(profiles)
 	first := c.Current()
 	got, ok := first.Lookup("")
-	if !ok || got != p {
-		t.Fatal("lookup should return the typed watch object")
+	if !ok || got.description.ID != p.Name {
+		t.Fatal("lookup should return the published policy")
 	}
 	updated := p.DeepCopy()
+	p.Spec.AllowedGroups = append(p.Spec.AllowedGroups, "admin")
+	if len(got.groups) != 0 {
+		t.Fatal("watch object mutated policy")
+	}
 	updated.ResourceVersion = "9"
 	profiles[p.Name] = updated
 	c.Replace(profiles)
-	if c.Current() != first || first.Lifetime().Err() != nil {
+	if c.Current() != first {
 		t.Fatal("metadata change interrupted active streams")
 	}
 	delete(profiles, p.Name)
 	c.Replace(profiles)
-	if first.Lifetime().Err() == nil {
-		t.Fatal("revocation should invalidate active streams")
+	select {
+	case <-first.Changed():
+	default:
+		t.Fatal("profile removal should notify subscribers")
 	}
-	if got, ok := first.Lookup(""); !ok || got != p {
+	if got, ok := first.Lookup(""); !ok || got.description.ID != p.Name {
 		t.Fatal("earlier snapshot was mutated")
 	}
 	if _, ok := c.Current().Lookup(""); ok {
 		t.Fatal("deleted default still available")
 	}
 	c.Replace(nil)
-	if c.Current() != nil {
+	if c.Current().Available() {
 		t.Fatal("unsynced catalog reported ready")
+	}
+	c.Replace(Set{})
+	if !c.Current().Available() {
+		t.Fatal("successful empty relist remained unavailable")
 	}
 }

@@ -126,11 +126,12 @@ class History:
                 self.db.execute("INSERT INTO turns (id, prompt, run_id, request_key) VALUES (?, ?, ?, ?)",
                                 (turn_id, data["text"], data.get("run_id", ""), request_key))
             elif kind == "turn.completed":
+                answer = data.get("result") if data["status"] == "completed" else None
                 self.db.execute(
                     """UPDATE turns SET status = ?, failure = ?,
                        partial = CASE WHEN ? THEN NULLIF(reply, '') END,
                        reply = COALESCE(?, '') WHERE id = ?""",
-                    (data["status"], data.get("failure"), not data.get("result"), data.get("result"), turn_id),
+                    (data["status"], data.get("failure"), not answer, answer, turn_id),
                 )
             elif kind == "input.requested":
                 self.db.execute(

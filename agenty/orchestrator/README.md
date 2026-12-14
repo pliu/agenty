@@ -41,8 +41,8 @@ Use the [signed-in browser session](../docs/AUTH.md#login-flow) and send the con
 | `GET /api/providers` | List configured provider IDs and display names. Registration does not check credential validity. |
 | `POST /api/sessions` | Create an interactive session with `provider`, optional `profile` (defaults to `interactive-developer`), `model` and `title`. Supply an `Idempotency-Key` to retry session creation. |
 | `GET /api/sessions` | List your visible sessions, titles, modes and statuses. |
-| `GET /api/sessions/events` | Subscribe to server-sent events. Each connection receives a `snapshot` and permitted `profiles` followed by `session` updates and `removed` IDs. |
-| `POST /api/sessions/{id}/history` | Request read-only history for a stopped session with a bound PVC. HTTP 202 returns the access deadline in `until`. |
+| `GET /api/sessions/events` | Subscribe to server-sent events. Each connection receives a `snapshot` and permitted `profiles` followed by `session` updates, `removed` IDs and new `profiles` lists when launch rules change. |
+| `POST /api/sessions/{id}/history` | Request read-only history when `history_available` is true. HTTP 202 returns the access deadline in `until`. Retry HTTP 503 after `Retry-After` while the previous reader shuts down. |
 | `GET /api/sessions/{id}/messages` | Fetch a worker snapshot. After a history request, retry HTTP 503 using `Retry-After` while the reader starts. |
 | `GET /api/sessions/{id}/runs` | List run metadata and outcomes, newest first. |
 | `GET /api/sessions/{id}` | Get the session and its latest run. Wait for `ready` before sending interactive messages. |

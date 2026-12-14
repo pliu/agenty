@@ -74,7 +74,7 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
             worker.emit("text.delta", {"text": "secret"})
             now = 115
             worker.metrics.tool_end("id", "completed")
-            worker.complete({"status": "completed"})
+            worker.complete("completed")
             report = worker.metrics.report(1, "completed")
             self.assertEqual((report["duration"], report["first"]), (5, 4))
             self.assertEqual(report["tools"], [{"tool": "shell", "outcome": "completed", "duration": 5}])
@@ -163,7 +163,7 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
             worker = self.worker(one_shot=True, run_id="run")
             worker.reporter = Reporter(str(server.make_url("/reports")), "run", "pod")
             turn = worker.start_turn("private prompt")
-            worker.complete({"status": "completed", "result": "private reply"})
+            worker.complete("completed", answer="private reply")
             self.assertTrue(worker.finished.is_set())
             await worker.reporter.close()
         self.assertEqual(len(requests), 2)

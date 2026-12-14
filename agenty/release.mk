@@ -76,8 +76,14 @@ helm_release: coordinator_crds $(if $(strip $(AGENTY_VALUES)),,coordinator_dex_c
 		--kubeconfig "$(KIND_KUBECONFIG)" --namespace "$(COORDINATOR_NAMESPACE)" --create-namespace \
 		--set-string "image=$$image" --set-string "worker.image=$$worker" \
 		"$$@" --wait --timeout 3m
-	$(KUBECTL) wait --namespace "$(COORDINATOR_NAMESPACE)" --timeout=1m \
-		--for='jsonpath={.status.parents[0].conditions[?(@.type=="Accepted")].status}=True' \
-		httproute/agenty-coordinator
-	@address="$$(docker port "$(CLUSTER_NAME)-worker" 30000/tcp)" && \
-		printf 'Agenty UI: http://%s/agenty/\n' "$$address"
+	@set -eu; \
+	ns="$(COORDINATOR_NAMESPACE)"; \
+	gateway="$$($(KUBECTL) -n "$$ns" get deployment agenty-coordinator -o 'go-template={{index .metadata.annotations "agenty.local/gateway-enabled"}}')"; \
+	if [ "$$gateway" = true ]; then \
+		$(KUBECTL) wait -n "$$ns" --timeout=1m \
+			--for='jsonpath={.status.parents[0].conditions[?(@.type=="Accepted")].status}=True' httproute/agenty-coordinator; \
+	else \
+		echo 'No Agenty HTTPRoute installed. Configure access separately.'; \
+	fi; \
+	origin="$$($(KUBECTL) -n "$$ns" get deployment agenty-coordinator -o 'jsonpath={.spec.template.spec.containers[0].env[?(@.name=="AGENTY_PUBLIC_URL")].value}')"; \
+	printf 'Agenty UI: %s/agenty/\n' "$$origin"

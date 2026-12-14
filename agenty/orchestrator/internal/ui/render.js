@@ -29,24 +29,20 @@ export function showError(message = "") {
 export function updateControls() {
   const session = currentSession();
   const restartable = ["stopped", "failed"].includes(session?.state);
-  const idle = session?.mode === "one-shot" && restartable;
-  const mode = session?.mode === "one-shot" ? "One-shot" : "Interactive";
   element("title").textContent = session ? session.title || providerName(session.provider) : "Choose a session";
   const provider = session?.title ? providerName(session.provider) : "";
   const policy = { ask: "Ask for approval", bypass: "Bypass permissions" }[session?.policy];
-  const runStatus = session?.mode === "one-shot" && session.run?.status;
-  const status = idle && runStatus ? "Last run " + runStatus.replaceAll("_", " ") : session?.state;
   element("status").textContent = session
-    ? [session.profile, provider, session.model, mode, policy, status, sessionCost(session), session.reason].filter(Boolean).join(" · ")
+    ? [session.profile, provider, session.model, "Interactive", policy, session.state, sessionCost(session), session.reason].filter(Boolean).join(" · ")
     : "";
-  element("history").hidden = session?.state !== "stopped" || !session.run?.id;
-  element("start").hidden = !session || idle || !restartable;
+  element("history").hidden = !session?.history_available;
+  element("start").hidden = !restartable;
   element("stop").hidden = !session || ["stopping", "stopped", "failed", "deleting"].includes(session.state);
   element("delete").hidden = !session || session.state === "deleting";
   element("rename").hidden = !session || session.state === "deleting";
   element("interrupt").hidden = !session || session.state !== "ready" || state.turn === null;
-  element("compose").hidden = !session || (!idle && (session.mode === "one-shot" || session.state !== "ready"));
-  element("compose").querySelector("button").disabled = state.sending.has(state.selected) || (!idle && (!state.connected || state.turn !== null));
+  element("compose").hidden = session?.state !== "ready";
+  element("compose").querySelector("button").disabled = state.sending.has(state.selected) || !state.connected || state.turn !== null;
   element("empty").hidden = Boolean(session);
 }
 
@@ -55,9 +51,7 @@ export function renderSessions() {
     const link = node("a", session.title || providerName(session.provider) + " · " + session.id.slice(0, 8));
     link.href = "#" + session.id;
     if (session.id === state.selected) link.setAttribute("aria-current", "true");
-    const idle = session.mode === "one-shot" && session.state === "stopped";
-    const status = idle ? session.run?.status || "idle" : session.state;
-    link.append(node("small", [providerName(session.provider), session.mode, status.replaceAll("_", " ")].join(" · ")));
+    link.append(node("small", [providerName(session.provider), session.state].join(" · ")));
     const cost = sessionCost(session);
     if (cost) link.append(node("small", cost));
     return link;

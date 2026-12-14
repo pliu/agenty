@@ -88,10 +88,11 @@ func run() error {
 		return depth
 	})
 
+	store.OnOperation = monitor.Storage
 	var group sync.WaitGroup
 	defer func() { stop(); group.Wait() }()
 	var apiReady, controllerReady, workOnline atomic.Bool
-	workOnline.Store(true) // an idle replica needs no subscription
+
 	controllerSynced := func() bool { return controllerReady.Load() && workOnline.Load() }
 	var public http.Handler
 
@@ -110,9 +111,10 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		measured := monitor.Store(store)
-		sessions := session.New(measured)
-		sessions.OnTransition = monitor.Transition
+		monitor.RegisterPopulation(store)
+		sessions := session.New(store)
+		sessions.OnCreated = monitor.Created
+
 		updates := &api.Updates{}
 		group.Go(func() {
 			err := store.ListenUpdates(ctx, func(id string) { updates.Publish(ctx, sessions, id) }, func(ok bool) {
@@ -128,7 +130,7 @@ func run() error {
 		directory := runtime.StoredDirectory{Catalog: provider.Catalog(os.Getenv("CLAUDE_ENABLED") != "false", os.Getenv("CODEX_ENABLED") != "false"), Synced: func() bool { return apiReady.Load() && (*role != "all" || controllerSynced()) }}
 		app := api.App{Auth: login, Profiles: profiles, Sessions: sessions, Runtime: directory, Worker: client, Updates: updates}
 		mux := http.NewServeMux()
-		mux.HandleFunc("POST /internal/turns/{id}", turns.Handler(measured, monitor.Record))
+		mux.HandleFunc("POST /internal/turns/{id}", turns.Handler(store, monitor.Record))
 		mux.Handle("/", app.Handler())
 		public = mux
 	}

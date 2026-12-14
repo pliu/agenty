@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pliu/agenty/agenty/orchestrator/internal/profile"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/storage/postgres"
@@ -119,7 +120,7 @@ func TestSessionEventsSnapshotUpdatesAndRemoval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := listener.Delete(ctx, other.ID, other.Revision); err != nil || !ok {
+	if ok, err := testdb.Controller(listener).Delete(ctx, other.ID, other.Revision); err != nil || !ok {
 		t.Fatal(err)
 	}
 	sess, err := app.Sessions.Create(ctx, session.Options{Binding: binding(issuer, "test1"), Provider: "claude", Title: "summary"}, "")
@@ -127,6 +128,8 @@ func TestSessionEventsSnapshotUpdatesAndRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("session", sess.ID)
+	app.Profiles.Replace(profile.Set{})
+	check("profiles", "[]")
 	if _, err = app.Sessions.SetTitle(ctx, sess.ID, "renamed", false); err != nil {
 		t.Fatal(err)
 	}
@@ -136,11 +139,13 @@ func TestSessionEventsSnapshotUpdatesAndRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("session", `"status":"cancelled"`)
-	if err = session.NewLifecycle(database(t, dsn)).Remove(ctx, deleting); err != nil {
+	if err = session.NewLifecycle(testdb.Controller(database(t, dsn))).Remove(ctx, deleting); err != nil {
 		t.Fatal(err)
 	}
 	check("removed", sess.ID)
 	app.Profiles.Replace(nil)
+	check("profiles", "[]")
+	cancel()
 	select {
 	case <-done:
 	case <-time.After(time.Second):
@@ -217,7 +222,7 @@ func TestEmbeddedUIAssets(t *testing.T) {
 }
 
 type summaryCounter struct {
-	session.Store
+	session.SessionStore
 	reads int
 	fail  int
 }
@@ -264,4 +269,11 @@ func TestUpdatesRetrySummaryWithoutDisconnect(t *testing.T) {
 	if len(ch) != 1 {
 		t.Fatal("lost subscriber")
 	}
+}
+
+// Unit tests also exercise internal one-shot operations without browser login.
+func (a *App) endpoints() http.Handler {
+	router := http.NewServeMux()
+	a.sessionRoutes(router, func(*http.Request, session.Summary) bool { return true })
+	return router
 }

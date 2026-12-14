@@ -46,7 +46,7 @@ func (s loginStore) Login(context.Context, string) (auth.User, error) {
 }
 
 func binding(issuer, user string) session.Binding {
-	return session.Binding{Issuer: issuer, Subject: user, Profile: "interactive-developer"}
+	return session.Binding{Identity: "delegated", Issuer: issuer, Subject: user, Profile: "interactive-developer"}
 }
 
 func signedIn(t *testing.T, a *App, issuer, user string) http.Handler {
@@ -151,7 +151,8 @@ func testProfile(id string, groups ...string) *v1alpha1.AgentProfile {
 
 func TestDynamicProfiles(t *testing.T) {
 	c := profile.NewCatalog("primary")
-	app := &App{Profiles: c, Sessions: session.New(database(t, testdb.URL(t))), Runtime: catalog{}}
+	db := database(t, testdb.URL(t))
+	app := &App{Profiles: c, Sessions: session.New(db), Runtime: catalog{}}
 	issuer := testIssuer(t)
 	owner := signedIn(t, app, issuer, "test1")
 	other := signedIn(t, app, issuer, "test2")
@@ -190,18 +191,35 @@ func TestDynamicProfiles(t *testing.T) {
 	profileRequest(t, other, "GET", path, "", 404)
 	publish(testProfile(extra.Name, "admins"))
 	profileRequest(t, owner, "POST", base, create, 403)
-	profileRequest(t, owner, "GET", path+"/messages", "", 404)
+	profileRequest(t, owner, "GET", path+"/messages", "", 409)
 	list = profileRequest(t, owner, "GET", base, "", 200)
-	if !strings.Contains(list, first.ID) || strings.Contains(list, second.ID) {
+	if !strings.Contains(list, first.ID) || !strings.Contains(list, second.ID) {
 		t.Fatal(list)
 	}
 	c.Replace(profile.Set{primary.Name: primary})
-	profileRequest(t, owner, "GET", path, "", 404)
+	profileRequest(t, owner, "GET", path, "", 200)
+	profileRequest(t, owner, "POST", base, create, 400)
+	profileRequest(t, other, "GET", path, "", 404)
 	publish(extra)
 	profileRequest(t, owner, "GET", path, "", 200)
 	profileRequest(t, other, "GET", path, "", 404)
 	c.Replace(nil)
-	profileRequest(t, owner, "GET", path, "", 503)
+	profileRequest(t, owner, "GET", path, "", 200)
+	profileRequest(t, owner, "POST", base, create, 503)
+	profileRequest(t, owner, "POST", path+"/stop", "", 202)
+	current, err := app.Sessions.Get(t.Context(), second.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = session.NewLifecycle(testdb.Controller(db)).Transition(t.Context(), current, session.StateStopped, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	profileRequest(t, owner, "POST", path+"/start", "", 202)
+	restarted, err := app.Sessions.Get(t.Context(), second.ID)
+	if err != nil || restarted.Run.ID == current.Run.ID || restarted.Binding != current.Binding || restarted.Mode != current.Mode || restarted.Policy != current.Policy {
+		t.Fatal(restarted, err)
+	}
+	profileRequest(t, other, "GET", path, "", 404)
 }
 
 func profileRequest(t *testing.T, h http.Handler, method, path, body string, status int) string {

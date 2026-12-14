@@ -1,4 +1,4 @@
-import { retryKey, clearRetry, sendPrompt } from "./submissions.js";
+import { sendWithReceipt } from "./submissions.js";
 
 export const sessionsURL = "/api/sessions";
 
@@ -51,17 +51,13 @@ export async function providers() {
 
 export async function create({ profile, provider, model }, chooseNew) {
   const options = { profile, provider, model };
-  const key = await retryKey("create", JSON.stringify(options), chooseNew);
-  const session = await (await post(sessionsURL, options, key)).json();
-  clearRetry("create", key);
-  return session;
+  return sendWithReceipt("create", JSON.stringify(options),
+    async key => (await post(sessionsURL, options, key)).json(), chooseNew);
 }
 
 export async function submit(session, text, chooseNew) {
-  const oneShot = session.mode === "one-shot";
-  return sendPrompt(session.id, text, key => post(
-    sessionURL(session.id) + (oneShot ? "/runs" : "/messages"),
-    { text }, key, oneShot ? undefined : session.run?.id), chooseNew);
+  return sendWithReceipt(session.id, text, key => post(
+    sessionURL(session.id) + "/messages", { text }, key, session.run?.id), chooseNew);
 }
 
 export function answer(id, requestID, response) {

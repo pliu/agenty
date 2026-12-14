@@ -18,7 +18,7 @@ func testSessions(t *testing.T, dsn string) (*testdb.Services, *Store) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	return testdb.Both(db), db
+	return testdb.Both(db, db), db
 }
 
 func TestSessionCreationIsIdempotentAcrossRestart(t *testing.T) {
@@ -178,7 +178,7 @@ func TestSessionCostSurvivesReplacementAndRestart(t *testing.T) {
 		t.Run(provider, func(t *testing.T) {
 			dsn := testdb.URL(t)
 			svc, db := testSessions(t, dsn)
-			s, err := svc.Create(ctx, session.Options{Provider: provider, Mode: session.ModeInteractive}, "")
+			s, err := svc.Create(ctx, session.Options{Provider: provider, Mode: session.ModeInteractive, Binding: session.Binding{Issuer: "test", Subject: "owner"}}, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -206,7 +206,7 @@ func TestSessionCostSurvivesReplacementAndRestart(t *testing.T) {
 			}
 			check := func(usd float64, partial bool) {
 				t.Helper()
-				items, err := svc.List(ctx)
+				items, err := svc.ListOwned(ctx, s.Issuer, s.Subject)
 				if err != nil || len(items) != 1 || items[0].EstimatedCostUSD == nil || *items[0].EstimatedCostUSD != usd || items[0].CostPartial != partial {
 					t.Fatalf("want %v, partial=%t, got %+v %v", usd, partial, items, err)
 				}
@@ -348,8 +348,7 @@ func TestWorkerExitDetectsMissingFinalReport(t *testing.T) {
 		if ok, err := db.AdvanceReport(ctx, s.ID, s.Run.ID, "pod", 15, session.CostUpdate{NanoUSD: &value}); !ok || err != nil {
 			t.Fatal(err)
 		}
-		s.Run.FinalTurnID = last
-		if err = svc.Interrupt(ctx, s, "pod"); err != nil {
+		if err = svc.WithObservation(session.Observation{FinalTurnID: last}).Interrupt(ctx, s, "pod"); err != nil {
 			t.Fatal(err)
 		}
 		v, err := db.Summary(ctx, s.ID)
@@ -413,7 +412,7 @@ func TestRenamePreservesAdmissionAndOriginalOptions(t *testing.T) {
 	if _, err = svc.Get(ctx, s.ID); !errors.Is(err, session.ErrNotFound) {
 		t.Fatal(err)
 	}
-	marker, err := scoped.Get(ctx, s.ID)
+	marker, err := scoped.GetForReconcile(ctx, s.ID)
 	if err != nil || marker.ResourceKey != s.ResourceKey || marker.State != session.StateCleanup || marker.Run.WorkerID != "uid" {
 		t.Fatal(marker, err)
 	}
@@ -450,5 +449,43 @@ func TestRunScopedReportRepairsMissingReceipt(t *testing.T) {
 	actual, err := svc.Get(ctx, s.ID)
 	if err != nil || actual.Run.TurnID != 42 || actual.Run.Pending != "" {
 		t.Fatal(actual, err)
+	}
+}
+
+func TestDeletedSessionRetainsFinishedWorkerProofs(t *testing.T) {
+	ctx := t.Context()
+	svc, _ := testSessions(t, testdb.URL(t))
+	first, err := svc.Create(ctx, session.Options{Provider: "codex"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.Transition(ctx, first, session.StateStopped, "", "first-uid"); err != nil {
+		t.Fatal(err)
+	}
+	second, err := svc.Start(ctx, first.ID)
+	if err != nil || first.Run.ID == second.Run.ID {
+		t.Fatal(second, err)
+	}
+	deleting, err := svc.MarkDeleting(ctx, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.Remove(ctx, deleting); err != nil {
+		t.Fatal(err)
+	}
+	marker, err := svc.GetForReconcile(ctx, first.ID)
+	if err != nil || marker.State != session.StateCleanup {
+		t.Fatal(marker, err)
+	}
+	for _, tt := range []struct {
+		run, uid string
+		want     bool
+	}{
+		{first.Run.ID, "first-uid", true}, {first.Run.ID, "wrong", false}, {"unknown", "first-uid", false},
+	} {
+		ok, err := svc.Obsolete(ctx, marker, tt.run, tt.uid, true)
+		if err != nil || ok != tt.want {
+			t.Fatalf("%+v: got %t, %v", tt, ok, err)
+		}
 	}
 }

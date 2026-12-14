@@ -39,7 +39,7 @@ func TestOneShotReusesClaimAndDeletesItOnlyWithSession(t *testing.T) {
 	}
 	clientHTTP := worker.New()
 	defer clientHTTP.Transport.CloseIdleConnections()
-	reconciler := controller.Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(db), Runtime: app, Sender: clientHTTP}
+	reconciler := controller.Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(testdb.Controller(db)), Runtime: app, Sender: clientHTTP}
 
 	sess, err := s.Create(ctx, session.Options{Provider: "codex", Mode: session.ModeOneShot}, "")
 	if err != nil || sess.State != session.StateStopped {
@@ -156,7 +156,7 @@ func TestRestartRejectsLostOrReplacedClaim(t *testing.T) {
 	}
 	clientHTTP := worker.New()
 	defer clientHTTP.Transport.CloseIdleConnections()
-	reconciler := controller.Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(db), Runtime: app, Sender: clientHTTP}
+	reconciler := controller.Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(testdb.Controller(db)), Runtime: app, Sender: clientHTTP}
 	sess, err := s.Create(ctx, session.Options{Provider: "claude", Mode: session.ModeInteractive}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -336,7 +336,7 @@ func TestInteractiveWorkerExitObservations(t *testing.T) {
 				pods:     client.Pods("agenty"),
 				informer: cache.NewSharedIndexInformer(&cache.ListWatch{}, &core.Pod{}, 0, cache.Indexers{}),
 			}
-			r := controller.Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(db), Runtime: workers}
+			r := controller.Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(testdb.Controller(db)), Runtime: workers}
 			if err := r.Reconcile(ctx, s); err != nil {
 				t.Fatal(err)
 			}
@@ -349,7 +349,7 @@ func TestInteractiveWorkerExitObservations(t *testing.T) {
 }
 
 type runHistory struct {
-	session.Store
+	session.LifecycleStore
 	runs  []session.Run
 	saved session.Session
 }
@@ -362,7 +362,7 @@ func (h *runHistory) FinishedWorker(_ context.Context, _, run, uid string, _ boo
 	}
 	return false, nil
 }
-func (h *runHistory) CompareAndSwap(_ context.Context, s session.Session) (bool, error) {
+func (h *runHistory) SaveObservation(_ context.Context, s session.Session, _ session.Observation) (bool, error) {
 	h.saved = s
 	return true, nil
 }
@@ -470,5 +470,15 @@ func TestHistoryPodHasNoAgentOrCredentials(t *testing.T) {
 	c := pod.Spec.Containers[0]
 	if !c.VolumeMounts[0].ReadOnly || !pod.Spec.Volumes[0].PersistentVolumeClaim.ReadOnly || len(pod.Spec.Volumes) != 1 || len(pod.Spec.InitContainers) != 0 || len(c.Env) != 2 || *pod.Spec.AutomountServiceAccountToken || *pod.Spec.ActiveDeadlineSeconds != 90 || c.Command[3] != "agenty_worker.reader" {
 		t.Fatal(pod.Spec)
+	}
+}
+
+func TestInitImagePullFailure(t *testing.T) {
+	waiting := func(reason string) core.ContainerStatus {
+		return core.ContainerStatus{State: core.ContainerState{Waiting: &core.ContainerStateWaiting{Reason: reason}}}
+	}
+	pod := &core.Pod{Status: core.PodStatus{Phase: core.PodPending, InitContainerStatuses: []core.ContainerStatus{waiting("ErrImagePull")}, ContainerStatuses: []core.ContainerStatus{waiting("PodInitializing")}}}
+	if w := describe(pod); w.Failure != session.ImagePull {
+		t.Fatalf("%+v", w)
 	}
 }

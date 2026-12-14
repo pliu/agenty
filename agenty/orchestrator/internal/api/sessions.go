@@ -29,7 +29,12 @@ func requestError(w http.ResponseWriter, err error) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if errors.Is(err, session.ErrBusy) || errors.Is(err, session.ErrIdempotencyConflict) || errors.Is(err, session.ErrWrongMode) {
+	if errors.Is(err, session.ErrReaderExpiring) {
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	if errors.Is(err, session.ErrNoHistory) || errors.Is(err, session.ErrBusy) || errors.Is(err, session.ErrIdempotencyConflict) || errors.Is(err, session.ErrWrongMode) {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
@@ -43,17 +48,8 @@ func requestError(w http.ResponseWriter, err error) {
 
 func (a *App) visible(r *http.Request) ([]session.Summary, error) {
 	user := auth.Current(r)
-	profiles := currentProfiles(r)
-	allowed := profiles.Allowed(user)
-	if len(allowed) == 0 {
-		return []session.Summary{}, nil
-	}
-	ids := make([]string, len(allowed))
-	for i, p := range allowed {
-		ids[i] = p.ID
-	}
-	items, err := a.Sessions.ListBound(r.Context(), user.Issuer, user.Subject, ids)
-	return slices.DeleteFunc(items, func(s session.Summary) bool { return !profiles.Visible(user, s) }), err
+	items, err := a.Sessions.ListOwned(r.Context(), user.Issuer, user.Subject)
+	return slices.DeleteFunc(items, func(s session.Summary) bool { return !profile.Visible(user, s) }), err
 }
 
 func (a *App) list(w http.ResponseWriter, r *http.Request) {
@@ -78,16 +74,21 @@ func (a *App) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := auth.Current(r)
-	p, ok := currentProfiles(r).Lookup(input.Profile)
+	catalog := a.Profiles.Current()
+	if !catalog.Available() {
+		http.Error(w, "Agent profiles temporarily unavailable", 503)
+		return
+	}
+	p, ok := catalog.Lookup(input.Profile)
 	if !ok {
 		http.Error(w, "Unknown profile", http.StatusBadRequest)
 		return
 	}
-	if !profile.Allows(p, user) {
-		http.Error(w, "No permission to launch this profile", 403)
-		return
-	}
-	if !profile.Apply(p, user, &input.Options) {
+	if err := p.Apply(user, &input.Options); err != nil {
+		if errors.Is(err, profile.ErrForbidden) {
+			http.Error(w, "No permission to launch this profile", http.StatusForbidden)
+			return
+		}
 		http.Error(w, "Invalid profile or incompatible launch options", 400)
 		return
 	}
@@ -103,15 +104,6 @@ func (a *App) create(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Location", "/api/sessions/"+sess.ID)
 	jsonResponse(w, http.StatusAccepted, sess.Summary())
-}
-
-func (a *App) get(w http.ResponseWriter, r *http.Request) {
-	sess, err := a.Sessions.Summary(r.Context(), r.PathValue("id"))
-	if err != nil {
-		requestError(w, err)
-		return
-	}
-	jsonResponse(w, http.StatusOK, sess)
 }
 
 func (a *App) stop(w http.ResponseWriter, r *http.Request) {
@@ -169,9 +161,12 @@ func (a *App) rename(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusOK, sess.Summary())
 }
 
-func (a *App) proxy(workerPath string) http.HandlerFunc {
+func (a *App) proxy(workerPath string, allowed accessCheck) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sess, err := a.Sessions.Get(r.Context(), r.PathValue("id"))
+		if err == nil && !allowed(r, sess.Summary()) {
+			err = session.ErrNotFound
+		}
 		if err != nil {
 			requestError(w, err)
 			return

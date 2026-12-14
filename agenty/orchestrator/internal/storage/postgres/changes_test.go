@@ -40,20 +40,20 @@ func TestFenceBlocksEvenFreshReadsByPreviousOwner(t *testing.T) {
 	if _, err := api.SetTitle(ctx, s.ID, "fresh", false); err != nil {
 		t.Fatal(err)
 	}
-	fresh, err := old.Get(ctx, s.ID)
+	fresh, err := old.GetForReconcile(ctx, s.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := old.Check(ctx, s.ID); !errors.Is(err, ErrFenced) {
 		t.Fatal(err)
 	}
-	if ok, err := old.CompareAndSwap(ctx, fresh); ok || !errors.Is(err, ErrFenced) {
+	if ok, err := old.SaveObservation(ctx, fresh, session.Observation{}); ok || !errors.Is(err, ErrFenced) {
 		t.Fatal(ok, err)
 	}
 	if ok, err := old.Delete(ctx, s.ID, fresh.Revision); ok || !errors.Is(err, ErrFenced) {
 		t.Fatal(ok, err)
 	}
-	if ok, err := current.CompareAndSwap(ctx, fresh); !ok || err != nil {
+	if ok, err := current.SaveObservation(ctx, fresh, session.Observation{}); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
 	if ok, err := current.Delete(ctx, s.ID, fresh.Revision+1); !ok || err != nil {
@@ -304,7 +304,22 @@ func TestMultiplexShardSubscriptions(t *testing.T) {
 	_, db := testSessions(t, testdb.URL(t))
 	requests := make(chan session.WorkSubscription, 4)
 	done := make(chan error, 1)
-	go func() { done <- db.ListenWork(ctx, requests, func(bool) {}) }()
+	online := make(chan struct{}, 1)
+	go func() {
+		done <- db.ListenWork(ctx, requests, func(ready bool) {
+			if ready {
+				select {
+				case online <- struct{}{}:
+				default:
+				}
+			}
+		})
+	}()
+	select {
+	case <-online:
+	case <-ctx.Done():
+		t.Fatal("idle controller never signalled readiness")
+	}
 	first, second := "first", "second"
 	for session.Shard(second) == session.Shard(first) {
 		second += "x"

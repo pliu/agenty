@@ -2,7 +2,7 @@
 
 The [chart](../orchestrator/README.md#helm-configuration) runs two API pods and two controller pods by default. Scale the API for HTTP traffic and concurrent streams. Scale controllers for worker startup, recovery and lifecycle work. The bundled PostgreSQL instance is a single point of failure. Increasing replicas also increases connection demand.
 
-Each API replica maintains one [profile watch](AUTH.md#managing-agent-profiles) for its namespace. Authorization reads the local snapshot. The number of watches scales with API replicas, independently of the number of sessions.
+Each API replica maintains one [profile watch](AUTH.md#managing-agent-profiles) for its namespace. New launches use the local profile snapshot. Existing sessions use the owner and policy recorded in PostgreSQL. The number of watches scales with API replicas, independently of the number of sessions.
 
 ## Shard assignment and failover
 
@@ -61,7 +61,7 @@ Adding worker nodes requires the `agenty.local/worker=true` label, enough storag
 | --- | --- | --- |
 | New pods appear slowly during bursts | Shard watches share one Kubernetes client per controller with 20 requests per second and a burst of 40. A cold start can require pod, Service and claim lookups plus claim and pod creation. | Measure client throttling separately from scheduling and image pull time. Make client QPS, burst and queue concurrency configurable. Cap outstanding starts and budget API traffic across replicas. |
 | Session updates slow down | Each API replica with subscribers loads one [session summary](../orchestrator/internal/api/events.go) per change and shares it with local browsers. Slow subscribers reconnect for a snapshot. | Measure notification delay and coalesce bursts for the same session if necessary. |
-| Writes or snapshots delay requests | Each browser reconnect loads all sessions. | Measure store latency and snapshot size. Page older stopped sessions, then tune database connections. |
+| Writes or snapshots delay requests | Each browser reconnect loads the signed-in owner’s sessions. | Measure store latency and snapshot size. Page older stopped sessions, then tune database connections. |
 | Live chat saturates the process | The coordinator proxies worker HTTP and server-sent events (SSE). | Track open streams, bytes per second, memory and file descriptors. Scale API replicas independently of lifecycle work. |
 
 Tune one limit at a time. Increasing queue concurrency while the Kubernetes client is throttled can simply move the wait into the client. Each replica can open ten pooled PostgreSQL connections by default. Set `postgres.poolSize` to adjust this limit per process and `postgres.maxConnections` to adjust the server limit. Add one dedicated listener per API replica and one per controller replica. Reconnecting a controller listener triggers a scan of all its owned shards. Budget connections for rolling upgrades as well.

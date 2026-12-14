@@ -1,8 +1,11 @@
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from ..metrics import TurnMetrics
+
+
+TurnStatus = Literal["completed", "failed", "interrupted", "cancelled"]
 
 
 class AgentHost(Protocol):
@@ -15,7 +18,7 @@ class AgentHost(Protocol):
     def fail_provider(self) -> None: ...
     def ready(self) -> None: ...
     def emit(self, kind: str, data: dict[str, Any]) -> None: ...
-    def complete(self, result: dict[str, Any], *, usage_grace: float = 0) -> None: ...
+    def complete(self, status: TurnStatus, *, answer: str | None = None, usage_grace: float = 0) -> None: ...
     async def ask(self, kind: str, details: dict[str, Any]) -> dict[str, Any]: ...
 
 

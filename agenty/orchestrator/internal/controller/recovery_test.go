@@ -98,7 +98,7 @@ func TestDeadlinesAndStopAccounting(t *testing.T) {
 	s.Run.ReadyAt = s.Run.StartedAt
 	st.current = s
 	rt.worker = nil
-	if err := r.Reconcile(t.Context(), s); err != nil || !st.current.Run.MissingEvidence {
+	if err := r.Reconcile(t.Context(), s); err != nil || !st.observation.MissingEvidence {
 		t.Fatal(st.current, err)
 	}
 }

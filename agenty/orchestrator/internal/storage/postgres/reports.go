@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/pricing"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 )
 
-func (s *Store) ReportSource(ctx context.Context, id string) (session.ReportSource, error) {
+func (s *Store) ReportSource(ctx context.Context, id string) (_ session.ReportSource, opErr error) {
+	defer s.measure("report_source", time.Now(), &opErr)
 	var source session.ReportSource
 	err := s.db.QueryRowContext(ctx, `SELECT s.id,s.provider,s.mode,r.id,r.pod_uid
     FROM sessions s JOIN runs r ON r.id=s.run_id WHERE s.id=$1`, id).Scan(&source.ID, &source.Provider, &source.Mode, &source.RunID, &source.WorkerID)
@@ -19,7 +21,8 @@ func (s *Store) ReportSource(ctx context.Context, id string) (session.ReportSour
 	return source, err
 }
 
-func (s *Store) AdvanceReport(ctx context.Context, id, runID, workerID string, turn int64, cost session.CostUpdate) (bool, error) {
+func (s *Store) AdvanceReport(ctx context.Context, id, runID, workerID string, turn int64, cost session.CostUpdate) (_ bool, opErr error) {
+	defer s.measure("advance_report", time.Now(), &opErr)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err

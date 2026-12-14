@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/controller"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
@@ -46,7 +47,7 @@ func TestPromptBodyLimit(t *testing.T) {
 			}
 			path := "/api/sessions/" + s.ID
 			if mode == session.ModeInteractive {
-				if err := session.NewLifecycle(db).Observe(ctx, s, session.StateReady, "", "pod", "127.0.0.1:8080"); err != nil {
+				if err := session.NewLifecycle(testdb.Controller(db)).Observe(ctx, s, session.StateReady, "", "pod", "127.0.0.1:8080"); err != nil {
 					t.Fatal(err)
 				}
 				path += "/messages"
@@ -140,7 +141,7 @@ func TestQueuedRunSurvivesRestartAndLostAcknowledgment(t *testing.T) {
 	if current := get(); current.Run.Pending != "private prompt" || current.Policy != session.PolicyBypass {
 		t.Fatal("lost pending run")
 	}
-	reconciler := controller.Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(database(t, dsn)), Sender: app.Worker, Runtime: readyWorker{}}
+	reconciler := controller.Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(testdb.Controller(database(t, dsn))), Sender: app.Worker, Runtime: readyWorker{}}
 	if err := reconciler.Reconcile(ctx, get()); err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +175,7 @@ func TestQueuedRunSurvivesRestartAndLostAcknowledgment(t *testing.T) {
 		t.Fatal("missing worker acknowledgment")
 	}
 	current.Run.Finish("completed")
-	if err := session.NewLifecycle(database(t, dsn)).Transition(ctx, current, session.StateStopped, "", ""); err != nil {
+	if err := session.NewLifecycle(testdb.Controller(database(t, dsn))).Transition(ctx, current, session.StateStopped, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if retry := submit(); retry.ID != run.ID || retry.Status != "completed" {
@@ -194,7 +195,7 @@ func TestQueuedRunSurvivesRestartAndLostAcknowledgment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := session.NewLifecycle(database(t, dsn)).Remove(ctx, deleting); err != nil {
+	if err := session.NewLifecycle(testdb.Controller(database(t, dsn))).Remove(ctx, deleting); err != nil {
 		t.Fatal(err)
 	}
 	if runs, err := app.Sessions.Runs(ctx, sess.ID); err != nil || len(runs) != 0 {
@@ -233,7 +234,7 @@ func TestOtherReplicaProxiesByPersistedIdentity(t *testing.T) {
 		}
 	}
 	check("/messages", 409)
-	r := controller.Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(database(t, dsn)), Runtime: readyWorker{}}
+	r := controller.Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(testdb.Controller(database(t, dsn))), Runtime: readyWorker{}}
 	if err := r.Reconcile(ctx, s); err != nil {
 		t.Fatal(err)
 	}
@@ -281,6 +282,12 @@ func TestHistoryIsReadOnlyAndNeverReplacesRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if s.Summary().HistoryAvailable {
+		t.Fatal("offered history without a claim")
+	}
+	if _, err := svc.RequestHistory(ctx, s.ID); !errors.Is(err, session.ErrNoHistory) {
+		t.Fatal(err)
+	}
 	s.VolumeID = "claim"
 	s.Run = session.Run{ID: "prior", StartedAt: s.CreatedAt, FinishedAt: s.CreatedAt, Status: session.RunCompleted, TurnID: 33}
 	if ok, err := db.CompareAndSwap(ctx, s); err != nil || !ok {
@@ -312,7 +319,7 @@ func TestHistoryIsReadOnlyAndNeverReplacesRun(t *testing.T) {
 	reader := s.Reader
 	reader.Address = "reader:8080"
 	reader.WorkerID = "reader"
-	if err = session.NewLifecycle(db).PublishReader(ctx, s, reader); err != nil {
+	if err = session.NewLifecycle(testdb.Controller(db)).PublishReader(ctx, s, reader); err != nil {
 		t.Fatal(err)
 	}
 	request("GET", "/messages", 200)
@@ -322,6 +329,11 @@ func TestHistoryIsReadOnlyAndNeverReplacesRun(t *testing.T) {
 	if err != nil || s.State != session.StateStopped || s.Run.ID != "prior" || s.Run.TurnID != 33 {
 		t.Fatal(err, s)
 	}
+	reader.Until = time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano)
+	if err = session.NewLifecycle(testdb.Controller(db)).PublishReader(ctx, s, reader); err != nil {
+		t.Fatal(err)
+	}
+	request("POST", "/history", 503)
 }
 
 func TestStreamRequiresReadySubscription(t *testing.T) {

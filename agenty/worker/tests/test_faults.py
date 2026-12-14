@@ -35,7 +35,7 @@ class FaultTests(unittest.IsolatedAsyncioTestCase):
                 worker.ready()
                 worker.start_turn("task")
                 worker.history.db.execute("PRAGMA query_only=ON")
-                worker.complete({"status": "completed", "result": "reply"})
+                worker.complete("completed", answer="reply")
 
             worker.agent.run = provider
             await worker.run()
@@ -64,7 +64,7 @@ class FaultTests(unittest.IsolatedAsyncioTestCase):
         worker = self.worker()
         worker.ready()
         turn = worker.start_turn("prompt")
-        worker.complete({"status": "completed", "result": "answer"})
+        worker.complete("completed", answer="answer")
         before = worker.history.snapshot()
         reader = create_reader(self.source, "uid")
         reader.freeze()
@@ -89,7 +89,7 @@ class FaultTests(unittest.IsolatedAsyncioTestCase):
         worker.ready()
 
         async def send(_):
-            worker.complete({"status": "completed", "result": "answer"})
+            worker.complete("completed", answer="answer")
             raise RuntimeError("late failure")
 
         worker.agent.send = send
@@ -124,7 +124,7 @@ class FaultTests(unittest.IsolatedAsyncioTestCase):
         while worker.history.event_id < protocol["receipt"]["turn_id"] - 1:
             worker.emit("tool", {})
         worker.start_turn("task")
-        worker.complete({"status": "completed", "result": "x" * (300 * 1024)})
+        worker.complete("completed", answer="x" * (300 * 1024))
         self.assertEqual(termination_message(worker), protocol["exit"])
         frame = worker.stream.events[-1][1].decode()
         self.assertEqual(json.loads(frame.split("data: ")[1]), protocol["oversized"])

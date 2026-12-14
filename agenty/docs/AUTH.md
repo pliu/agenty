@@ -40,9 +40,11 @@ EOF
 kubectl -n agenty get agentprofiles
 ```
 
-Each API replica [lists and watches](https://kubernetes.io/docs/reference/using-api/api-concepts/#efficient-detection-of-changes) all profiles in its namespace. Restrict write access to trusted administrators. The API waits for its first list and watch before becoming ready. A failed sync disables profile access until recovery. Profile changes close live streams so the UI reconnects and refreshes its choices and session list. Changes propagate asynchronously across replicas. OIDC group membership still refreshes at login.
+Each API replica [lists and watches](https://kubernetes.io/docs/reference/using-api/api-concepts/#efficient-detection-of-changes) all profiles in its namespace. Restrict write access to trusted administrators. The first successful list makes the replica ready. Each relist replaces the launch rules before the next watch connects. A failed sync disables new launches until recovery. The API sends updated profile choices over the session stream without interrupting chats. Replicas learn about edits asynchronously. Group membership refreshes at login.
 
-Removing a profile or restricting its groups hides affected sessions and blocks further access through the API. Running workers and session volumes remain in place. Stop workers first if they should also stop running. Restoring the same name restores access for eligible owners, so avoid reusing a name for an unrelated purpose.
+**A profile controls creation.** PostgreSQL records the owner's issuer and subject, profile ID, identity type, mode and tool policy when the session is created. The allowed groups decide who may launch a new session. An existing session keeps its recorded permissions across stops, restarts, pod replacements and new logins by its owner.
+
+For example, removing a developer from the launch group prevents new launches after their next sign-in. They can still read, restart or delete their own sessions. Editing, deleting or reusing a profile name has the same scope. Profile deletion cannot revoke an existing session. The current API has no separate administrative revocation operation for a session.
 
 ## Launch and access decisions
 
@@ -51,7 +53,7 @@ Removing a profile or restricting its groups hides affected sessions and blocks 
 | Who can launch? | A signed-in person in any group listed in the profile’s `spec.allowedGroups`. The default is `developers`. An empty list admits every authenticated user. |
 | What can they choose? | The profile, an enabled model provider and an optional model and title. The server enforces interactive mode and the `ask` tool policy. |
 | Who owns a session? | The verified issuer and subject (`iss`, `sub`) at creation. Names and group memberships can change. The owner and profile remain fixed when a pod is replaced or a session resumes. |
-| Who can see or control it? | The owner must still qualify for the profile. Sharing a group grants no access to colleagues' sessions. This applies to lists, updates, history, worker messages, decisions, lifecycle controls and deletion. |
+| Who can see or control it? | Only the signed-in owner of a delegated interactive session can access it. Sharing a group grants no access to colleagues' sessions. This applies to lists, updates, history, worker messages, decisions, lifecycle controls and deletion. |
 | What happens on logout? | Agenty revokes the browser session. Workers keep their current state. The user can sign in again. An external identity provider may still have its own SSO session. |
 
 The session table indexes creation keys by owner and profile. Two people can retry the same key independently. List queries are scoped in PostgreSQL. A live subscription checks each update and sends deletion IDs only for sessions it has shown. The API returns 404 for inaccessible IDs before contacting a worker. Owner identifiers stay out of session JSON.
@@ -95,7 +97,7 @@ Keep the **launcher**, the **acting principal** and the **viewer** separate. Lau
 
 | Profile type | Acting principal | Downstream authorization |
 | --- | --- | --- |
-| Delegated interactive | Human owner with the session as actor | Intersect the user's current rights, the profile's maximum permissions and the session's active grants. A user can approve additional time-limited grants within both limits. |
+| Delegated interactive | Human owner with the session as actor | Intersect the user's current rights, the profile limits recorded at session creation and the session's active grants. A user can approve additional time-limited grants within both limits. |
 | Static team debugger | Dedicated principal for a team role | Centrally managed fixed role bindings for that team. An authorized human or automation may trigger it. The launcher cannot increase its rights. |
 
 A future broker can verify a [pod-bound workload identity](https://kubernetes.io/docs/reference/access-authn-authz/service-accounts-admin/#bound-service-account-tokens), match the pod UID to the current session and run, then evaluate each requested resource and action. Bind grant expiry and revocation to the run. Where services require OAuth, issue short-lived audience-specific credentials. A gateway can enforce a shared authorization model for services it fronts if workers cannot bypass it. Record the launcher, actor, resource, action and authorization result without storing bearer tokens.

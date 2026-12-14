@@ -17,11 +17,11 @@ import (
 )
 
 type readinessStore struct {
-	session.Store
+	session.LifecycleStore
 	current session.Session
 }
 
-func (s *readinessStore) CompareAndSwap(_ context.Context, n session.Session) (bool, error) {
+func (s *readinessStore) SaveObservation(_ context.Context, n session.Session, _ session.Observation) (bool, error) {
 	if n.Revision != s.current.Revision {
 		return false, nil
 	}

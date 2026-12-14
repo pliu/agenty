@@ -7,15 +7,10 @@ type Population struct {
 	Count                 int
 }
 
-// RevisionStore is shared by user commands and fenced observations.
-type RevisionStore interface {
-	Get(ctx context.Context, id string) (Session, error)
-	CompareAndSwap(ctx context.Context, next Session) (bool, error)
-}
-
 // LifecycleStore is the write path for a single controller assignment.
 type LifecycleStore interface {
-	RevisionStore
+	GetForReconcile(context.Context, string) (Session, error)
+	SaveObservation(context.Context, Session, Observation) (bool, error)
 	Delete(ctx context.Context, id string, revision int64) (bool, error)
 	FinishedWorker(ctx context.Context, id, runID, uid string, verified bool) (bool, error)
 	// WithDispatch serializes bounded admission against Stop, Delete and takeover.
@@ -23,14 +18,14 @@ type LifecycleStore interface {
 }
 
 type Catalog interface {
-	ListBound(context.Context, string, string, []string) ([]Summary, error)
+	ListOwned(ctx context.Context, issuer, subject string) ([]Summary, error)
 	Summary(ctx context.Context, id string) (Summary, error)
-	List(ctx context.Context, states ...string) ([]Summary, error)
 	Runs(ctx context.Context, id string) ([]RunSummary, error)
 }
 
 type SessionStore interface {
-	RevisionStore
+	Get(ctx context.Context, id string) (Session, error)
+	CompareAndSwap(ctx context.Context, next Session) (bool, error)
 	UpdateTitle(ctx context.Context, id, title string, onlyIfEmpty bool) (Session, error)
 	Catalog
 	// Insert returns the existing record for a duplicate nonempty key.
@@ -53,9 +48,8 @@ type ReportStore interface {
 	AdvanceReport(ctx context.Context, id, runID, workerID string, turn int64, cost CostUpdate) (bool, error)
 }
 
-// Store is the complete data interface implemented by the backend.
-type Store interface {
-	LifecycleStore
+// APIStore is the data interface for API replicas.
+type APIStore interface {
 	SessionStore
 	PopulationStore
 	ReportStore

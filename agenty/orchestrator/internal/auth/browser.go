@@ -72,7 +72,7 @@ func (s *Server) valid(u User) bool {
 func (s *Server) Require(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if r.Method != "GET" && r.Method != "HEAD" && r.Header.Get("Origin") != s.config.PublicURL {
+		if r.Method != "GET" && r.Method != "HEAD" && r.Header.Get("Origin") != s.origin {
 			http.Error(w, "Expected same-origin request", http.StatusForbidden)
 			return
 		}

@@ -21,7 +21,7 @@ function outstanding(id) {
   return stored?.digest ? { [stored.digest]: stored.key } : stored || {};
 }
 
-export async function retryKey(id, text, chooseNew) {
+async function prepare(id, text, chooseNew) {
   const submission = submissionFor(id, text);
   let retry = submission.attempted;
   try {
@@ -34,13 +34,20 @@ export async function retryKey(id, text, chooseNew) {
       submission.key = previous;
     }
   } catch { /* In-memory recovery when storage is disabled. */ }
-  if (retry && chooseNew?.()) submission.key = crypto.randomUUID();
+  if (retry && chooseNew?.()) {
+    submission.key = crypto.randomUUID();
+    retry = false;
+  }
   submission.attempted = true;
   try {
     if (submission.digest) sessionStorage.setItem(retryPrefix + id,
       JSON.stringify({ ...outstanding(id), [submission.digest]: submission.key }));
   } catch { /* In-memory only. */ }
-  return submission.key;
+  return { key: submission.key, retry };
+}
+
+export async function retryKey(id, text, chooseNew) {
+  return (await prepare(id, text, chooseNew)).key;
 }
 
 export function clearRetry(id, key) {
@@ -56,26 +63,16 @@ export function clearRetry(id, key) {
   } catch { /* In-memory only. */ }
 }
 
-export function pruneRetries(live) {
-  const tracked = new Set(submissions.keys());
-  try {
-    for (const key of Object.keys(sessionStorage)) {
-      if (key.startsWith(retryPrefix)) tracked.add(key.slice(retryPrefix.length));
-    }
-  } catch { /* In-memory only. */ }
-  for (const id of tracked) {
-    if (id !== "create" && !live.has(id)) clearRetry(id);
-  }
-}
-
-export async function sendPrompt(id, text, send, chooseNew) {
-  const key = await retryKey(id, text, chooseNew);
+// A rejection of a retry says nothing about a previous ambiguous attempt.
+export async function sendWithReceipt(id, text, send, chooseNew) {
+  const { key, retry } = await prepare(id, text, chooseNew);
   try {
     const response = await send(key);
     clearRetry(id, key);
     return response;
   } catch (error) {
-    if (error.status === 409 && error.details?.code === "turn_ended") clearRetry(id, key);
+    const rejected = [400, 403, 404, 409, 413, 422].includes(error.status);
+    if ((!retry && rejected) || error.details?.code === "turn_ended") clearRetry(id, key);
     throw error;
   }
 }

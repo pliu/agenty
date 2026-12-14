@@ -93,7 +93,7 @@ export async function listen(id, signal, { onSnapshot, onEvent, onConnection, on
         });
         if (cursor === undefined && !signal.aborted) {
           onConnection(false);
-          continue; // refetch immediately before a one-shot worker exits
+          continue;
         }
       }
     } catch (error) {
@@ -106,10 +106,14 @@ export async function listen(id, signal, { onSnapshot, onEvent, onConnection, on
 }
 
 export async function stoppedHistory(id, signal) {
-  await request(sessionURL(id) + "/history", { method: "POST", signal });
+  let requested = false;
   for (let attempt = 0; attempt < 90; attempt++) {
     signal.throwIfAborted();
     try {
+      if (!requested) {
+        await request(sessionURL(id) + "/history", { method: "POST", signal });
+        requested = true;
+      }
       return await snapshot(id, signal);
     } catch (error) {
       if (signal.aborted || ![502, 503, 504].includes(error.status)) throw error;
@@ -120,7 +124,7 @@ export async function stoppedHistory(id, signal) {
 }
 
 // Own selection, cancellation and retries together. Runs can change without
-// the selected session changing during recovery or one-shot follow-ups.
+// the selected session changing during recovery.
 export function conversation(callbacks) {
   let active;
   function close() {

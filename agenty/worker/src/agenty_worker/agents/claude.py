@@ -59,7 +59,7 @@ class ClaudeAgent(Agent):
                     status = "failed" if message.is_error else "completed"
                     if getattr(message, "terminal_reason", None) in {"interrupted", "aborted_streaming", "aborted_tools"}:
                         status = "interrupted"
-                    self.worker.complete({"status": status, "result": message.result, "reason": message.subtype})
+                    self.worker.complete(status, answer=message.result if status == "completed" else None)
 
     async def approve_tool(self, tool, inputs, _context):
         from claude_agent_sdk.types import PermissionResultAllow, PermissionResultDeny

@@ -145,7 +145,7 @@ element("compose").onsubmit = async event => {
       prompt.value = "";
       showError();
     }
-    if (!session.title && session.mode === "interactive") {
+    if (!session.title) {
       const title = firstTitle(text);
       try {
         await api.rename(id, title, true);

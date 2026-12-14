@@ -15,7 +15,7 @@ import (
 	"github.com/pliu/agenty/agenty/orchestrator/internal/turns"
 )
 
-func setup(t *testing.T) (*Metrics, *testdb.Services, session.Store) {
+func setup(t *testing.T) (*Metrics, *testdb.Services, session.APIStore) {
 	t.Helper()
 	raw, err := postgres.Open(testdb.URL(t))
 	if err != nil {
@@ -23,9 +23,12 @@ func setup(t *testing.T) (*Metrics, *testdb.Services, session.Store) {
 	}
 	t.Cleanup(func() { raw.Close() })
 	m := New(func() int { return 3 })
-	store := m.Store(raw)
-	service := testdb.Both(store)
-	service.Service.OnTransition = m.Transition
+	store := raw
+	store.OnOperation = m.Storage
+	m.RegisterPopulation(store)
+	service := testdb.Both(store, raw)
+
+	service.Service.OnCreated = m.Created
 	service.Lifecycle.OnTransition = m.Transition
 	return m, service, store
 }
@@ -98,7 +101,7 @@ func TestLifecycle(t *testing.T) {
 	}
 	refresh()
 	change(session.StateStarting, "ImagePullBackOff")
-	s.Failure = session.ImagePull
+	svc.Lifecycle = svc.WithObservation(session.Observation{Failure: session.ImagePull})
 	change(session.StateFailed, "Worker startup timed out")
 	scrape(t, handler, `agenty_worker_startup_failures_total{provider="claude",reason="image_pull"} 1`)
 }
@@ -204,7 +207,7 @@ func TestHTTPAndSSE(t *testing.T) {
 }
 
 func TestRecoveryTimerSurvivesControllerChange(t *testing.T) {
-	a, svc, store := setup(t)
+	a, svc, _ := setup(t)
 	ctx := t.Context()
 	s, err := svc.Create(ctx, session.Options{Mode: session.ModeInteractive, Provider: "codex"}, "")
 	if err != nil {
@@ -221,9 +224,9 @@ func TestRecoveryTimerSurvivesControllerChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := New(func() int { return 0 })
-	replacement := session.NewLifecycle(store)
+	replacement := *svc.Lifecycle
 	replacement.OnTransition = b.Transition
-	s, err = replacement.Get(ctx, s.ID)
+	s, err = replacement.GetForReconcile(ctx, s.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

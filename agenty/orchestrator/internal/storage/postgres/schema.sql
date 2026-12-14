@@ -81,8 +81,15 @@ ALTER TABLE sessions
 ALTER TABLE sessions
     ADD COLUMN IF NOT EXISTS owner_issuer text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS owner_subject text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS startup_failures integer NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS profile_identity text,
     ADD COLUMN IF NOT EXISTS profile_id text NOT NULL DEFAULT '',
     DROP CONSTRAINT IF EXISTS sessions_idempotency_key_key;
+-- Only delegated interactive profiles existed before identity was recorded.
+UPDATE sessions SET profile_identity = CASE WHEN profile_id<>'' AND owner_issuer<>'' AND owner_subject<>'' AND mode='interactive' AND policy='ask'
+    THEN 'delegated' ELSE '' END WHERE profile_identity IS NULL;
+ALTER TABLE sessions ALTER COLUMN profile_identity SET DEFAULT '';
+ALTER TABLE sessions ALTER COLUMN profile_identity SET NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS session_owner_key
     ON sessions(owner_issuer, owner_subject, profile_id, idempotency_key);
 
@@ -97,3 +104,6 @@ CREATE TABLE IF NOT EXISTS browser_sessions (
     expires_at timestamptz NOT NULL
 );
 CREATE INDEX IF NOT EXISTS browser_expiry ON browser_sessions(expires_at);
+
+-- Short-lived identity proofs for delayed creates from earlier runs.
+ALTER TABLE resource_cleanup ADD COLUMN IF NOT EXISTS finished_workers jsonb NOT NULL DEFAULT '{}';

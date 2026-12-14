@@ -52,7 +52,7 @@ func (p controllerPool) serve(parent context.Context, shard int, synced func()) 
 	if err != nil {
 		return err
 	}
-	sessions := session.NewLifecycle(p.monitor.Instrument(scoped))
+	sessions := session.NewLifecycle(scoped)
 	sessions.OnTransition = p.monitor.Transition
 	reconciler := controller.Reconciler{Sessions: sessions, Check: scoped.Check, Runtime: workers, StartupTimeout: p.timeout, Sender: p.client}
 	// Publish only after the fence and informer are ready. The listener

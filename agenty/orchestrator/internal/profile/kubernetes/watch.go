@@ -74,6 +74,9 @@ func (s *Source) sync(ctx context.Context, catalog *profile.Catalog) error {
 	for i := range items.Items {
 		update(profiles, &items.Items[i], false)
 	}
+	// Publish the list before opening the watch. A blocked handshake must
+	// never extend grants that the list has already withdrawn.
+	catalog.Replace(profiles)
 	timeout := int64(120)
 	watchCtx, stop := context.WithTimeout(ctx, time.Duration(timeout)*time.Second+10*time.Second)
 	defer stop()
@@ -82,7 +85,6 @@ func (s *Source) sync(ctx context.Context, catalog *profile.Catalog) error {
 		return err
 	}
 	defer stream.Stop()
-	catalog.Replace(profiles)
 	for {
 		select {
 		case <-watchCtx.Done():
@@ -107,10 +109,6 @@ func (s *Source) sync(ctx context.Context, catalog *profile.Catalog) error {
 func update(profiles profile.Set, obj *v1alpha1.AgentProfile, deleted bool) {
 	delete(profiles, obj.Name)
 	if deleted || obj.DeletionTimestamp != nil {
-		return
-	}
-	if !profile.Valid(obj) {
-		log.Printf("ignoring invalid AgentProfile %q", obj.Name)
 		return
 	}
 	profiles[obj.Name] = obj

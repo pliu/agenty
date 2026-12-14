@@ -33,9 +33,10 @@ var (
 
 // Binding is immutable across runs. Only the API supplies it at creation.
 type Binding struct {
-	Profile string `json:"profile,omitempty"`
-	Issuer  string `json:"-"`
-	Subject string `json:"-"`
+	Profile  string `json:"profile,omitempty"`
+	Identity string `json:"-"`
+	Issuer   string `json:"-"`
+	Subject  string `json:"-"`
 }
 
 type Options struct {
@@ -57,9 +58,8 @@ type Session struct {
 	Binding
 	Reader Reader `json:"-"`
 
-	InitialTitle string      `json:"-"`
-	ResourceKey  string      `json:"-"`
-	Failure      FailureCode `json:"-"`
+	InitialTitle string `json:"-"`
+	ResourceKey  string `json:"-"`
 
 	EstimatedCostUSD *float64 `json:"estimated_cost_usd"`
 	CostPartial      bool     `json:"cost_partial"`
@@ -69,6 +69,7 @@ type Session struct {
 	State            string   `json:"state"`
 	DesiredState     string   `json:"desired_state"`
 	RecoveryStarted  string   `json:"-"`
+	StartupFailures  int      `json:"-"`
 	RestartCount     int      `json:"-"`
 	Reason           string   `json:"reason,omitempty"`
 	CreatedAt        string   `json:"created_at"`
@@ -82,21 +83,19 @@ type Session struct {
 
 // A run owns one worker lifetime. Its turns and responses live on the worker volume.
 type Run struct {
-	MissingEvidence bool   `json:"-"`
-	ReadyAt         string `json:"-"`
-	ExitRecorded    bool   `json:"-"`
+	ReadyAt      string `json:"-"`
+	ExitRecorded bool   `json:"-"`
 
-	ID          string    `json:"id"`
-	Status      RunStatus `json:"status"`
-	StartedAt   string    `json:"started_at"`
-	FinishedAt  string    `json:"finished_at,omitempty"`
-	TurnID      int64     `json:"turn_id,omitempty"`
-	Address     string    `json:"-"`
-	WorkerID    string    `json:"-"`
-	Key         string    `json:"-"`
-	Digest      string    `json:"-"`
-	Pending     string    `json:"-"`
-	FinalTurnID int64     `json:"-"` // optional exit evidence for the final lifecycle write
+	ID         string    `json:"id"`
+	Status     RunStatus `json:"status"`
+	StartedAt  string    `json:"started_at"`
+	FinishedAt string    `json:"finished_at,omitempty"`
+	TurnID     int64     `json:"turn_id,omitempty"`
+	Address    string    `json:"-"`
+	WorkerID   string    `json:"-"`
+	Key        string    `json:"-"`
+	Digest     string    `json:"-"`
+	Pending    string    `json:"-"`
 }
 
 type RunStatus string
@@ -149,6 +148,7 @@ func (s Run) Summary() RunSummary {
 
 // Summary is a read-only projection. It cannot be used for lifecycle writes.
 type Summary struct {
+	HistoryAvailable bool `json:"history_available"`
 	Binding
 	EstimatedCostUSD *float64   `json:"estimated_cost_usd"`
 	CostPartial      bool       `json:"cost_partial"`
@@ -168,6 +168,7 @@ type Summary struct {
 func (s Session) Summary() Summary {
 	return Summary{
 		Binding:          s.Binding,
+		HistoryAvailable: s.State == StateStopped && s.VolumeID != "",
 		EstimatedCostUSD: s.EstimatedCostUSD,
 		CostPartial:      s.CostPartial,
 		ID:               s.ID,

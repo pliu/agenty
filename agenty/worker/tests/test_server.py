@@ -24,6 +24,41 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.history.close)
         self.worker = Worker("claude", None, self.history)
 
+    async def test_interrupt_timeout_retires_provider(self):
+        self.worker.ready()
+        turn = self.worker.start_turn("task")
+        self.worker.agent.interrupt = AsyncMock(side_effect=TimeoutError)
+        self.worker.run = AsyncMock()
+        async with TestClient(TestServer(create_app(self.worker, ""))) as client:
+            response = await client.post("/interrupt", json={"run_id": "", "turn_id": turn})
+            self.assertEqual(response.status, 503)
+            self.assertEqual((await client.get("/healthz")).status, 503)
+            self.assertEqual(self.history.turn(turn)["status"], "failed")
+            self.assertTrue(self.worker.finished.is_set())
+
+    def test_only_success_can_publish_an_answer(self):
+        self.worker.ready()
+        self.worker.start_turn("task")
+        self.worker.emit("text.delta", {"text": "partial work"})
+        self.worker.complete("failed", answer="private provider error")
+        reply = self.history.snapshot()["messages"][-1]
+        self.assertEqual(reply["partial_text"], "partial work")
+        self.assertEqual(reply["text"], "")
+        self.assertNotIn(b"private provider error", self.worker.stream.events[-1][1])
+
+    def test_oversized_events_are_not_failures(self):
+        for kind in ("tool", "text.delta"):
+            self.worker.emit(kind, {"text": "x" * 300000})
+            frame = self.worker.stream.events[-1][1]
+            self.assertNotIn(b"agent.error", frame)
+            self.assertLess(len(frame), 256 * 1024)
+
+    def test_empty_volume_has_no_messages(self):
+        from agenty_worker.reader import read_snapshot
+        source = Path(self.state_path) / "empty.sqlite3"
+        self.assertEqual(read_snapshot(source), {"messages": [], "requests": [], "through_event_id": 0})
+        self.assertFalse(source.exists())
+
     def test_policy_contract(self):
         fixture = Path(__file__).resolve().parents[2] / "contracts" / "worker.json"
         contract = json.loads(fixture.read_text())
@@ -74,7 +109,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b"event: snapshot.required", self.worker.stream.events[-1][1])
         self.assertEqual(self.history.snapshot()["requests"][0]["status"], "pending")
 
-        self.worker.complete({"status": "interrupted"})
+        self.worker.complete("interrupted")
         with self.assertRaises(asyncio.CancelledError):
             await approval
         self.assertFalse(self.worker.pending)
@@ -218,7 +253,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.history.db.total_changes, before)
         self.assertEqual(self.history.snapshot()["messages"][-1]["text"], "a" * 20)
         self.worker.emit("text.delta", {"text": "b"})
-        self.worker.complete({"status": "completed", "result": "final"})
+        self.worker.complete("completed", answer="final")
         row = self.history.db.execute("SELECT reply, status FROM turns").fetchone()
         self.assertEqual(tuple(row), ("final", "completed"))
 
@@ -249,7 +284,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.worker.agent, "send", new_callable=AsyncMock) as send:
             first = await self.worker.submit("hi", "intent")
             self.assertEqual(await self.worker.submit("hi", "intent"), first)
-            self.worker.complete({"status": "completed", "result": "done"})
+            self.worker.complete("completed", answer="done")
             self.assertEqual(await self.worker.submit("hi", "intent"), first)
             send.assert_awaited_once_with("hi")
         self.history.close()
@@ -272,7 +307,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         worker.ready()
         worker.run = AsyncMock()
         first = worker.start_turn("first")
-        worker.complete({"status": "completed", "result": "ok"})
+        worker.complete("completed", answer="ok")
         second = worker.start_turn("second")
         worker.agent.interrupt = AsyncMock(return_value=True)
         async with TestClient(TestServer(create_app(worker, ""))) as client:

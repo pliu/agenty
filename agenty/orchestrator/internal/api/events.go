@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/auth"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/profile"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 )
 
@@ -109,7 +110,8 @@ func (u *Updates) Publish(ctx context.Context, svc interface {
 func (a *App) sessionEvents(w http.ResponseWriter, r *http.Request) {
 	updates, unsubscribe := a.Updates.subscribe()
 	defer unsubscribe()
-	if a.Runtime != nil && !a.Runtime.Ready() {
+	profiles := a.Profiles.Current()
+	if profiles == nil || a.Runtime != nil && !a.Runtime.Ready() {
 		http.Error(w, "Session updates temporarily unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -136,7 +138,6 @@ func (a *App) sessionEvents(w http.ResponseWriter, r *http.Request) {
 	for _, s := range items {
 		known[s.ID] = true
 	}
-	profiles := currentProfiles(r)
 	if !send("snapshot", items) || !send("profiles", profiles.Allowed(user)) {
 		return
 	}
@@ -146,17 +147,22 @@ func (a *App) sessionEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-profiles.Changed():
+			profiles = a.Profiles.Current()
+			if !send("profiles", profiles.Allowed(user)) {
+				return
+			}
 		case <-ticker.C:
 			if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil || controller.Flush() != nil {
 				return
 			}
 		case event, ok := <-updates:
-			if !ok || profiles.Lifetime().Err() != nil {
+			if !ok {
 				return
 			}
 			switch v := event.value.(type) {
 			case session.Summary:
-				if !profiles.Visible(user, v) {
+				if !profile.Visible(user, v) {
 					continue
 				}
 				known[v.ID] = true

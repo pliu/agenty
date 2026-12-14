@@ -19,8 +19,12 @@ def read_snapshot(source):
             original = source.with_name(source.name + suffix)
             if original.is_symlink():
                 raise ValueError("Unexpected history symlink")
-            if not suffix or original.exists():
+            try:
                 copyfile(original, target.with_name(target.name + suffix))
+            except FileNotFoundError:
+                if not suffix:
+                    # Stop can win before the first worker initializes SQLite.
+                    return {"through_event_id": 0, "messages": [], "requests": []}
         history = History(target)
         try:
             return history.snapshot()

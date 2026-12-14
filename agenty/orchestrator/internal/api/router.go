@@ -1,11 +1,9 @@
 package api
 
 import (
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/auth"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/profile"
@@ -58,7 +56,12 @@ func (a *App) private() http.Handler {
 	router := http.NewServeMux()
 	router.HandleFunc("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
 		user := auth.Current(r)
-		profiles := currentProfiles(r).Allowed(user)
+		catalog := a.Profiles.Current()
+		if catalog == nil {
+			http.Error(w, "Waiting for agent profiles", 503)
+			return
+		}
+		profiles := catalog.Allowed(user)
 		jsonResponse(w, 200, map[string]any{"name": user.Name, "account": fmt.Sprintf("%x", sha256.Sum256([]byte(user.Issuer+"\x00"+user.Subject))), "profiles": profiles})
 	})
 	router.HandleFunc("GET /api/providers", func(w http.ResponseWriter, _ *http.Request) {
@@ -67,65 +70,47 @@ func (a *App) private() http.Handler {
 	router.HandleFunc("GET /api/sessions", a.list)
 	router.HandleFunc("GET /api/sessions/events", a.sessionEvents)
 	router.HandleFunc("POST /api/sessions", a.create)
-	protected := a.authorize(a.endpoints())
-	router.Handle("/api/sessions/{id}", protected)
-	router.Handle("/api/sessions/{id}/{rest...}", protected)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		snapshot := a.Profiles.Current()
-		if snapshot == nil {
-			http.Error(w, "Agent profiles temporarily unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		ctx := context.WithValue(r.Context(), profilesKey{}, snapshot)
-		// A reconnect rechecks access and sends fresh sessions and profiles.
-		if strings.HasSuffix(r.URL.Path, "/events") {
-			stream, cancel := context.WithCancel(ctx)
-			defer cancel()
-			defer context.AfterFunc(snapshot.Lifetime(), cancel)()
-			ctx = stream
-		}
-		router.ServeHTTP(w, r.WithContext(ctx))
+	a.sessionRoutes(router, func(r *http.Request, s session.Summary) bool {
+		return profile.Visible(auth.Current(r), s)
 	})
+	return router
 }
 
-type profilesKey struct{}
+type accessCheck func(*http.Request, session.Summary) bool
 
-func currentProfiles(r *http.Request) *profile.Snapshot {
-	return r.Context().Value(profilesKey{}).(*profile.Snapshot)
-}
-
-// Every operation below a session ID, including the worker proxy, must pass
-// this check. Bindings are immutable and session IDs are never reused.
-func (a *App) authorize(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s, err := a.Sessions.Summary(r.Context(), r.PathValue("id"))
-		if err != nil {
-			requestError(w, err)
-			return
+// The binding never changes, so read-only handlers can use the authorized
+// projection directly. Mutations still reload state for revision checks.
+func (a *App) sessionRoutes(router *http.ServeMux, allowed accessCheck) {
+	summary := func(next func(http.ResponseWriter, *http.Request, session.Summary)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			s, err := a.Sessions.Summary(r.Context(), r.PathValue("id"))
+			if err == nil && !allowed(r, s) {
+				err = session.ErrNotFound
+			}
+			if err != nil {
+				requestError(w, err)
+				return
+			}
+			next(w, r, s)
 		}
-		if !currentProfiles(r).Visible(auth.Current(r), s) {
-			requestError(w, session.ErrNotFound)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-func (a *App) endpoints() http.Handler {
-	router := http.NewServeMux()
-	router.HandleFunc("POST /api/sessions/{id}/runs", a.submit)
-	router.HandleFunc("POST /api/sessions/{id}/history", a.history)
-	router.HandleFunc("GET /api/sessions/{id}/runs", a.runs)
-	router.HandleFunc("GET /api/sessions/{id}", a.get)
-	router.HandleFunc("POST /api/sessions/{id}/delete", a.delete)
-	router.HandleFunc("POST /api/sessions/{id}/stop", a.stop)
-	router.HandleFunc("POST /api/sessions/{id}/start", a.start)
-	router.HandleFunc("PATCH /api/sessions/{id}", a.rename)
+	}
+	register := func(pattern string, next http.HandlerFunc) {
+		router.HandleFunc(pattern, summary(func(w http.ResponseWriter, r *http.Request, _ session.Summary) { next(w, r) }))
+	}
+	router.HandleFunc("GET /api/sessions/{id}", summary(func(w http.ResponseWriter, _ *http.Request, s session.Summary) {
+		jsonResponse(w, http.StatusOK, s)
+	}))
+	register("POST /api/sessions/{id}/runs", a.submit)
+	register("POST /api/sessions/{id}/history", a.history)
+	register("GET /api/sessions/{id}/runs", a.runs)
+	register("POST /api/sessions/{id}/delete", a.delete)
+	register("POST /api/sessions/{id}/stop", a.stop)
+	register("POST /api/sessions/{id}/start", a.start)
+	register("PATCH /api/sessions/{id}", a.rename)
 	for _, route := range []struct{ method, path string }{
 		{"GET", "/events"}, {"GET", "/messages"}, {"POST", "/messages"},
 		{"GET", "/requests"}, {"POST", "/requests/{request}"}, {"POST", "/interrupt"},
 	} {
-		router.HandleFunc(route.method+" /api/sessions/{id}"+route.path, a.proxy(route.path))
+		router.HandleFunc(route.method+" /api/sessions/{id}"+route.path, a.proxy(route.path, allowed))
 	}
-	return router
 }

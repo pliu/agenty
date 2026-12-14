@@ -10,6 +10,11 @@ import (
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 )
 
+type scopedStore struct {
+	*Store
+	token string
+}
+
 var ErrFenced = errors.New("controller no longer holds the shard write token")
 
 // Fence returns a controller-only view of the same connection pool. Serialize
@@ -23,8 +28,7 @@ func (s *Store) Fence(ctx context.Context, shard int, verify func(context.Contex
 		return nil, err
 	}
 	defer tx.Rollback()
-	next := *s
-	next.token = rand.Text()
+	next := scopedStore{Store: s, token: rand.Text()}
 	result, err := tx.ExecContext(ctx, "UPDATE shard_fences SET token=$1 WHERE shard_id=$2", next.token, shard)
 	if err != nil {
 		return nil, err
@@ -47,9 +51,9 @@ func (s *Store) Fence(ctx context.Context, shard int, verify func(context.Contex
 
 // FOR SHARE holds the barrier through commit without serializing unrelated
 // session writes in this shard. API edits use the ordinary revision checks.
-func (s *Store) checkFence(ctx context.Context, tx *sql.Tx, id string) error {
+func (s *scopedStore) checkFence(ctx context.Context, tx *sql.Tx, id string) error {
 	if s.token == "" {
-		return nil
+		return ErrFenced
 	}
 	var token string
 	err := tx.QueryRowContext(ctx, "SELECT token FROM shard_fences WHERE shard_id=$1 FOR SHARE", session.Shard(id)).Scan(&token)
@@ -64,7 +68,7 @@ func (s *Store) checkFence(ctx context.Context, tx *sql.Tx, id string) error {
 
 // Check also rejects stale work before issuing external requests. Those
 // requests retain their own UID preconditions and run idempotency keys.
-func (s *Store) Check(ctx context.Context, id string) error {
+func (s *scopedStore) Check(ctx context.Context, id string) error {
 	var valid bool
 	if err := s.db.QueryRowContext(ctx, "SELECT token=$1 FROM shard_fences WHERE shard_id=$2", s.token, session.Shard(id)).Scan(&valid); err != nil {
 		return err
@@ -78,7 +82,17 @@ func (s *Store) Check(ctx context.Context, id string) error {
 // Lock only the session being dispatched, only until the worker acknowledges
 // admission (never through agent execution). A committed stop wins over a
 // blocked retry. An already admitted turn is cancelled via pod teardown.
-func (s *Store) WithDispatch(ctx context.Context, expected session.Session, send func(context.Context) (int64, error)) (int64, error) {
+func (s *scopedStore) WithDispatch(ctx context.Context, expected session.Session, send func(context.Context) (int64, error)) (_ int64, opErr error) {
+	start := time.Now()
+	var workerErr error
+	defer func() {
+		// Do not charge network latency or a worker rejection to PostgreSQL.
+		storageErr := opErr
+		if workerErr != nil {
+			storageErr = nil
+		}
+		s.measure("dispatch", start, &storageErr)
+	}()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -99,7 +113,10 @@ func (s *Store) WithDispatch(ctx context.Context, expected session.Session, send
 	if err != nil {
 		return 0, err
 	}
+	sent := time.Now()
 	turn, err := send(ctx)
+	start = start.Add(time.Since(sent))
+	workerErr = err
 	if err != nil || turn <= 0 {
 		return 0, err
 	}

@@ -107,7 +107,7 @@ func (a *Queue) process(ctx context.Context, r *Reconciler, id string) {
 	call, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	_, live := a.live.LoadAndDelete(id)
-	sess, err := r.Sessions.Get(call, id)
+	sess, err := r.Sessions.GetForReconcile(call, id)
 	if err == nil {
 		var delay time.Duration
 		delay, err = r.Step(call, sess, live)

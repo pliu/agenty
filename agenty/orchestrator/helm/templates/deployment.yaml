@@ -9,6 +9,10 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ $instance }}
+  {{- if not $controller }}
+  annotations:
+    agenty.local/gateway-enabled: {{ .Values.gateway.enabled | quote }}
+  {{- end }}
 spec:
   replicas: {{ (index .Values $role).replicas }}
   selector:

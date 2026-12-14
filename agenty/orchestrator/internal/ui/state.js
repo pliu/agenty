@@ -1,4 +1,4 @@
-import { clearRetry, pruneRetries } from "./submissions.js";
+import { clearRetry } from "./submissions.js";
 
 export const state = {
   sessions: [],
@@ -22,17 +22,17 @@ export function currentSession() {
   return state.sessions.find(item => item.id === state.selected);
 }
 
-function forgetSession(id) {
+function forgetSession(id, deleted = false) {
   state.drafts.delete(id);
   state.sending.delete(id);
-  clearRetry(id);
+  // Only a confirmed removal can discard an ambiguous receipt.
+  if (deleted) clearRetry(id);
 }
 
 export function updateSessions(kind, data) {
   if (kind === "snapshot") {
     const live = new Set(data.map(item => item.id));
     const tracked = new Set([...state.drafts.keys(), ...state.sending]);
-    pruneRetries(live);
     for (const id of tracked) {
       if (id !== "create" && !live.has(id)) forgetSession(id);
     }
@@ -43,7 +43,7 @@ export function updateSessions(kind, data) {
     else state.sessions[index] = data;
   } else if (kind === "removed") {
     state.sessions = state.sessions.filter(item => item.id !== data);
-    forgetSession(data);
+    forgetSession(data, true);
   }
 }
 

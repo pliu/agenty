@@ -3,7 +3,6 @@ package session
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -12,31 +11,19 @@ import (
 	"unicode/utf8"
 )
 
-type mutations[T RevisionStore] struct {
-	store        T
-	OnTransition func(before, after Session)
+type Service struct {
+	store     SessionStore
+	OnCreated func(provider, mode string)
 }
 
-type Lifecycle struct{ mutations[LifecycleStore] }
+func New(store SessionStore) *Service { return &Service{store: store} }
 
-func NewLifecycle(store LifecycleStore) *Lifecycle {
-	return &Lifecycle{mutations[LifecycleStore]{store: store}}
-}
-
-type Service struct{ mutations[SessionStore] }
-
-func New(store SessionStore) *Service { return &Service{mutations[SessionStore]{store: store}} }
-
-func (s *mutations[T]) Get(ctx context.Context, id string) (Session, error) {
+func (s *Service) Get(ctx context.Context, id string) (Session, error) {
 	return s.store.Get(ctx, id)
 }
 
-func (s *Service) List(ctx context.Context, states ...string) ([]Summary, error) {
-	return s.store.List(ctx, states...)
-}
-
-func (s *Service) ListBound(ctx context.Context, issuer, subject string, profiles []string) ([]Summary, error) {
-	return s.store.ListBound(ctx, issuer, subject, profiles)
+func (s *Service) ListOwned(ctx context.Context, issuer, subject string) ([]Summary, error) {
+	return s.store.ListOwned(ctx, issuer, subject)
 }
 
 func (s *Service) Runs(ctx context.Context, id string) ([]RunSummary, error) {
@@ -105,6 +92,9 @@ func (s *Service) Create(ctx context.Context, opts Options, key string) (Session
 	if result.Binding != opts.Binding || result.InitialTitle != opts.Title || result.Provider != opts.Provider || result.Mode != opts.Mode || result.Model != opts.Model || result.Policy != opts.Policy {
 		return Session{}, ErrIdempotencyConflict
 	}
+	if result.ID == session.ID && s.OnCreated != nil {
+		s.OnCreated(result.Provider, result.Mode)
+	}
 	return result, nil
 }
 
@@ -121,10 +111,6 @@ func (r *Run) Finish(outcome RunStatus) {
 	}
 }
 
-func (s *mutations[T]) save(ctx context.Context, next Session) (bool, error) {
-	return s.store.CompareAndSwap(ctx, next)
-}
-
 // Retry user edits against the latest revision. Runtime observations use
 // a single conditional write because they can become stale during an API call.
 func (s *Service) update(ctx context.Context, id string, edit func(*Session)) (Session, error) {
@@ -138,7 +124,7 @@ func (s *Service) update(ctx context.Context, id string, edit func(*Session)) (S
 		if next == current {
 			return current, nil
 		}
-		ok, err := s.transition(ctx, current, next)
+		ok, err := s.store.CompareAndSwap(ctx, next)
 		if err != nil {
 			return Session{}, err
 		}
@@ -152,6 +138,8 @@ func (s *Service) update(ctx context.Context, id string, edit func(*Session)) (S
 func (s *Service) Start(ctx context.Context, id string) (Session, error) {
 	return s.update(ctx, id, func(session *Session) {
 		if session.Mode == ModeInteractive && (session.State == StateStopped || session.State == StateFailed) {
+			session.StartupFailures = 0
+			session.RestartCount = 0
 			session.start()
 		}
 	})
@@ -165,6 +153,7 @@ func (s *Service) Stop(ctx context.Context, id string) (Session, error) {
 		}
 		session.DesiredState = DesiredStopped
 		session.RestartCount = 0
+		session.StartupFailures = 0
 		session.State, session.Reason = StateStopping, ""
 		session.RecoveryStarted = ""
 		session.Run.Finish(RunCancelled)
@@ -188,65 +177,12 @@ func (s *Service) SetTitle(ctx context.Context, id, title string, onlyIfEmpty bo
 	return s.store.UpdateTitle(ctx, id, title, onlyIfEmpty)
 }
 
-var ErrWrongMode = errors.New("run submission requires a one-shot session")
-
-func (s *Service) Submit(ctx context.Context, id, key, text string) (Run, error) {
-	key = strings.TrimSpace(key)
-	if key == "" || len(key) > MaxKeyBytes {
-		return Run{}, fmt.Errorf("%w: send an Idempotency-Key of up to %d bytes", ErrInvalidOptions, MaxKeyBytes)
-	}
-	hash := sha256.Sum256([]byte(text))
-	digest := hex.EncodeToString(hash[:])
-	for {
-		session, err := s.Get(ctx, id)
-		if err != nil {
-			return Run{}, err
-		}
-		if session.Mode != ModeOneShot {
-			return Run{}, ErrWrongMode
-		}
-		previous, err := s.store.FindRun(ctx, id, key)
-		if err != nil {
-			return Run{}, err
-		}
-		if previous.ID != "" {
-			if previous.Digest != digest {
-				return Run{}, ErrIdempotencyConflict
-			}
-			return previous, nil
-		}
-		if session.State != StateStopped && session.State != StateFailed {
-			return Run{}, ErrBusy
-		}
-		before := session
-		session.start()
-		session.Run.Key, session.Run.Digest, session.Run.Pending = key, digest, text
-		session.Run.Status = RunQueued
-		if session.Title == "" {
-			title := []rune(strings.Join(strings.Fields(text), " "))
-			session.Title = string(title[:min(len(title), MaxTitleRunes)])
-		}
-		ok, err := s.transition(ctx, before, session)
-		if err != nil {
-			return Run{}, err
-		}
-		if ok {
-			return session.Run, nil
-		}
-	}
-}
-
-func (s *mutations[T]) transition(ctx context.Context, before, after Session) (bool, error) {
-	ok, err := s.save(ctx, after)
-	if ok && err == nil && before.State != after.State && s.OnTransition != nil {
-		s.OnTransition(before, after)
-	}
-	return ok, err
-}
-
 func (s *Service) Summary(ctx context.Context, id string) (Summary, error) {
 	return s.store.Summary(ctx, id)
 }
+
+var ErrNoHistory = errors.New("no session volume was created")
+var ErrReaderExpiring = errors.New("history reader is shutting down")
 
 // RequestHistory schedules a read-only worker. Multiple clients share a
 // bounded access window. Only the controller can publish its endpoint.
@@ -256,8 +192,18 @@ func (s *Service) RequestHistory(ctx context.Context, id string) (Session, error
 			item.Reader = Reader{ID: newID(), Until: time.Now().UTC().Add(90 * time.Second).Format(time.RFC3339Nano)}
 		}
 	})
-	if err == nil && (result.State != StateStopped || result.Reader.ID == "") {
+	if err != nil {
+		return Session{}, err
+	}
+	if result.State != StateStopped {
 		return Session{}, ErrBusy
 	}
-	return result, err
+	if result.VolumeID == "" {
+		return Session{}, ErrNoHistory
+	}
+	until, _ := time.Parse(time.RFC3339Nano, result.Reader.Until)
+	if time.Until(until) < time.Second {
+		return Session{}, ErrReaderExpiring
+	}
+	return result, nil
 }

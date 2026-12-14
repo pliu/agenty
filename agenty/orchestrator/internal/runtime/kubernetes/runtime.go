@@ -252,6 +252,11 @@ func podState(pod *core.Pod) (runtime.WorkerPhase, string) {
 	if setupFailed(pod) {
 		return runtime.Failed, "Worker credential setup failed"
 	}
+	for _, status := range pod.Status.InitContainerStatuses {
+		if waiting := status.State.Waiting; waiting != nil && (waiting.Reason == "ImagePullBackOff" || waiting.Reason == "ErrImagePull") {
+			return runtime.Starting, waiting.Reason
+		}
+	}
 	if pod.Status.Phase == core.PodFailed || pod.Status.Phase == core.PodSucceeded {
 		return runtime.Failed, "Worker pod exited"
 	}

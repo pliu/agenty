@@ -20,6 +20,7 @@ type Config struct {
 
 type Server struct {
 	config   Config
+	origin   string
 	secure   bool
 	store    Store
 	client   *http.Client
@@ -33,6 +34,16 @@ func validURL(raw string, origin bool) bool {
 		return false
 	}
 	return u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost" || u.Hostname() == "::1")
+}
+
+// Browsers omit default ports in Origin. Keep redirect and issuer URLs exact.
+func browserOrigin(raw string) string {
+	u, _ := url.Parse(raw)
+	host := strings.ToLower(u.Host)
+	if u.Scheme == "http" && u.Port() == "80" || u.Scheme == "https" && u.Port() == "443" {
+		host = strings.TrimSuffix(host, ":"+u.Port())
+	}
+	return u.Scheme + "://" + host
 }
 
 func New(ctx context.Context, c Config, store Store) (*Server, error) {
@@ -64,7 +75,7 @@ func New(ctx context.Context, c Config, store Store) (*Server, error) {
 		scopes = append(scopes, "groups")
 	}
 	return &Server{
-		config: c, secure: strings.HasPrefix(c.PublicURL, "https://"), store: store, client: client,
+		config: c, origin: browserOrigin(c.PublicURL), secure: strings.HasPrefix(c.PublicURL, "https://"), store: store, client: client,
 		oauth:    oauth2.Config{ClientID: c.ClientID, ClientSecret: c.ClientSecret, Endpoint: p.Endpoint(), RedirectURL: c.PublicURL + "/agenty/auth/callback", Scopes: scopes},
 		verifier: p.Verifier(&oidc.Config{ClientID: c.ClientID}),
 	}, nil

@@ -36,7 +36,8 @@ func (s *Store) ListenUpdates(ctx context.Context, changed func(string), connect
 // ListenWork multiplexes the owned shard channels on one connection.
 // Only the pump consumer changes subscriptions or dispatches work.
 func (s *Store) ListenWork(ctx context.Context, subscriptions <-chan session.WorkSubscription, connected func(bool)) error {
-	return s.listenChannels(ctx, "", subscriptions, nil, connected, 30*time.Second)
+	targets := &workTargets{}
+	return s.runListener(ctx, feed{subscriptions: subscriptions, targets: targets, changed: targets.enqueue}, connected, 30*time.Second)
 }
 
 // A blocked Listener.Ping holds pq's mutex, so even Close cannot interrupt
@@ -75,19 +76,56 @@ func (c *listenerSocket) Read(buf []byte) (int, error) {
 }
 
 func (s *Store) listen(parent context.Context, channel string, changed func(string), connected func(bool), interval time.Duration) error {
-	return s.listenChannels(parent, channel, nil, changed, connected, interval)
+	return s.runListener(parent, feed{channel: channel, changed: changed}, connected, interval)
 }
 
-func (s *Store) listenChannels(parent context.Context, channel string, subscriptions <-chan session.WorkSubscription, changed func(string), connected func(bool), interval time.Duration) error {
-	ctx, cancel := context.WithCancel(parent)
-	var targets [session.ShardCount]session.WorkSubscription
-	if subscriptions != nil {
-		changed = func(id string) {
-			if t := targets[session.Shard(id)].Target; t != nil {
-				t.Enqueue(id)
-			}
+type workTargets [session.ShardCount]session.WorkSubscription
+
+func (targets *workTargets) enqueue(id string) {
+	if t := targets[session.Shard(id)].Target; t != nil {
+		t.Enqueue(id)
+	}
+}
+
+func (targets *workTargets) change(l *pq.Listener, sub session.WorkSubscription, suffix string) error {
+	name := work(sub.Shard) + suffix
+	previous := targets[sub.Shard].Target
+	switch {
+	case sub.Target == nil && previous != nil:
+		if err := l.Unlisten(name); err != nil {
+			return err
+		}
+	case sub.Target != nil && previous == nil:
+		if err := l.Listen(name); err != nil {
+			return err
 		}
 	}
+	targets[sub.Shard] = sub
+	return nil
+}
+
+type feed struct {
+	channel       string
+	changed       func(string)
+	subscriptions <-chan session.WorkSubscription
+	targets       *workTargets
+}
+
+func keepAlive(ctx context.Context, l *pq.Listener, interval time.Duration) {
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			_ = l.Ping()
+		}
+	}
+}
+
+func (s *Store) runListener(parent context.Context, f feed, connected func(bool), interval time.Duration) error {
+	ctx, cancel := context.WithCancel(parent)
 	// Listener callbacks and pump resyncs run on separate goroutines.
 	// A queued overflow must never resurrect a disconnected listener.
 	var mu sync.Mutex
@@ -97,9 +135,11 @@ func (s *Store) listenChannels(parent context.Context, channel string, subscript
 		mu.Lock()
 		defer mu.Unlock()
 		if online && ctx.Err() == nil {
-			for _, sub := range targets {
-				if sub.Target != nil {
-					sub.Target.Rescan()
+			if f.targets != nil {
+				for _, sub := range f.targets {
+					if sub.Target != nil {
+						sub.Target.Rescan()
+					}
 				}
 			}
 			connected(true)
@@ -117,16 +157,11 @@ func (s *Store) listenChannels(parent context.Context, channel string, subscript
 		}
 	})
 	stop := context.AfterFunc(ctx, func() { l.Close() })
-	defer func() { cancel(); stop(); l.Close() }()
-	// Only this goroutine issues keepalives. Neither a slow application
-	// callback nor Ping can stop the separate notification pump.
 	events := make(chan string)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		pump(ctx, l.Notify, events)
-	}()
-	defer func() { cancel(); <-done }()
+	var background sync.WaitGroup
+	background.Go(func() { pump(ctx, l.Notify, events) })
+	background.Go(func() { keepAlive(ctx, l, interval) })
+	defer func() { cancel(); stop(); l.Close(); background.Wait() }()
 	// pq wakes Listen waiters just before publishing its first Connected
 	// callback. Wait for both before advertising the first subscription.
 	select {
@@ -134,46 +169,28 @@ func (s *Store) listenChannels(parent context.Context, channel string, subscript
 		return ctx.Err()
 	case <-initial:
 	}
-	if subscriptions == nil {
-		if err := l.Listen(channel + s.channelSuffix); err != nil {
+	if f.channel != "" {
+		if err := l.Listen(f.channel + s.channelSuffix); err != nil {
 			return err
 		}
-		resync()
 	}
-	tick := time.NewTicker(interval)
-	defer tick.Stop()
+	// The first successful connection has no reconnect marker, even after
+	// failed attempts. An idle controller has no subscription to trigger this.
+	resync()
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case sub, open := <-subscriptions:
+		case sub, open := <-f.subscriptions:
 			if !open {
 				return nil
 			}
-			name := work(sub.Shard) + s.channelSuffix
-			previous := targets[sub.Shard].Target
-			if sub.Target == nil {
-				if previous != nil {
-					if err := l.Unlisten(name); err != nil {
-						return err
-					}
-				}
-			} else if previous == nil {
-				if err := l.Listen(name); err != nil {
-					return err
-				}
+			if err := f.targets.change(l, sub, s.channelSuffix); err != nil {
+				return err
 			}
-			targets[sub.Shard] = sub
 			if sub.Target != nil {
-				mu.Lock()
-				if online {
-					sub.Target.Rescan()
-					connected(true)
-				}
-				mu.Unlock()
+				sub.Target.Rescan()
 			}
-		case <-tick.C:
-			_ = l.Ping()
 		case id, ok := <-events:
 			if !ok {
 				return ctx.Err()
@@ -181,7 +198,7 @@ func (s *Store) listenChannels(parent context.Context, channel string, subscript
 			if id == "" {
 				resync()
 			} else {
-				changed(id)
+				f.changed(id)
 			}
 		}
 	}

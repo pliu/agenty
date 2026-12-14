@@ -57,7 +57,7 @@ func TestWatch(t *testing.T) {
 		for ctx.Err() == nil {
 			if s := c.Current(); s != nil {
 				p, ok := s.Lookup("")
-				if ok == exists && profile.Allows(p, user) == allowed {
+				if ok == exists && p.Allows(user) == allowed {
 					return
 				}
 			}
@@ -70,7 +70,7 @@ func TestWatch(t *testing.T) {
 	f.stream.Modify(object([]string{}))
 	wait(true, true)
 	select {
-	case <-old.Lifetime().Done():
+	case <-old.Changed():
 	case <-ctx.Done():
 		t.Fatal("old policy still active")
 	}
@@ -103,7 +103,9 @@ func TestInvalidSpecRevokesAccess(t *testing.T) {
 		edited := obj.DeepCopy()
 		change(&edited.Spec)
 		update(items, edited, false)
-		if len(items) != 0 {
+		c := profile.NewCatalog(obj.Name)
+		c.Replace(items)
+		if _, ok := c.Current().Lookup(""); ok {
 			t.Fatalf("accepted invalid spec %+v", edited.Spec)
 		}
 	}

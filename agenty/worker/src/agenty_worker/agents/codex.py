@@ -104,8 +104,7 @@ class CodexAgent(Agent):
             self.final_answer = None
             self.unphased_answer = None
             self.worker.save_provider_session(self.thread_id)
-            self.worker.complete({"status": turn["status"], "error": turn.get("error"), "result": answer},
-                                 usage_grace=0.25)
+            self.worker.complete(turn["status"], answer=answer, usage_grace=0.25)
         elif method == "serverRequest/resolved":
             if isinstance(params.get("requestId"), (str, int)):
                 self.rpc.cancel_request(params["requestId"])

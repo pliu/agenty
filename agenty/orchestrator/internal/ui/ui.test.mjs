@@ -83,8 +83,7 @@ test("ambiguous creation and prompt retries keep the original key", async t => {
     return Response.json({id: "new"});
   });
   const chat = {id: "chat", mode: "interactive", run: {id: "worker"}};
-  for (const op of [() => create({provider:"codex"}), () => submit(chat,"hi"),
-                    () => submit({...chat, mode:"one-shot"},"hi")]) {
+  for (const op of [() => create({provider:"codex"}), () => submit(chat,"hi")]) {
     for (let i = 0; i < 2; i++) {
       await assert.rejects(op, /lost response/);
       await op();
@@ -96,17 +95,18 @@ test("ambiguous creation and prompt retries keep the original key", async t => {
   }
   assert.equal(calls[4].url,"/api/sessions/chat/messages");
   assert.equal(calls[4].headers["Agenty-Run-ID"],"worker");
-  assert.equal(calls[8].url,"/api/sessions/chat/runs");
   const target = {run_id:"worker", turn_id:17};
   await assert.rejects(action("chat", "interrupt", target));
   assert.deepEqual(JSON.parse(calls.at(-1).body),target);
 });
 
-test("reconnecting after deletion prunes drafts and submission keys", () => {
+test("a missing snapshot entry hides drafts but keeps ambiguous receipts", async () => {
   state.drafts.set("deleted","task");
-  submissionFor("deleted","task");
+  const key = await retryKey("deleted","task");
   updateSessions("snapshot",[]);
   assert.equal(state.drafts.has("deleted"),false);
+  assert.equal(await retryKey("deleted","task"), key);
+  updateSessions("removed", "deleted");
   assert.equal(submissions.has("deleted"),false);
 });
 
@@ -139,6 +139,7 @@ test("a reload recovers a retry key without storing the prompt", async t => {
     return Response.json({turn_id: 11});
   });
   await assert.rejects(submit(session, "private prompt"));
+  updateSessions("snapshot", []);
   submissions.clear();
   assert.doesNotMatch(JSON.stringify(storage), /private prompt/);
   updateSessions("snapshot", [session]);
@@ -175,7 +176,6 @@ test("intervening requests do not abandon ambiguous receipts", async t => {
   for (const send of [
     model => create({ provider: "codex", model }),
     text => submit({ id: "interactive", mode: "interactive" }, text),
-    text => submit({ id: "job", mode: "one-shot" }, text),
   ]) {
     await assert.rejects(send("A"));
     await send("B");
@@ -276,4 +276,19 @@ test("a new login only recovers retries from the same account", async t => {
   assert.notEqual(await retryKey("create", "same request"), key);
   setAccount("alice");
   assert.equal(await retryKey("create", "same request"), key);
+});
+
+test("only a first definite rejection clears an outstanding request", async t => {
+  const keys = [];
+  const outcomes = [403, 503, 409, 200];
+  t.mock.method(globalThis, "fetch", async (_, options) => {
+    keys.push(options.headers["Idempotency-Key"]);
+    return Response.json({}, {status: outcomes.shift()});
+  });
+  const send = () => submit({id: "rejected", run: {id: "run"}}, "hello");
+  for (let i = 0; i < 3; i++) await assert.rejects(send);
+  await send();
+  assert.notEqual(keys[0], keys[1]);
+  assert.equal(keys[1], keys[2]);
+  assert.equal(keys[2], keys[3]);
 });

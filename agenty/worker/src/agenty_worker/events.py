@@ -23,7 +23,9 @@ class EventStream:
             if kind == "turn.completed":
                 status = {key: data[key] for key in ("status", "turn_id", "failure") if key in data}
                 frame = f"id: {event_id}\nevent: {kind}\ndata: {json.dumps(status)}\n\n".encode()
-            elif kind in {"turn.started", "input.requested"}:
+            elif kind == "tool":
+                frame = f"id: {event_id}\nevent: tool\ndata: {{\"truncated\":true}}\n\n".encode()
+            elif kind in {"turn.started", "input.requested", "text.delta"}:
                 # The snapshot retains the full prompt or approval details.
                 frame = f"id: {event_id}\nevent: snapshot.required\ndata: {{}}\n\n".encode()
             else:

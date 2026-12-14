@@ -1,7 +1,7 @@
 package profile
 
 import (
-	"context"
+	"log"
 	"maps"
 	"reflect"
 	"slices"
@@ -23,10 +23,9 @@ type Catalog struct {
 // A snapshot is immutable. Its lifetime ends on a policy change or loss of sync.
 type Snapshot struct {
 	defaultID string
-	byID      Set
+	byID      map[string]Policy
 	order     []string
-	lifetime  context.Context
-	cancel    context.CancelFunc
+	changed   chan struct{}
 }
 
 func NewCatalog(defaultID string) *Catalog { return &Catalog{defaultID: defaultID} }
@@ -36,29 +35,40 @@ func (c *Catalog) Current() *Snapshot { return c.current.Load() }
 // Replace publishes the whole set atomically. A nil map means unavailable,
 // while an empty map is a successful sync with no eligible profiles.
 func (c *Catalog) Replace(profiles Set) {
+	var policies map[string]Policy
+	if profiles != nil {
+		policies = make(map[string]Policy, len(profiles))
+		for id, p := range profiles {
+			if !valid(p) || p.Name != id {
+				log.Printf("ignoring invalid AgentProfile %q", id)
+				continue
+			}
+			policies[id] = Policy{
+				description: Description{ID: id, Name: p.Spec.DisplayName, Identity: p.Spec.Identity, Mode: p.Spec.Mode, Policy: p.Spec.Policy},
+				groups:      slices.Clone(p.Spec.AllowedGroups),
+			}
+		}
+	}
 	old := c.Current()
-	if old != nil && profiles != nil && maps.EqualFunc(old.byID, profiles, func(a, b *v1alpha1.AgentProfile) bool {
-		return reflect.DeepEqual(a.Spec, b.Spec)
-	}) {
+	if old == nil && policies == nil || old != nil && reflect.DeepEqual(old.byID, policies) {
 		return
 	}
-	var next *Snapshot
-	if profiles != nil {
-		order := slices.Sorted(maps.Keys(profiles))
-		if i := slices.Index(order, c.defaultID); i > 0 {
-			copy(order[1:i+1], order[:i])
-			order[0] = c.defaultID
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		next = &Snapshot{defaultID: c.defaultID, byID: maps.Clone(profiles), order: order, lifetime: ctx, cancel: cancel}
+	order := slices.Sorted(maps.Keys(policies))
+	if i := slices.Index(order, c.defaultID); i > 0 {
+		copy(order[1:i+1], order[:i])
+		order[0] = c.defaultID
 	}
-	c.current.Store(next)
+	c.current.Store(&Snapshot{defaultID: c.defaultID, byID: policies, order: order, changed: make(chan struct{})})
 	if old != nil {
-		old.cancel()
+		close(old.changed)
 	}
 }
 
-func (s *Snapshot) Lookup(id string) (*v1alpha1.AgentProfile, bool) {
+func (s *Snapshot) Available() bool { return s != nil && s.byID != nil }
+
+func (s *Snapshot) Changed() <-chan struct{} { return s.changed }
+
+func (s *Snapshot) Lookup(id string) (Policy, bool) {
 	if id == "" {
 		id = s.defaultID
 	}
@@ -66,13 +76,11 @@ func (s *Snapshot) Lookup(id string) (*v1alpha1.AgentProfile, bool) {
 	return p, ok
 }
 
-func (s *Snapshot) Lifetime() context.Context { return s.lifetime }
-
 func (s *Snapshot) Allowed(u auth.User) []Description {
 	out := []Description{}
 	for _, id := range s.order {
-		if p := s.byID[id]; Allows(p, u) {
-			out = append(out, Description{ID: p.Name, Name: p.Spec.DisplayName, Identity: p.Spec.Identity, Mode: p.Spec.Mode, Policy: p.Spec.Policy})
+		if p := s.byID[id]; p.Allows(u) {
+			out = append(out, p.description)
 		}
 	}
 	return out

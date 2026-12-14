@@ -2,6 +2,7 @@
 package profile
 
 import (
+	"errors"
 	"slices"
 	"strings"
 
@@ -19,9 +20,15 @@ type Description struct {
 	Policy   string `json:"policy"`
 }
 
-// Valid rejects unsupported policies even if the installed CRD is newer
+// Policy contains only the launch rules needed by an API replica.
+type Policy struct {
+	description Description
+	groups      []string
+}
+
+// valid rejects unsupported policies even if the installed CRD is newer
 // than this API replica. Only an explicit empty list grants universal access.
-func Valid(p *v1alpha1.AgentProfile) bool {
+func valid(p *v1alpha1.AgentProfile) bool {
 	if p == nil || p.Name == "" || p.DeletionTimestamp != nil {
 		return false
 	}
@@ -33,30 +40,35 @@ func Valid(p *v1alpha1.AgentProfile) bool {
 	return !slices.ContainsFunc(spec.AllowedGroups, func(g string) bool { return strings.TrimSpace(g) == "" })
 }
 
-func Allows(p *v1alpha1.AgentProfile, u auth.User) bool {
-	if !Valid(p) || u.Issuer == "" || u.Subject == "" {
+func (p Policy) Allows(u auth.User) bool {
+	if p.groups == nil || u.Issuer == "" || u.Subject == "" {
 		return false
 	}
-	groups := p.Spec.AllowedGroups
+	groups := p.groups
 	return len(groups) == 0 || slices.ContainsFunc(groups, func(group string) bool {
 		return slices.Contains(u.Groups, group)
 	})
 }
 
-func binding(p *v1alpha1.AgentProfile, u auth.User) session.Binding {
-	return session.Binding{Profile: p.Name, Issuer: u.Issuer, Subject: u.Subject}
+// Visible checks the immutable grant recorded at launch. Group rules only
+// authorize new grants. Neither a profile update nor name reuse changes one.
+func Visible(u auth.User, item session.Summary) bool {
+	return u.Issuer != "" && u.Subject != "" && item.Issuer == u.Issuer && item.Subject == u.Subject &&
+		item.Profile != "" && item.Identity == "delegated" && item.Mode == session.ModeInteractive && item.Policy == session.PolicyAsk
 }
 
-func (s *Snapshot) Visible(u auth.User, item session.Summary) bool {
-	p := s.byID[item.Profile]
-	return Allows(p, u) && item.Binding == binding(p, u) && item.Mode == p.Spec.Mode && item.Policy == p.Spec.Policy
-}
+var ErrForbidden = errors.New("no permission to launch this profile")
 
-// Apply rejects attempts to override profile-controlled settings.
-func Apply(p *v1alpha1.AgentProfile, u auth.User, options *session.Options) bool {
-	if !Allows(p, u) || (options.Mode != "" && options.Mode != p.Spec.Mode) || (options.Policy != "" && options.Policy != p.Spec.Policy) {
-		return false
+// Apply authorizes a launch and copies its immutable settings into the session.
+func (p Policy) Apply(u auth.User, options *session.Options) error {
+	if !p.Allows(u) {
+		return ErrForbidden
 	}
-	options.Binding, options.Mode, options.Policy = binding(p, u), p.Spec.Mode, p.Spec.Policy
-	return true
+	d := p.description
+	if (options.Mode != "" && options.Mode != d.Mode) || (options.Policy != "" && options.Policy != d.Policy) {
+		return session.ErrInvalidOptions
+	}
+	options.Binding = session.Binding{Profile: d.ID, Identity: d.Identity, Issuer: u.Issuer, Subject: u.Subject}
+	options.Mode, options.Policy = d.Mode, d.Policy
+	return nil
 }

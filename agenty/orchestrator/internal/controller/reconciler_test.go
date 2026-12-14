@@ -10,15 +10,17 @@ import (
 )
 
 type record struct {
-	session.Store
-	current session.Session
+	session.LifecycleStore
+	observation session.Observation
+	current     session.Session
 }
 
-func (m *record) CompareAndSwap(_ context.Context, next session.Session) (bool, error) {
+func (m *record) SaveObservation(_ context.Context, next session.Session, o session.Observation) (bool, error) {
 	if next.Revision != m.current.Revision {
 		return false, nil
 	}
 	next.Revision++
+	m.observation = o
 	m.current = next
 	return true, nil
 }
