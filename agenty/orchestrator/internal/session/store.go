@@ -7,40 +7,61 @@ type Population struct {
 	Count                 int
 }
 
-// Store persists session metadata and its current run atomically.
-// Insert returns the existing record for a duplicate nonempty creation key.
-// CompareAndSwap and Delete return false for stale revisions. New run keys
-// are unique within a session. Deletion includes the session's run records.
-type Store interface {
-	Insert(ctx context.Context, session Session, key string) (Session, error)
+// LifecycleStore is the write path for a single controller assignment.
+// CompareAndSwap and Delete return false for stale revisions.
+type LifecycleStore interface {
 	Get(ctx context.Context, id string) (Session, error)
-	// Summary and List exclude private worker addresses and queued prompts.
-	Summary(ctx context.Context, id string) (Summary, error)
-	Population(ctx context.Context) ([]Population, error)
-	List(ctx context.Context, states ...string) ([]Summary, error)
-	// WithDispatch serializes a bounded worker admission request against Stop, Delete and takeover.
-	// Return zero without calling send when the snapshot is obsolete.
-	WithDispatch(ctx context.Context, expected Session, send func(context.Context) (int64, error)) (int64, error)
 	CompareAndSwap(ctx context.Context, next Session) (bool, error)
 	Delete(ctx context.Context, id string, revision int64) (bool, error)
-	// AdvanceReport atomically records the highest turn and applies its cost once.
-	// This cursor is independent of the lifecycle revision and never moves backwards.
-	AdvanceReport(ctx context.Context, id, runID, workerID string, turn int64, cost CostUpdate) (bool, error)
+	FinishedWorker(ctx context.Context, id, runID, uid string) (bool, error)
+	// WithDispatch serializes bounded admission against Stop, Delete and takeover.
+	WithDispatch(ctx context.Context, expected Session, send func(context.Context) (int64, error)) (int64, error)
+}
+
+type Catalog interface {
+	Summary(ctx context.Context, id string) (Summary, error)
+	List(ctx context.Context, states ...string) ([]Summary, error)
+	Runs(ctx context.Context, id string) ([]RunSummary, error)
+}
+
+type SessionStore interface {
+	LifecycleStore
+	Catalog
+	// Insert returns the existing record for a duplicate nonempty key.
+	Insert(ctx context.Context, session Session, key string) (Session, error)
 	FindRun(ctx context.Context, id, key string) (Run, error)
-	Runs(ctx context.Context, id string) ([]Run, error)
+}
+
+type PopulationStore interface {
+	Population(context.Context) ([]Population, error)
+}
+
+// ReportSource is the identity and pricing context for a turn. It never
+// loads a queued prompt or a routing address.
+type ReportSource struct {
+	ID, Provider, Mode, RunID, WorkerID string
+}
+
+type ReportStore interface {
+	ReportSource(context.Context, string) (ReportSource, error)
+	AdvanceReport(ctx context.Context, id, runID, workerID string, turn int64, cost CostUpdate) (bool, error)
+}
+
+// Store is the complete data interface implemented by the backend.
+type Store interface {
+	SessionStore
+	PopulationStore
+	ReportStore
 }
 
 // ScopedStore holds a controller's current write fence. The plain Store used
 // by API replicas does not acquire or validate shard ownership.
 type ScopedStore interface {
-	Store
+	LifecycleStore
 	Check(context.Context, string) error
 }
-type Changes interface {
-	Listen(context.Context, []int, func(string), func(bool)) error
-}
 type ControllerStore interface {
-	Changes
-	Fence(context.Context, []int, func(context.Context, []int) error) (ScopedStore, error)
-	ActiveIDs(context.Context, []int) ([]string, error)
+	ListenWork(context.Context, int, func(string), func(bool)) error
+	Fence(context.Context, int, func(context.Context, int) error) (ScopedStore, error)
+	ActiveIDs(context.Context, int) ([]string, error)
 }

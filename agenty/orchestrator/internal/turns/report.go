@@ -1,7 +1,6 @@
 package turns
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,16 +12,18 @@ import (
 )
 
 type Report struct {
-	TotalCostUSD *float64                    `json:"total_cost_usd"`
-	RunID        string                      `json:"run_id"`
-	WorkerID     string                      `json:"worker_id"`
-	TurnID       int64                       `json:"turn_id"`
-	Outcome      session.RunStatus           `json:"outcome"`
-	Model        string                      `json:"model"`
-	Duration     *float64                    `json:"duration"`
-	First        *float64                    `json:"first"`
-	Tokens       map[string]map[string]int64 `json:"tokens"`
-	Tools        []struct {
+	PreviousTurnID *int64                      `json:"previous_turn_id,omitempty"`
+	UsagePartial   bool                        `json:"usage_partial,omitempty"`
+	TotalCostUSD   *float64                    `json:"total_cost_usd"`
+	RunID          string                      `json:"run_id"`
+	WorkerID       string                      `json:"worker_id"`
+	TurnID         int64                       `json:"turn_id"`
+	Outcome        session.RunStatus           `json:"outcome"`
+	Model          string                      `json:"model"`
+	Duration       *float64                    `json:"duration"`
+	First          *float64                    `json:"first"`
+	Tokens         map[string]map[string]int64 `json:"tokens"`
+	Tools          []struct {
 		Tool     string   `json:"tool"`
 		Outcome  string   `json:"outcome"`
 		Duration *float64 `json:"duration"`
@@ -33,6 +34,9 @@ type Report struct {
 func validTime(v *float64) bool { return v == nil || *v >= 0 && *v <= 365*86400 }
 
 func (r Report) valid() bool {
+	if r.PreviousTurnID != nil && (*r.PreviousTurnID < 0 || *r.PreviousTurnID >= r.TurnID) {
+		return false
+	}
 	if r.RunID == "" || r.WorkerID == "" || r.TurnID <= 0 || !slices.Contains([]session.RunStatus{session.RunCompleted, session.RunFailed, session.RunInterrupted, session.RunCancelled}, r.Outcome) ||
 		r.Duration == nil || !validTime(r.Duration) || !validTime(r.First) || (r.First != nil && *r.First > *r.Duration) ||
 		len(r.Tokens) > 32 || len(r.Tools) > 2048 || len(r.Errors) > 16 {
@@ -58,14 +62,9 @@ func (r Report) valid() bool {
 	return true
 }
 
-type Observer func(session.Session, Report)
+type Observer func(session.ReportSource, Report)
 
-type ReportStore interface {
-	Get(context.Context, string) (session.Session, error)
-	AdvanceReport(context.Context, string, string, string, int64, session.CostUpdate) (bool, error)
-}
-
-func Handler(store ReportStore, observe Observer) http.HandlerFunc {
+func Handler(store session.ReportStore, observe Observer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var data Report
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
@@ -74,8 +73,8 @@ func Handler(store ReportStore, observe Observer) http.HandlerFunc {
 			http.Error(w, "Invalid turn report", http.StatusBadRequest)
 			return
 		}
-		s, err := store.Get(r.Context(), r.PathValue("id"))
-		if errors.Is(err, session.ErrNotFound) || err == nil && (s.Run.ID != data.RunID || s.Run.WorkerID != data.WorkerID) {
+		s, err := store.ReportSource(r.Context(), r.PathValue("id"))
+		if errors.Is(err, session.ErrNotFound) || err == nil && (s.RunID != data.RunID || s.WorkerID != data.WorkerID) {
 			http.Error(w, "Worker has changed", http.StatusConflict)
 			return
 		}
@@ -84,6 +83,8 @@ func Handler(store ReportStore, observe Observer) http.HandlerFunc {
 			return
 		}
 		cost := pricing.EstimateCost(s.Provider, data.TotalCostUSD, data.Tokens)
+		cost.PreviousTurnID = data.PreviousTurnID
+		cost.Partial = cost.Partial || data.UsagePartial
 		fresh, err := store.AdvanceReport(r.Context(), s.ID, data.RunID, data.WorkerID, data.TurnID, cost)
 		if err != nil {
 			http.Error(w, "Report storage failed", http.StatusServiceUnavailable)

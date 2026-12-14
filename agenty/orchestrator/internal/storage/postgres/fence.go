@@ -7,7 +7,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/lib/pq"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 )
 
@@ -16,7 +15,7 @@ var ErrFenced = errors.New("controller no longer holds the shard write token")
 // Fence returns a controller-only view of the same connection pool. Serialize
 // takeovers before rechecking Kubernetes so a delayed old owner can't install
 // its token after the new owner. Never publish the token until commit succeeds.
-func (s *Store) Fence(ctx context.Context, shards []int, verify func(context.Context, []int) error) (session.ScopedStore, error) {
+func (s *Store) Fence(ctx context.Context, shard int, verify func(context.Context, int) error) (session.ScopedStore, error) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -26,7 +25,7 @@ func (s *Store) Fence(ctx context.Context, shards []int, verify func(context.Con
 	defer tx.Rollback()
 	next := *s
 	next.token = rand.Text()
-	result, err := tx.ExecContext(ctx, "UPDATE shard_fences SET token=$1 WHERE shard_id=ANY($2)", next.token, pq.Array(shards))
+	result, err := tx.ExecContext(ctx, "UPDATE shard_fences SET token=$1 WHERE shard_id=$2", next.token, shard)
 	if err != nil {
 		return nil, err
 	}
@@ -34,10 +33,10 @@ func (s *Store) Fence(ctx context.Context, shards []int, verify func(context.Con
 	if err != nil {
 		return nil, err
 	}
-	if n == 0 || n != int64(len(shards)) {
+	if n != 1 {
 		return nil, ErrFenced
 	}
-	if err := verify(ctx, shards); err != nil {
+	if err := verify(ctx, shard); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {

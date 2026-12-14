@@ -1,8 +1,13 @@
 package kubernetes
 
 import (
+	"context"
+	"strings"
+
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
 	core "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
 )
 
 // The registry drives both the public catalog and credential injection.
@@ -10,9 +15,10 @@ import (
 var providers = []struct {
 	runtime.Provider
 	configure func(Config, *core.Pod)
+	diagnose  func(context.Context, coreclient.EventInterface, *core.Pod) string
 }{
-	{runtime.Provider{ID: "claude", Name: "Claude"}, configureClaude},
-	{runtime.Provider{ID: "codex", Name: "Codex"}, configureCodex},
+	{runtime.Provider{ID: "claude", Name: "Claude"}, configureClaude, nil},
+	{runtime.Provider{ID: "codex", Name: "Codex"}, configureCodex, codexDiagnostic},
 }
 
 func Providers() []runtime.Provider {
@@ -81,4 +87,26 @@ func configureCodex(config Config, pod *core.Pod) {
 			codexHome, {Name: "codex-auth", MountPath: "/source/auth.json", ReadOnly: true},
 		},
 	}}
+}
+
+// Mount failures happen before the credential init container can run.
+func codexDiagnostic(ctx context.Context, eventsClient coreclient.EventInterface, pod *core.Pod) string {
+	if eventsClient == nil || pod.Status.Phase != core.PodPending || pod.UID == "" || pod.Spec.NodeName == "" {
+		return ""
+	}
+	for _, c := range pod.Status.InitContainerStatuses {
+		if c.Name == "seed-codex" && c.State.Waiting == nil {
+			return ""
+		}
+	}
+	events, err := eventsClient.List(ctx, metav1.ListOptions{FieldSelector: "involvedObject.uid=" + string(pod.UID) + ",reason=FailedMount"})
+	if err != nil {
+		return ""
+	}
+	for _, e := range events.Items {
+		if e.InvolvedObject.UID == pod.UID && e.Reason == "FailedMount" && strings.Contains(e.Message, "codex-auth") && strings.Contains(e.Message, "hostPath type check failed") {
+			return "Codex auth.json is missing or is not a file. Check CODEX_HOST_DIR and sign in before restarting."
+		}
+	}
+	return ""
 }

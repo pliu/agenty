@@ -20,19 +20,11 @@ async def initialize_codex(root):
     agent = worker.agent
     if not isinstance(agent, CodexAgent):
         raise RuntimeError("Codex adapter missing")
-    agent.process = await asyncio.create_subprocess_exec(
-        "codex", "app-server", stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-    )
-    reader = asyncio.create_task(agent.read_events())
     try:
         async with asyncio.timeout(15):
-            await agent.initialize()
+            async with agent.rpc.connect("codex", "app-server"):
+                await agent.initialize()
     finally:
-        reader.cancel()
-        await asyncio.gather(reader, return_exceptions=True)
-        if agent.process.returncode is None:
-            agent.process.kill()
-        await agent.process.wait()
         worker.history.close()
 
 

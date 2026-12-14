@@ -30,11 +30,11 @@ type sessionLookup struct {
 	sess session.Session
 }
 
-func (s sessionLookup) Get(_ context.Context, id string) (session.Session, error) {
+func (s sessionLookup) Summary(_ context.Context, id string) (session.Summary, error) {
 	if id != s.sess.ID {
-		return session.Session{}, session.ErrNotFound
+		return session.Summary{}, session.ErrNotFound
 	}
-	return s.sess, nil
+	return s.sess.Summary(), nil
 }
 
 func TestSessionLookupThroughStoreInterface(t *testing.T) {
@@ -80,7 +80,7 @@ func TestSessionEventsSnapshotUpdatesAndRemoval(t *testing.T) {
 	synced := make(chan struct{}, 1)
 	doneListening := make(chan error, 1)
 	go func() {
-		doneListening <- listener.Listen(ctx, nil, func(id string) { updates.Publish(ctx, app.Sessions, id) }, func(ok bool) {
+		doneListening <- listener.ListenUpdates(ctx, func(id string) { updates.Publish(ctx, app.Sessions, id) }, func(ok bool) {
 			if ok {
 				synced <- struct{}{}
 			}
@@ -194,7 +194,7 @@ func TestSessionPolicy(t *testing.T) {
 
 func TestEmbeddedUIAssets(t *testing.T) {
 	handler := (&App{}).Handler()
-	for _, path := range []string{"", "app.js", "state.js", "api.js", "render.js", "streams.js", "style.css", "vendor/markdown-it-15.0.3.min.js"} {
+	for _, path := range []string{"", "app.js", "state.js", "submissions.js", "api.js", "render.js", "streams.js", "style.css", "vendor/markdown-it-15.0.3.min.js"} {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest("GET", "/agenty/"+path, nil))
 		if response.Code != http.StatusOK || response.Body.Len() == 0 {

@@ -39,7 +39,7 @@ func TestOneShotReusesClaimAndDeletesItOnlyWithSession(t *testing.T) {
 	}
 	clientHTTP := worker.New()
 	defer clientHTTP.Transport.CloseIdleConnections()
-	reconciler := controller.Reconciler{Sessions: s, Runtime: app, Sender: clientHTTP}
+	reconciler := controller.Reconciler{Check: testOwnership, Sessions: s.Lifecycle, Runtime: app, Sender: clientHTTP}
 
 	sess, err := s.Create(ctx, session.Options{Provider: "codex", Mode: session.ModeOneShot}, "")
 	if err != nil || sess.State != session.StateStopped {
@@ -156,7 +156,7 @@ func TestRestartRejectsLostOrReplacedClaim(t *testing.T) {
 	}
 	clientHTTP := worker.New()
 	defer clientHTTP.Transport.CloseIdleConnections()
-	reconciler := controller.Reconciler{Sessions: s, Runtime: app, Sender: clientHTTP}
+	reconciler := controller.Reconciler{Check: testOwnership, Sessions: s.Lifecycle, Runtime: app, Sender: clientHTTP}
 	sess, err := s.Create(ctx, session.Options{Provider: "claude", Mode: session.ModeInteractive}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -253,10 +253,10 @@ func TestConfiguredWorkerAndQueue(t *testing.T) {
 	}
 	shard := session.Shard(sess.ID)
 	for _, test := range []struct {
-		shards  []int
+		shard   int
 		matches bool
-	}{{[]int{shard}, true}, {[]int{(shard + 1) % session.ShardCount}, false}} {
-		selector, err := labels.Parse(podSelector(test.shards))
+	}{{shard, true}, {(shard + 1) % session.ShardCount, false}} {
+		selector, err := labels.Parse(podSelector(test.shard))
 		if err != nil || selector.Matches(labels.Set(pod.Labels)) != test.matches || selector.Matches(labels.Set(app.workerClaim(sess).Labels)) != test.matches {
 			t.Fatal("incorrect shard selector", selector, err)
 		}
@@ -336,7 +336,7 @@ func TestInteractiveWorkerExitObservations(t *testing.T) {
 				pods:     client.Pods("agenty"),
 				informer: cache.NewSharedIndexInformer(&cache.ListWatch{}, &core.Pod{}, 0, cache.Indexers{}),
 			}
-			r := controller.Reconciler{Sessions: service, Runtime: workers}
+			r := controller.Reconciler{Check: testOwnership, Sessions: service.Lifecycle, Runtime: workers}
 			if err := r.Reconcile(ctx, s); err != nil {
 				t.Fatal(err)
 			}
@@ -354,7 +354,14 @@ type runHistory struct {
 	saved session.Session
 }
 
-func (h *runHistory) Runs(context.Context, string) ([]session.Run, error) { return h.runs, nil }
+func (h *runHistory) FinishedWorker(_ context.Context, _, run, uid string) (bool, error) {
+	for _, r := range h.runs {
+		if r.ID == run && r.WorkerID == uid && r.FinishedAt != "" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 func (h *runHistory) CompareAndSwap(_ context.Context, s session.Session) (bool, error) {
 	h.saved = s
 	return true, nil
@@ -387,11 +394,11 @@ func TestRunIdentityAndObsoleteCleanup(t *testing.T) {
 			if tc.run == s.Run.ID {
 				s.Run.WorkerID = "expected"
 			}
-			if w, err := rt.Observe(ctx, s); w != nil || err == nil {
+			if w, err := rt.Refresh(ctx, s); w != nil || err == nil {
 				t.Fatal("adopted incorrect pod", w, err)
 			}
 			h := &runHistory{runs: []session.Run{{ID: "old", WorkerID: "old-uid", FinishedAt: "done"}}}
-			r := controller.Reconciler{Sessions: session.New(h), Runtime: rt}
+			r := controller.Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(h), Runtime: rt}
 			if err = r.Reconcile(ctx, s); err != nil {
 				t.Fatal(err)
 			}
@@ -412,3 +419,5 @@ func TestRunIdentityAndObsoleteCleanup(t *testing.T) {
 		})
 	}
 }
+
+func testOwnership(ctx context.Context, _ string) error { return ctx.Err() }

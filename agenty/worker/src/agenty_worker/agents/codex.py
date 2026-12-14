@@ -22,6 +22,8 @@ class CodexAgent(Agent):
         self.usage = CodexUsage()
         self.rpc = JsonRPC(self.notification, self.handle_request)
         self.completed_turn = None
+        self.completed_metrics = None
+        self.completed_usage = None
         self.turn_id = None
         self.turns_started = 0
         self.streamed_message_ids = set()
@@ -68,28 +70,50 @@ class CodexAgent(Agent):
             return False
         return params.get("turnId", self.turn_id) == self.turn_id
 
+    def late_usage(self, snapshot):
+        # Each thread total belongs to its tagged turn. A late update may
+        # move the next baseline only before that turn has observed usage.
+        old = self.completed_usage
+        before = old.previous
+        pending = not self.completed_metrics.finalized
+        overlap = self.turn_id and self.usage.observed
+        old.update(snapshot, self.completed_metrics if pending and not overlap else None)
+        if old.previous == before:
+            return
+        if self.turn_id and not self.usage.observed:
+            self.usage.previous = old.previous
+        if not pending or overlap:
+            # An earlier report has already left, or the delta may overlap.
+            # Carry the uncertainty to the next report.
+            old.uncertain = True
+            if self.turn_id:
+                self.worker.metrics.usage_partial = True
+
     def notification(self, method, params):
         if not self.current_event(method, params):
             return
         metrics = self.worker.metrics
         if method == "turn/started":
             metrics.model = self.model or "unknown"
-            self.usage.start_turn()
-            self.completed_turn = None
+            self.usage = CodexUsage(self.completed_usage)
+            metrics.usage_partial = bool(self.completed_usage and self.completed_usage.uncertain)
             self.turns_started += 1
             self.turn_id = params["turn"]["id"]
             self.worker.save_provider_session(self.thread_id)
         elif method == "model/rerouted" and params["turnId"] == self.turn_id:
             metrics.model = params["toModel"]
         elif method == "thread/tokenUsage/updated":
-            # A final usage event can follow completion. Never charge it to a new turn.
-            if not self.turn_id:
-                metrics = self.worker.pending_metrics()
-            self.usage.update(params.get("tokenUsage"), metrics)
+            snapshot = params.get("tokenUsage")
+            if params["turnId"] == self.completed_turn:
+                self.late_usage(snapshot)
+            else:
+                self.usage.update(snapshot, metrics)
         elif method == "turn/completed":
             if params["turn"].get("error"):
                 metrics.errors.add(codex_error(params["turn"]["error"]))
             self.completed_turn = self.turn_id
+            self.completed_metrics = metrics
+            self.completed_usage = self.usage
             self.turn_id = None
             self.streamed_message_ids.clear()
             turn = params["turn"]

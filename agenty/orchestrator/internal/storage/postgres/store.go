@@ -19,9 +19,10 @@ var schema string
 var _ session.Store = (*Store)(nil)
 
 type Store struct {
-	db    *sql.DB
-	dsn   string
-	token string
+	db            *sql.DB
+	dsn           string
+	token         string
+	channelSuffix string
 }
 
 func Open(dsn string) (*Store, error) {
@@ -38,19 +39,25 @@ func Open(dsn string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db, dsn: dsn}, nil
+	// PostgreSQL NOTIFY channels span all schemas in a database.
+	var suffix string
+	if err := db.QueryRowContext(ctx, `SELECT CASE WHEN current_schema()='public' THEN '' ELSE '_'||current_schema()::regnamespace::oid::text END`).Scan(&suffix); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Store{db: db, dsn: dsn, channelSuffix: suffix}, nil
 }
 
 func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
 func (s *Store) Close() error { return s.db.Close() }
 
-const summaryColumns = `SELECT s.id, s.provider, s.model, s.state, s.desired_state, s.restart_count, s.recovery_started, s.reason, s.created_at,
-	s.mode, s.title, s.claim_uid, s.policy, s.revision, s.run_id, s.cost_nano_usd::double precision / 1000000000.0, s.cost_partial,
+const summaryColumns = `SELECT s.id, s.provider, s.model, s.state, s.desired_state, s.reason, s.created_at,
+	s.mode, s.title, s.policy, s.run_id, s.cost_nano_usd::double precision / 1000000000.0, s.cost_partial,
 	COALESCE(r.status,''), COALESCE(r.started_at,''), COALESCE(r.finished_at,''),
 	COALESCE(r.turn_id,0)`
 const sessionJoin = ` FROM sessions s LEFT JOIN runs r ON r.id = s.run_id`
-const selectSessions = summaryColumns + `, COALESCE(r.pod_uid,''), COALESCE(r.address,''), COALESCE(r.request_key,''), COALESCE(r.digest,''), COALESCE(r.pending,'')` + sessionJoin
+const selectSessions = summaryColumns + `, s.restart_count, s.recovery_started, s.claim_uid, s.revision, COALESCE(r.pod_uid,''), COALESCE(r.address,''), COALESCE(r.request_key,''), COALESCE(r.digest,''), COALESCE(r.pending,'')` + sessionJoin
 const selectSummaries = summaryColumns + sessionJoin
 
 type scanner interface{ Scan(...any) error }
@@ -61,11 +68,11 @@ func readSession(row scanner) (session.Session, error) {
 func scanSession(row scanner, private bool) (session.Session, error) {
 	var s session.Session
 	r := &s.Run
-	dest := []any{&s.ID, &s.Provider, &s.Model, &s.State, &s.DesiredState, &s.RestartCount, &s.RecoveryStarted, &s.Reason, &s.CreatedAt,
-		&s.Mode, &s.Title, &s.VolumeID, &s.Policy, &s.Revision, &r.ID, &s.EstimatedCostUSD, &s.CostPartial,
+	dest := []any{&s.ID, &s.Provider, &s.Model, &s.State, &s.DesiredState, &s.Reason, &s.CreatedAt,
+		&s.Mode, &s.Title, &s.Policy, &r.ID, &s.EstimatedCostUSD, &s.CostPartial,
 		&r.Status, &r.StartedAt, &r.FinishedAt, &r.TurnID}
 	if private {
-		dest = append(dest, &r.WorkerID, &r.Address, &r.Key, &r.Digest, &r.Pending)
+		dest = append(dest, &s.RestartCount, &s.RecoveryStarted, &s.VolumeID, &s.Revision, &r.WorkerID, &r.Address, &r.Key, &r.Digest, &r.Pending)
 	}
 	err := row.Scan(dest...)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -112,7 +119,7 @@ func (s *Store) Insert(ctx context.Context, sess session.Session, key string) (s
 	if err := saveRun(ctx, tx, sess); err != nil {
 		return session.Session{}, err
 	}
-	return sess, commitChange(ctx, tx, sess.ID, true)
+	return sess, s.commitChange(ctx, tx, sess.ID, true)
 }
 
 func (s *Store) Get(ctx context.Context, id string) (session.Session, error) {
@@ -151,8 +158,8 @@ func (s *Store) CompareAndSwap(ctx context.Context, next session.Session) (bool,
 		return false, err
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE sessions SET state=$1, desired_state=$2, restart_count=$3, reason=$4, title=$5, claim_uid=$6,
-		run_id=$7, recovery_started=$10, revision=revision+1 WHERE id=$8 AND revision=$9`,
-		next.State, next.DesiredState, next.RestartCount, next.Reason, next.Title, next.VolumeID, next.Run.ID, next.ID, next.Revision, next.RecoveryStarted)
+		run_id=$7, recovery_started=$10, cost_partial=cost_partial OR last_reported_turn<$11, revision=revision+1 WHERE id=$8 AND revision=$9`,
+		next.State, next.DesiredState, next.RestartCount, next.Reason, next.Title, next.VolumeID, next.Run.ID, next.ID, next.Revision, next.RecoveryStarted, next.Run.FinalTurnID)
 	if err != nil {
 		return false, err
 	}
@@ -163,7 +170,7 @@ func (s *Store) CompareAndSwap(ctx context.Context, next session.Session) (bool,
 	if err := saveRun(ctx, tx, next); err != nil {
 		return false, err
 	}
-	return true, commitChange(ctx, tx, next.ID, true)
+	return true, s.commitChange(ctx, tx, next.ID, true)
 }
 
 func (s *Store) Delete(ctx context.Context, id string, revision int64) (bool, error) {
@@ -183,7 +190,7 @@ func (s *Store) Delete(ctx context.Context, id string, revision int64) (bool, er
 	if err != nil || n == 0 {
 		return false, err
 	}
-	return true, commitChange(ctx, tx, id, false)
+	return true, s.commitChange(ctx, tx, id, false)
 }
 
 const selectRuns = `SELECT id,status,started_at,finished_at,pod_uid,turn_id,
@@ -203,21 +210,37 @@ func (s *Store) FindRun(ctx context.Context, id, key string) (session.Run, error
 	return r, err
 }
 
-func (s *Store) Runs(ctx context.Context, id string) ([]session.Run, error) {
-	rows, err := s.db.QueryContext(ctx, selectRuns+" ORDER BY started_at::timestamptz DESC", id)
+func (s *Store) FinishedWorker(ctx context.Context, id, runID, uid string) (bool, error) {
+	var exists bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM runs WHERE session_id=$1 AND id=$2 AND pod_uid=$3 AND finished_at<>'')`, id, runID, uid).Scan(&exists)
+	return exists, err
+}
+
+func (s *Store) Runs(ctx context.Context, id string) ([]session.RunSummary, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,status,started_at,finished_at,turn_id FROM runs WHERE session_id=$1 ORDER BY started_at::timestamptz DESC`, id)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	runs := []session.Run{}
+	runs := []session.RunSummary{}
 	for rows.Next() {
-		r, err := readRun(rows)
-		if err != nil {
+		var r session.RunSummary
+		if err := rows.Scan(&r.ID, &r.Status, &r.StartedAt, &r.FinishedAt, &r.TurnID); err != nil {
 			return nil, err
 		}
 		runs = append(runs, r)
 	}
 	return runs, rows.Err()
+}
+
+func (s *Store) ReportSource(ctx context.Context, id string) (session.ReportSource, error) {
+	var source session.ReportSource
+	err := s.db.QueryRowContext(ctx, `SELECT s.id,s.provider,s.mode,r.id,r.pod_uid
+    FROM sessions s JOIN runs r ON r.id=s.run_id WHERE s.id=$1`, id).Scan(&source.ID, &source.Provider, &source.Mode, &source.RunID, &source.WorkerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return source, session.ErrNotFound
+	}
+	return source, err
 }
 
 func (s *Store) AdvanceReport(ctx context.Context, id, runID, workerID string, turn int64, cost session.CostUpdate) (bool, error) {
@@ -229,7 +252,8 @@ func (s *Store) AdvanceReport(ctx context.Context, id, runID, workerID string, t
 	// Lock in session-then-run order, matching lifecycle writes. A report
 	// waiting behind a worker replacement must recheck the current run.
 	var current string
-	err = tx.QueryRowContext(ctx, "SELECT run_id FROM sessions WHERE id=$1 FOR UPDATE", id).Scan(&current)
+	var previous int64
+	err = tx.QueryRowContext(ctx, "SELECT run_id,last_reported_turn FROM sessions WHERE id=$1 FOR UPDATE", id).Scan(&current, &previous)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && current != runID) {
 		return false, nil
 	}
@@ -248,24 +272,27 @@ func (s *Store) AdvanceReport(ctx context.Context, id, runID, workerID string, t
 
 	// Lifecycle writes never overwrite this independent balance. A cumulative
 	// snapshot can fill a previous gap, but a lower snapshot signals a reset.
+	if cost.PreviousTurnID != nil && *cost.PreviousTurnID != previous {
+		cost.Partial = true
+	}
 	switch {
 	case cost.NanoUSD == nil:
-		_, err = tx.ExecContext(ctx, `UPDATE sessions SET cost_partial=true WHERE id=$1`, id)
+		_, err = tx.ExecContext(ctx, `UPDATE sessions SET cost_partial=true,last_reported_turn=$2 WHERE id=$1`, id, turn)
 	case cost.Cumulative:
 		// A lower reading may contain restored history. Keep the balance,
 		// flag that gap and use this reading as the next delta baseline.
 		_, err = tx.ExecContext(ctx, `UPDATE sessions SET
             cost_nano_usd=coalesce(cost_nano_usd,0)+greatest(0,$1::bigint-coalesce(last_provider_total,cost_nano_usd,0)),
             cost_partial=coalesce(cost_nano_usd,0)>least($1,coalesce(last_provider_total,$1)),
-            last_provider_total=$1 WHERE id=$2`, *cost.NanoUSD, id)
+            last_provider_total=$1,last_reported_turn=$3 WHERE id=$2`, *cost.NanoUSD, id, turn)
 	default:
 		_, err = tx.ExecContext(ctx, `UPDATE sessions SET
-            cost_nano_usd=coalesce(cost_nano_usd,0)+$1, cost_partial=cost_partial OR $2 WHERE id=$3`, *cost.NanoUSD, cost.Partial, id)
+            cost_nano_usd=coalesce(cost_nano_usd,0)+$1, cost_partial=cost_partial OR $2,last_reported_turn=$4 WHERE id=$3`, *cost.NanoUSD, cost.Partial, id, turn)
 	}
 	if err != nil {
 		return false, err
 	}
-	return true, commitChange(ctx, tx, id, false)
+	return true, s.commitChange(ctx, tx, id, false)
 }
 
 // Population avoids materializing run metadata and queued prompts on every scrape.

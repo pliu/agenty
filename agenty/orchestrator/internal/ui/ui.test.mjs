@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { create, submit, action } from "./api.js";
-import { state, currentSession, updateSessions, submissionFor, sessionCost, terminalNotice, firstTitle } from "./state.js";
+import { state, currentSession, updateSessions, sessionCost, terminalNotice, firstTitle } from "./state.js";
+import { submissions, submissionFor } from "./submissions.js";
 import { listen } from "./streams.js";
 
 test("the UI creates only interactive sessions with approvals enabled", async t => {
@@ -30,7 +31,7 @@ test("session changes preserve drafts and retry keys until removal", () => {
   updateSessions("removed", "a");
   assert.equal(currentSession(), undefined);
   assert.equal(state.drafts.size, 0);
-  assert.equal(state.submissions.size, 0);
+  assert.equal(submissions.size, 0);
 });
 
 test("a worker stream starts after the transcript cursor and decodes split frames", async t => {
@@ -106,7 +107,7 @@ test("reconnecting after deletion prunes drafts and submission keys", () => {
   submissionFor("deleted","task");
   updateSessions("snapshot",[]);
   assert.equal(state.drafts.has("deleted"),false);
-  assert.equal(state.submissions.has("deleted"),false);
+  assert.equal(submissions.has("deleted"),false);
 });
 
 test("failed, interrupted and empty replies have safe notices", () => {
@@ -138,10 +139,28 @@ test("a reload recovers a retry key without storing the prompt", async t => {
     return Response.json({turn_id: 11});
   });
   await assert.rejects(submit(session, "private prompt"));
-  state.submissions.clear();
+  submissions.clear();
   assert.doesNotMatch(JSON.stringify(storage), /private prompt/);
   updateSessions("snapshot", [session]);
   await submit({...session, run: {id: "new"}}, "private prompt");
   assert.equal(keys[0], keys[1]);
   assert.equal(JSON.stringify(storage), "{}");
+});
+
+test("a terminal receipt keeps the draft and allows an intentional new send", async t => {
+  const keys = [];
+  const session = {id: "retry", mode: "interactive", run: {id: "run"}};
+  t.mock.method(globalThis, "fetch", async (_, options) => {
+    keys.push(options.headers["Idempotency-Key"]);
+    if (keys.length === 1) return new Response("Unavailable", {status: 502});
+    if (keys.length === 2) return Response.json({
+      code: "turn_ended", status: "failed", turn_id: 2, message: "Check history",
+    }, {status: 409});
+    return Response.json({turn_id: 9}, {status: 202});
+  });
+  await assert.rejects(submit(session, "task"), /Unavailable/);
+  await assert.rejects(submit(session, "task"), /Check history/);
+  assert.equal(keys[0], keys[1]);
+  await submit(session, "task");
+  assert.notEqual(keys[1], keys[2]);
 });

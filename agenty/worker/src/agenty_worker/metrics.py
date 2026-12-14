@@ -24,6 +24,8 @@ class TurnMetrics:
         self.paused = None
         self.first = None
         self.total_cost_usd = None
+        self.usage_partial = False
+        self.finalized = False
         self.tokens = defaultdict(Counter)
         self.errors = set()
         self.tools = []
@@ -70,8 +72,43 @@ class TurnMetrics:
             "turn_id": turn_id, "model": self.model, "outcome": outcome,
             "duration": max(self.elapsed(), self.first or 0), "first": self.first,
             "total_cost_usd": self.total_cost_usd,
-            "tokens": dict(self.tokens), "tools": self.tools, "errors": sorted(self.errors),
+            **({"usage_partial": True} if self.usage_partial else {}),
+            "tokens": {model: dict(counts) for model, counts in self.tokens.items()}, "tools": self.tools, "errors": sorted(self.errors),
         }
+
+
+class TurnReports:
+    """Freeze timing at completion, but accept late usage for the previous turn."""
+
+    def __init__(self, submit, previous_turn_id):
+        self.submit = submit
+        self.previous_turn_id = previous_turn_id
+        self.pending = None
+        self.timer = None
+
+    def finish(self, metrics, turn_id, outcome, grace=0):
+        self.flush()
+        report = metrics.report(turn_id, outcome)
+        report["previous_turn_id"] = self.previous_turn_id
+        self.previous_turn_id = turn_id
+        if not grace:
+            metrics.finalized = True
+            self.submit(report)
+            return
+        self.pending = (metrics, report)
+        self.timer = asyncio.get_running_loop().call_later(grace, self.flush)
+
+    def flush(self):
+        if self.pending is None:
+            return
+        self.timer.cancel()
+        metrics, report = self.pending
+        self.timer = self.pending = None
+        metrics.finalized = True
+        report["tokens"] = {model: dict(counts) for model, counts in metrics.tokens.items()}
+        if metrics.usage_partial:
+            report["usage_partial"] = True
+        self.submit(report)
 
 
 class Reporter:

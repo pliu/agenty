@@ -47,7 +47,7 @@ func TestStaleReadinessNeverDeletesHealthyWorker(t *testing.T) {
 			p.Status.PodIP = "10.0.0.2"
 			rt.pods = fake.NewSimpleClientset(p).CoreV1().Pods("test")
 			store := &readinessStore{current: s}
-			r := controller.Reconciler{Sessions: session.New(store), Runtime: rt}
+			r := controller.Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(store), Runtime: rt}
 			for range 2 {
 				if err := r.Reconcile(t.Context(), store.current); err != nil {
 					t.Fatal(err)
@@ -77,7 +77,7 @@ func TestWorkerOwnershipAndCredentialDiagnostic(t *testing.T) {
 	p.UID = "other"
 	p.Spec.NodeName = "worker"
 	p.Status.Phase = core.PodPending
-	if r.missingCredential(t.Context(), s, p) {
+	if codexDiagnostic(t.Context(), r.events, p) != "" {
 		t.Fatal("different pod's mount error")
 	}
 	p.UID = "pod"
@@ -87,5 +87,20 @@ func TestWorkerOwnershipAndCredentialDiagnostic(t *testing.T) {
 	w, err := r.Refresh(t.Context(), s)
 	if err != nil || w.State != session.StateFailed || !strings.Contains(w.Reason, "auth.json") {
 		t.Fatal(w, err)
+	}
+}
+
+func TestWorkerExitEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		message string
+		turn    int64
+	}{{"completed", 0}, {"completed\n22", 22}, {"completed\n-2", 0}} {
+		pod := &core.Pod{Status: core.PodStatus{Phase: core.PodSucceeded, ContainerStatuses: []core.ContainerStatus{
+			{Name: "worker", State: core.ContainerState{Terminated: &core.ContainerStateTerminated{Message: tc.message}}},
+		}}}
+		w := describe(pod)
+		if w.FinalTurnID != tc.turn || w.Outcome != session.RunCompleted {
+			t.Fatal(tc, w)
+		}
 	}
 }

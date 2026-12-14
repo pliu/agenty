@@ -46,7 +46,11 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
             agent.notification("error", {"error": {"codexErrorInfo": "rateLimitExceeded"}})
             clock.monotonic.return_value = 2
             for outcome in contract["outcomes"]:
-                report = dict(worker.metrics.report(7, outcome), run_id="run", worker_id="pod")
+                reports = []
+                worker.reports.previous_turn_id = 2
+                worker.reporter.submit = reports.append
+                worker.reports.finish(worker.metrics, 7, outcome)
+                report = dict(reports[0], run_id="run", worker_id="pod")
                 self.assertEqual(report, dict(contract["report"], outcome=outcome))
 
     async def test_overlapping_input_wait_is_subtracted_once(self):
@@ -195,6 +199,7 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         worker.start_turn("second")
         notify("turn/started", {"turn": {"id": "second"}})
         notify("thread/tokenUsage/updated", late)
+        worker.reports.flush()
         self.assertEqual(len(reports), 1)
         self.assertEqual(reports[0]["tokens"], {"gpt-test": {"input": 10, "output": 2}})
         self.assertEqual(worker.metrics.tokens, {})
@@ -204,11 +209,58 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         from agenty_worker.metrics import TurnMetrics
 
         usage = CodexUsage()
-        usage.start_turn()
         usage.update({"total": {"inputTokens": 100}, "last": {"inputTokens": 100}}, TurnMetrics("a"))
-        usage.start_turn()
+        usage = CodexUsage(usage)
         usage.update({"total": {}}, TurnMetrics("b"))
-        usage.start_turn()
+        usage = CodexUsage(usage)
         metrics = TurnMetrics("c")
         usage.update({"total": {"inputTokens": 180}, "last": {"inputTokens": 20}}, metrics)
         self.assertEqual(metrics.tokens, {"c": {"input": 20}})
+
+    async def test_late_usage_across_turn_and_model_change(self):
+        worker = self.worker(model="sol")
+        reports = []
+        worker.reporter.submit = reports.append
+        notify = worker.agent.notification
+
+        def usage(turn, total, last):
+            notify("thread/tokenUsage/updated", {"turnId": turn, "tokenUsage": {
+                "total": {"inputTokens": total}, "last": {"inputTokens": last},
+            }})
+
+        first = worker.start_turn("first")
+        notify("turn/started", {"turn": {"id": "a"}})
+        usage("a", 100, 100)
+        notify("turn/completed", {"turn": {"id": "a", "status": "completed"}})
+        worker.start_turn("second")
+        notify("turn/started", {"turn": {"id": "b"}})
+        notify("model/rerouted", {"turnId": "b", "toModel": "astra"})
+        usage("a", 120, 20)
+        usage("b", 130, 10)
+        notify("turn/completed", {"turn": {"id": "b", "status": "completed"}})
+        worker.reports.flush()
+        self.assertEqual([r["previous_turn_id"] for r in reports], [0, first])
+        self.assertEqual([r["tokens"] for r in reports], [{"sol": {"input": 120}}, {"astra": {"input": 10}}])
+
+    async def test_late_usage_after_report_marks_next_partial_without_repricing(self):
+        worker = self.worker(model="sol")
+        reports = []
+        worker.reporter.submit = reports.append
+        notify = worker.agent.notification
+        worker.start_turn("first")
+        notify("turn/started", {"turn": {"id": "a"}})
+        notify("thread/tokenUsage/updated", {"turnId": "a", "tokenUsage": {
+            "total": {"inputTokens": 100}, "last": {"inputTokens": 100}}})
+        notify("turn/completed", {"turn": {"id": "a", "status": "completed"}})
+        worker.reports.flush()
+        notify("thread/tokenUsage/updated", {"turnId": "a", "tokenUsage": {
+            "total": {"inputTokens": 120}, "last": {"inputTokens": 20}}})
+        worker.start_turn("second")
+        notify("turn/started", {"turn": {"id": "b"}})
+        notify("thread/tokenUsage/updated", {"turnId": "b", "tokenUsage": {
+            "total": {"inputTokens": 130}, "last": {"inputTokens": 10}}})
+        notify("turn/completed", {"turn": {"id": "b", "status": "completed"}})
+        worker.reports.flush()
+        self.assertTrue(reports[1]["usage_partial"])
+        self.assertEqual(reports[0]["tokens"], {"sol": {"input": 100}})
+        self.assertEqual(reports[1]["tokens"], {"sol": {"input": 10}})

@@ -1,0 +1,26 @@
+name: Worker image
+
+on:
+  pull_request:
+    paths:
+      - agenty/worker/**
+      - .github/workflows/worker-image.yml
+  push:
+    branches: [main]
+    paths:
+      - agenty/worker/**
+      - .github/workflows/worker-image.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the worker and run its offline CLI checks
+        run: docker build agenty/worker

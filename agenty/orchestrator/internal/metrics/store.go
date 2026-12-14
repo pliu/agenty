@@ -9,21 +9,27 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
+type measuredLifecycle struct {
+	lifecycle session.LifecycleStore
+	m         *Metrics
+}
 type measuredStore struct {
+	measuredLifecycle
 	raw session.Store
-	m   *Metrics
 }
 
 // Instrument wraps a scoped store without registering duplicate collectors.
-func (m *Metrics) Instrument(raw session.Store) session.Store { return measuredStore{raw, m} }
+func (m *Metrics) Instrument(raw session.LifecycleStore) session.LifecycleStore {
+	return measuredLifecycle{raw, m}
+}
 
 func (m *Metrics) Store(raw session.Store) session.Store {
-	s := measuredStore{raw, m}
+	s := measuredStore{measuredLifecycle{raw, m}, raw}
 	m.registry.MustRegister(population{s, prometheus.NewDesc("agenty_sessions", "Current sessions by persisted state.", []string{"provider", "mode", "state"}, nil)})
 	return s
 }
 
-func (s measuredStore) observe(op string, start time.Time, err *error) {
+func (s measuredLifecycle) observe(op string, start time.Time, err *error) {
 	s.m.storage.WithLabelValues(op).Observe(time.Since(start).Seconds())
 	if *err != nil && !errors.Is(*err, session.ErrNotFound) && !errors.Is(*err, context.Canceled) && !errors.Is(*err, session.ErrIdempotencyConflict) {
 		s.m.storageErrors.WithLabelValues(op).Inc()
@@ -39,9 +45,9 @@ func (s measuredStore) Insert(ctx context.Context, next session.Session, key str
 	return
 }
 
-func (s measuredStore) Get(ctx context.Context, id string) (result session.Session, err error) {
+func (s measuredLifecycle) Get(ctx context.Context, id string) (result session.Session, err error) {
 	defer s.observe("get", time.Now(), &err)
-	return s.raw.Get(ctx, id)
+	return s.lifecycle.Get(ctx, id)
 }
 
 func (s measuredStore) Summary(ctx context.Context, id string) (result session.Summary, err error) {
@@ -54,14 +60,14 @@ func (s measuredStore) List(ctx context.Context, states ...string) (result []ses
 	return s.raw.List(ctx, states...)
 }
 
-func (s measuredStore) CompareAndSwap(ctx context.Context, next session.Session) (ok bool, err error) {
+func (s measuredLifecycle) CompareAndSwap(ctx context.Context, next session.Session) (ok bool, err error) {
 	defer s.observe("compare_and_swap", time.Now(), &err)
-	return s.raw.CompareAndSwap(ctx, next)
+	return s.lifecycle.CompareAndSwap(ctx, next)
 }
 
-func (s measuredStore) Delete(ctx context.Context, id string, rev int64) (ok bool, err error) {
+func (s measuredLifecycle) Delete(ctx context.Context, id string, rev int64) (ok bool, err error) {
 	defer s.observe("delete", time.Now(), &err)
-	return s.raw.Delete(ctx, id, rev)
+	return s.lifecycle.Delete(ctx, id, rev)
 }
 
 func (s measuredStore) FindRun(ctx context.Context, id, key string) (result session.Run, err error) {
@@ -69,9 +75,14 @@ func (s measuredStore) FindRun(ctx context.Context, id, key string) (result sess
 	return s.raw.FindRun(ctx, id, key)
 }
 
-func (s measuredStore) Runs(ctx context.Context, id string) (result []session.Run, err error) {
+func (s measuredStore) Runs(ctx context.Context, id string) (result []session.RunSummary, err error) {
 	defer s.observe("runs", time.Now(), &err)
 	return s.raw.Runs(ctx, id)
+}
+
+func (s measuredStore) ReportSource(ctx context.Context, id string) (result session.ReportSource, err error) {
+	defer s.observe("report_source", time.Now(), &err)
+	return s.raw.ReportSource(ctx, id)
 }
 
 func (s measuredStore) AdvanceReport(ctx context.Context, id, runID, workerID string, turn int64, cost session.CostUpdate) (ok bool, err error) {
@@ -84,7 +95,12 @@ func (s measuredStore) Population(ctx context.Context) (result []session.Populat
 	return s.raw.Population(ctx)
 }
 
-func (s measuredStore) WithDispatch(ctx context.Context, expected session.Session, send func(context.Context) (int64, error)) (turn int64, err error) {
+func (s measuredLifecycle) WithDispatch(ctx context.Context, expected session.Session, send func(context.Context) (int64, error)) (turn int64, err error) {
 	defer s.observe("dispatch", time.Now(), &err)
-	return s.raw.WithDispatch(ctx, expected, send)
+	return s.lifecycle.WithDispatch(ctx, expected, send)
+}
+
+func (s measuredLifecycle) FinishedWorker(ctx context.Context, id, runID, uid string) (ok bool, err error) {
+	defer s.observe("finished_worker", time.Now(), &err)
+	return s.lifecycle.FinishedWorker(ctx, id, runID, uid)
 }

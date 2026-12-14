@@ -37,7 +37,9 @@ def main():
     if worker.outcome is not None:
         termination_log = Path("/dev/termination-log")
         if termination_log.exists():
-            termination_log.write_text(worker.outcome)
+            # A clean exit gives the controller independent evidence of
+            # the last turn, even if its final HTTP report never arrived.
+            termination_log.write_text(f"{worker.outcome}\n{worker.reports.previous_turn_id}")
 
 
 if __name__ == "__main__":

@@ -76,7 +76,7 @@ func TestMembershipExpiryAndShardTakeover(t *testing.T) {
 			t.Fatal("double owner")
 		}
 	}
-	if a.Verify(ctx, all) == nil || b.Verify(ctx, gained) != nil {
+	if a.Verify(ctx, gained[0]) == nil || b.Verify(ctx, gained[0]) != nil {
 		t.Fatal("holder verification failed")
 	}
 	// A disappears without releasing its leases.
@@ -155,14 +155,10 @@ func TestAssignmentChangeRetainsUnmovedShard(t *testing.T) {
 		}
 	}
 	g.update(ctx, []int{1, 3}, time.Now().Add(time.Minute))
-	if !g.wait(ctx, tick, ready) {
-		t.Fatal("initial assignment failed")
-	}
+	g.wait(ctx, tick, ready, func(int) { t.Fatal("initial assignment failed") })
 	retained, lost := g.active[3], g.active[1]
 	g.update(ctx, []int{3, 5}, time.Now().Add(time.Minute))
-	if !g.wait(ctx, tick, ready) {
-		t.Fatal("changed assignment failed")
-	}
+	g.wait(ctx, tick, ready, func(int) { t.Fatal("changed assignment failed") })
 	if retained != g.active[3] || len(starts) != 3 {
 		t.Fatal("restarted an unaffected shard")
 	}
@@ -170,5 +166,59 @@ func TestAssignmentChangeRetainsUnmovedShard(t *testing.T) {
 	case <-lost.done:
 	default:
 		t.Fatal("lost assignment still running")
+	}
+}
+
+func TestAssignmentFailureIsIsolated(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	g := newAssignments(func(ctx context.Context, id int, synced func()) error {
+		if id == 1 {
+			return context.DeadlineExceeded
+		}
+		synced()
+		<-ctx.Done()
+		return ctx.Err()
+	}, time.Second)
+	defer g.stop()
+	g.update(ctx, []int{1, 2}, time.Now().Add(time.Minute))
+	retained := g.active[2]
+	tick := make(chan time.Time, 1)
+	var failed int
+	g.wait(ctx, tick, func(bool) {}, func(id int) { failed = id; tick <- time.Now() })
+	if failed != 1 || g.active[1] != nil || g.active[2] != retained {
+		t.Fatal("unexpected assignment loss", failed)
+	}
+	g.update(ctx, []int{2}, time.Now().Add(time.Minute))
+	if g.active[2] != retained {
+		t.Fatal("healthy assignment restarted")
+	}
+}
+
+func TestPausedShardIsClaimedByPeer(t *testing.T) {
+	ctx := t.Context()
+	kube := fake.NewSimpleClientset().CoordinationV1().Leases("test")
+	a := Manager{leases: kube, release: "test", identity: "a", pod: meta.OwnerReference{UID: "a"}}
+	b := Manager{leases: kube, release: "test", identity: "b", pod: meta.OwnerReference{UID: "b"}}
+	if _, err := b.renew(ctx); err != nil {
+		t.Fatal(err)
+	}
+	shard := -1
+	for i := range session.ShardCount {
+		if winner(i, []string{"a", "b"}) == "a" {
+			shard = i
+			break
+		}
+	}
+	if shard < 0 {
+		t.Fatal("bad fixture")
+	}
+	a.paused[shard] = time.Now().Add(time.Minute)
+	if _, err := a.renew(ctx); err != nil {
+		t.Fatal(err)
+	}
+	owned, err := b.renew(ctx)
+	if err != nil || !slices.Contains(owned, shard) {
+		t.Fatal(owned, err)
 	}
 }

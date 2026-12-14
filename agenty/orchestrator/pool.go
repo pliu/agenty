@@ -17,7 +17,7 @@ type controllerPool struct {
 	factory *kubernetes.Factory
 	timeout time.Duration
 	store   session.ControllerStore
-	verify  func(context.Context, []int) error
+	verify  func(context.Context, int) error
 	client  *worker.Client
 	monitor *metrics.Metrics
 	current *[session.ShardCount]atomic.Pointer[controller.Queue]
@@ -27,9 +27,8 @@ type controllerPool struct {
 // All resources in an assignment share a cancellation boundary. Never reuse
 // informer cache entries or delayed work after lease loss.
 func (p controllerPool) serve(parent context.Context, shard int, synced func()) error {
-	shards := []int{shard}
 	ctx, cancel := context.WithCancel(parent)
-	q := controller.NewQueue(shards)
+	q := controller.NewQueue(shard)
 	q.Slots = p.slots
 	q.OnProcessed = p.monitor.Reconciled
 	q.OnSynced = sync.OnceFunc(synced)
@@ -39,7 +38,7 @@ func (p controllerPool) serve(parent context.Context, shard int, synced func()) 
 	var group sync.WaitGroup
 	defer group.Wait()
 	defer cancel()
-	workers, err := p.factory.Runtime(shards, q.Enqueue)
+	workers, err := p.factory.Runtime(shard, q.Enqueue)
 	if err != nil {
 		return err
 	}
@@ -47,15 +46,15 @@ func (p controllerPool) serve(parent context.Context, shard int, synced func()) 
 	if !workers.WaitForSync(ctx) {
 		return nil
 	}
-	scoped, err := p.store.Fence(ctx, shards, p.verify)
+	scoped, err := p.store.Fence(ctx, shard, p.verify)
 	if err != nil {
 		return err
 	}
-	sessions := session.New(p.monitor.Instrument(scoped))
+	sessions := session.NewLifecycle(p.monitor.Instrument(scoped))
 	sessions.OnTransition = p.monitor.Transition
 	reconciler := controller.Reconciler{Sessions: sessions, Check: scoped.Check, Runtime: workers, StartupTimeout: p.timeout, Sender: p.client}
 	group.Go(func() { q.Run(ctx, reconciler, p.store.ActiveIDs) })
-	return p.store.Listen(ctx, shards, q.Enqueue, func(connected bool) {
+	return p.store.ListenWork(ctx, shard, q.Enqueue, func(connected bool) {
 		if connected {
 			q.Rescan()
 		}

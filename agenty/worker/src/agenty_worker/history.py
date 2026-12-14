@@ -59,8 +59,11 @@ class History:
             self.db.execute("UPDATE stream SET event_id = event_id + ? WHERE event_id > 0", (DELTA_BATCH_SIZE,))
         self.event_id = self.db.execute("SELECT event_id FROM stream WHERE id = 1").fetchone()[0]
 
+    def last_turn_id(self):
+        return self.db.execute("SELECT COALESCE(MAX(id), 0) FROM turns").fetchone()[0]
+
     def turn_for_key(self, key):
-        return self.db.execute("SELECT id, prompt FROM turns WHERE request_key = ?", (key,)).fetchone()
+        return self.db.execute("SELECT id, prompt, status FROM turns WHERE request_key = ?", (key,)).fetchone()
 
     def turn_for_run(self, run_id):
         return self.db.execute("SELECT id, prompt FROM turns WHERE run_id = ? LIMIT 1", (run_id,)).fetchone()

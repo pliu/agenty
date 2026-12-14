@@ -17,7 +17,7 @@ type Sender interface {
 }
 
 type Reconciler struct {
-	Sessions       *session.Service
+	Sessions       *session.Lifecycle
 	Runtime        runtime.WorkerRuntime
 	Sender         Sender
 	StartupTimeout time.Duration
@@ -28,23 +28,43 @@ type Reconciler struct {
 // Recheck ownership just before an external side effect. Read-only scans
 // of healthy workers need no extra round trip to the database.
 func (r *Reconciler) check(ctx context.Context, id string) error {
-	if r.Check != nil {
-		return r.Check(ctx, id)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	return ctx.Err()
+	if r.Check == nil {
+		return errors.New("cannot act without a controller fence")
+	}
+	return r.Check(ctx, id)
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, s session.Session) error {
+	return r.reconcile(ctx, s, false)
+}
+
+// Periodic scans check live state even if the watch still shows Ready.
+// Event-driven work normally uses the informer. Only live observations
+// authorize recovery, teardown, first adoption and dispatch retries.
+func (r *Reconciler) observeWorker(ctx context.Context, s session.Session, live bool, now time.Time) (*runtime.Worker, error) {
+	if live || s.Run.WorkerID == "" || s.Run.Status == session.RunDispatching ||
+		(s.State != session.StateStarting && s.State != session.StateReady) {
+		return r.Runtime.Refresh(ctx, s)
+	}
 	w, err := r.Runtime.Observe(ctx, s)
-	now := time.Now()
-	if err == nil && w != nil && w.Cached && (s.State == session.StateStarting || s.State == session.StateReady) {
+	if err != nil {
+		return nil, err
+	}
+	if w != nil {
 		d := decide(s, *w, now, r.StartupTimeout)
-		if d.action == retireWorker || d.action == recoverWorker {
-			// Confirm before recording teardown intent. Once recorded, an explicit
-			// Stop or Delete must win even if the worker becomes ready again.
-			w, err = r.Runtime.Refresh(ctx, s)
+		if d.action != retireWorker && d.action != recoverWorker {
+			return w, nil
 		}
 	}
+	return r.Runtime.Refresh(ctx, s)
+}
+
+func (r *Reconciler) reconcile(ctx context.Context, s session.Session, live bool) error {
+	now := time.Now()
+	w, err := r.observeWorker(ctx, s, live, now)
 	var other *runtime.OtherRun
 	if errors.As(err, &other) {
 		obsolete, checkErr := r.Sessions.Obsolete(ctx, s, other.RunID, other.UID)
@@ -176,6 +196,7 @@ func restartDelay(s session.Session) time.Duration {
 }
 
 func (r *Reconciler) observe(ctx context.Context, s session.Session, w *runtime.Worker, now time.Time) error {
+	s.Run.FinalTurnID = w.FinalTurnID
 	d := decide(s, *w, now, r.StartupTimeout)
 	switch d.action {
 	case retireWorker:

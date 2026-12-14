@@ -9,6 +9,7 @@ import (
 	"log"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
@@ -24,6 +25,7 @@ const (
 	heartbeat  = 5 * time.Second
 	ttl        = 15 * time.Second
 	groupLabel = "agenty.local/coordinator"
+	pausedKey  = "agenty.local/paused-shards"
 	kindLabel  = "agenty.local/lease"
 )
 
@@ -51,6 +53,7 @@ type Manager struct {
 	release, identity string
 	pod               meta.OwnerReference
 	seen              map[string]observed
+	paused            [session.ShardCount]time.Time
 }
 
 func New(namespace, release, pod, uid string) (*Manager, error) {
@@ -77,6 +80,9 @@ func (m *Manager) claim(ctx context.Context, old *v1.Lease, name, kind string) e
 	l := &v1.Lease{ObjectMeta: meta.ObjectMeta{Name: name, Labels: map[string]string{groupLabel: m.release, kindLabel: kind}},
 		Spec: v1.LeaseSpec{HolderIdentity: &m.identity, LeaseDurationSeconds: &seconds, RenewTime: &now, AcquireTime: &now}}
 	if kind == "member" {
+		if paused := m.pausedShards(time.Now()); len(paused) > 0 {
+			l.Annotations = map[string]string{pausedKey: strings.Join(paused, " ")}
+		}
 		l.OwnerReferences = []meta.OwnerReference{m.pod}
 	}
 	if old == nil {
@@ -91,6 +97,16 @@ func (m *Manager) claim(ctx context.Context, old *v1.Lease, name, kind string) e
 	return err
 }
 
+func (m *Manager) pausedShards(now time.Time) []string {
+	var paused []string
+	for i, until := range m.paused {
+		if now.Before(until) {
+			paused = append(paused, strconv.Itoa(i))
+		}
+	}
+	return paused
+}
+
 // One bounded snapshot per heartbeat covers membership and the 16 shard leases.
 // Measure unchanged resourceVersions on our own clock, never compare pod clocks.
 func (m *Manager) renew(ctx context.Context) ([]int, error) {
@@ -103,6 +119,7 @@ func (m *Manager) renew(ctx context.Context) ([]int, error) {
 	seen := make(map[string]observed)
 	member := m.release + "-member-" + string(m.pod.UID)
 	members := []string{m.identity}
+	paused := map[string][]string{m.identity: m.pausedShards(now)}
 	for i := range list.Items {
 		l := &list.Items[i]
 		records[l.Name] = l
@@ -113,6 +130,7 @@ func (m *Manager) renew(ctx context.Context) ([]int, error) {
 		seen[l.Name] = obs
 		if l.Labels[kindLabel] == "member" && l.Name != member && l.Spec.HolderIdentity != nil && now.Sub(obs.since) < ttl {
 			members = append(members, *l.Spec.HolderIdentity)
+			paused[*l.Spec.HolderIdentity] = strings.Fields(l.Annotations[pausedKey])
 		}
 	}
 	m.seen = seen
@@ -121,7 +139,18 @@ func (m *Manager) renew(ctx context.Context) ([]int, error) {
 	}
 	var owned []int
 	for i := range session.ShardCount {
-		if winner(i, members) != m.identity {
+		eligible := make([]string, 0, len(members))
+		for _, id := range members {
+			if !slices.Contains(paused[id], strconv.Itoa(i)) {
+				eligible = append(eligible, id)
+			}
+		}
+		// If every owner failed (including a single replica), retry on
+		// the normal heartbeat. Never strand the shard.
+		if len(eligible) == 0 {
+			eligible = members
+		}
+		if winner(i, eligible) != m.identity {
 			continue
 		}
 		name := fmt.Sprintf("%s-shard-%02d", m.release, i)
@@ -171,37 +200,21 @@ func (m *Manager) run(ctx context.Context, serve Serve, ready func(bool), startu
 			continue
 		}
 		group.update(ctx, next, start.Add(2*heartbeat))
-		if group.wait(ctx, tick.C, ready) {
-			continue
-		}
-		ready(false)
-		group.stop()
-		// A failed controller suspends renewals long enough for peers to take over.
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(2 * ttl):
-		}
+		group.wait(ctx, tick.C, ready, func(shard int) {
+			m.paused[shard] = time.Now().Add(2 * ttl)
+		})
 	}
 }
 
 // Verify reads the current holders directly, after taking the database write
 // barrier. Never rely on an old informer snapshot when installing a fence.
-func (m *Manager) Verify(ctx context.Context, shards []int) error {
-	list, err := m.leases.List(ctx, meta.ListOptions{LabelSelector: groupLabel + "=" + m.release})
+func (m *Manager) Verify(ctx context.Context, shard int) error {
+	l, err := m.leases.Get(ctx, fmt.Sprintf("%s-shard-%02d", m.release, shard), meta.GetOptions{})
 	if err != nil {
 		return err
 	}
-	held := make(map[string]bool)
-	for _, l := range list.Items {
-		if l.Spec.HolderIdentity != nil && *l.Spec.HolderIdentity == m.identity {
-			held[l.Name] = true
-		}
-	}
-	for _, i := range shards {
-		if !held[fmt.Sprintf("%s-shard-%02d", m.release, i)] {
-			return fmt.Errorf("lost shard %d", i)
-		}
+	if l.Labels[groupLabel] != m.release || l.Spec.HolderIdentity == nil || *l.Spec.HolderIdentity != m.identity {
+		return fmt.Errorf("lost shard %d", shard)
 	}
 	return nil
 }

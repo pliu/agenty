@@ -32,7 +32,7 @@ The [worker package](../worker/src/agenty_worker) and [tests](../worker/tests) h
 | [`__main__.py`](../worker/src/agenty_worker/__main__.py) | Read environment settings, prepare the workspace, select the provider and report the final outcome. |
 | [server.py](../worker/src/agenty_worker/server.py) | aiohttp routes, request validation, optional bearer authentication, streaming responses and server shutdown. |
 | [worker.py](../worker/src/agenty_worker/worker.py) | Agent lifetime, turn admission, duplicate delivery, pending questions and approvals. Implements the provider's host callbacks. |
-| [metrics.py](../worker/src/agenty_worker/metrics.py) | Active turn and tool timing, bounded summary queue and ordered reporting. [agents/usage.py](../worker/src/agenty_worker/agents/usage.py) normalizes provider token usage and errors. |
+| [metrics.py](../worker/src/agenty_worker/metrics.py) | Active turn and tool timing, late usage, report ordering and bounded delivery. [agents/usage.py](../worker/src/agenty_worker/agents/usage.py) normalizes provider token usage and errors. |
 | [events.py](../worker/src/agenty_worker/events.py) | Record events, encode SSE frames, manage bounded replay and disconnect slow subscribers. |
 | [history.py](../worker/src/agenty_worker/history.py) | SQLite transcript, snapshots, run receipts and recovery of interrupted turns. |
 | [agents](../worker/src/agenty_worker/agents) | Provider registry, host protocol, Claude SDK and Codex app-server adapters. [rpc.py](../worker/src/agenty_worker/agents/rpc.py) handles subprocess JSON-RPC transport. |
@@ -43,7 +43,8 @@ The UI uses native ES modules and requires no build step. [app.js](../orchestrat
 
 - [api.js](../orchestrator/internal/ui/api.js) owns HTTP requests and URL construction.
 - [streams.js](../orchestrator/internal/ui/streams.js) handles session events, worker snapshots, SSE decoding and reconnection.
-- [state.js](../orchestrator/internal/ui/state.js) tracks sessions, selection, drafts and retry keys.
+- [state.js](../orchestrator/internal/ui/state.js) tracks sessions, selection and drafts.
+- [submissions.js](../orchestrator/internal/ui/submissions.js) owns retry keys and distinguishes terminal receipts from ambiguous failures.
 - [render.js](../orchestrator/internal/ui/render.js) updates the DOM, renders Markdown and builds approval forms.
 
 ## Extension points
@@ -53,12 +54,12 @@ The UI uses native ES modules and requires no build step. [app.js](../orchestrat
 1. Implement [`Agent`](../worker/src/agenty_worker/agents/base.py) in a new [adapter module](../worker/src/agenty_worker/agents). Initialize provider files in `prepare_state(state_dir)`, keep the session open in `run()`, accept turns in `send()` and cancel active work in `interrupt()`.
 2. Use `AgentHost` to restore and save the provider session ID, signal readiness and completion, emit events and await approvals or answers. Normalize usage and errors for [turn reporting](METRICS.md#turns).
 3. Register the class in [`PROVIDERS`](../worker/src/agenty_worker/agents/__init__.py). Install required SDKs or CLIs in the [worker image](../worker/Dockerfile).
-4. Register the same ID, a display name and a pod configuration function in [providers.go](../orchestrator/internal/runtime/kubernetes/providers.go). Supply credentials at runtime and verify that only the intended workers receive them.
+4. Register the same ID, a display name and a pod configuration function in [providers.go](../orchestrator/internal/runtime/kubernetes/providers.go). Supply credentials at runtime and verify that only the intended workers receive them. Add any provider-specific pod diagnosis alongside the configuration hook. Define cost estimation in [pricing](../orchestrator/internal/pricing/cost.go).
 5. Rebuild both images. `GET /api/providers` drives the UI picker and the API validates against the same registry. Check that the worker image supports every advertised ID.
 
 ### Add a storage backend
 
-Implement [session.Store](../orchestrator/internal/session/store.go) under `internal/storage` and select it in `main.go`. Preserve creation-key uniqueness, per-session run-key uniqueness, atomic session and run updates, revision checks, desired state, restart counts and deletion of associated runs. Implement grouped session counts and a per-run report cursor independent of the session revision. Advance the cursor and update the cost in the same transaction. Lifecycle writes must preserve the balance. Return `session.ErrNotFound` for a missing session. Implement `WithDispatch` to serialize worker admission with session cancellation. Return `session.Summary` from Summary and List. This projection excludes private routing and prompt data and cannot be passed to a conditional write. Implement `Changes` for subscription and resynchronization, `ControllerStore` for active scans and fenced assignments, and `ScopedStore` to verify ownership. Use the [PostgreSQL tests](../orchestrator/internal/storage/postgres/store_test.go) as examples.
+Implement [session.Store](../orchestrator/internal/session/store.go) under `internal/storage` and select it in `main.go`. Preserve creation-key uniqueness, per-session run-key uniqueness, atomic session and run updates, revision checks, desired state, restart counts and deletion of associated runs. Implement grouped session counts and independent report cursors per run and session. Advance the cursor and update the cost in the same transaction. Lifecycle writes must preserve the balance. Return `session.ErrNotFound` for a missing session. Implement `WithDispatch` to serialize worker admission with session cancellation. Return `session.Summary` from Summary and List. This projection excludes private routing and prompt data and cannot be passed to a conditional write. Use `ListenUpdates` for API subscriptions. Implement `ControllerStore` for per-shard subscriptions, scans and fencing. A `ScopedStore` only needs the lifecycle operations and ownership check. Keep public reads in `Catalog` and turn identity lookups and accounting in `ReportStore`. Use the [PostgreSQL tests](../orchestrator/internal/storage/postgres/store_test.go) as examples.
 
 ### Add a worker runtime
 
@@ -79,6 +80,7 @@ Run these checks, then use `docker stop agenty-test-db` to remove the test insta
 ```sh
 (cd agenty/orchestrator && go test -count=1 -race ./... && go vet ./...)
 node --test agenty/orchestrator/internal/ui/ui.test.mjs
+docker build agenty/worker
 helm lint agenty/orchestrator/helm --set-string worker.claudeAPIKey=fixture
 helm template fixture agenty/orchestrator/helm --set-string worker.claudeAPIKey=fixture
 ```

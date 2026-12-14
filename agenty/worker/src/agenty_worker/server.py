@@ -99,7 +99,10 @@ def create_app(worker, token):
         except TurnConflict as error:
             raise web.HTTPConflict(text=str(error))
         except AgentRejected as error:
-            raise web.HTTPBadGateway(text=str(error))
+            return web.json_response({
+                "code": "turn_ended", "turn_id": error.turn_id, "status": error.status,
+                "message": f"{error}. Check the history before sending again to start a new turn.",
+            }, status=409)
         return web.json_response({"turn_id": turn_id}, status=202)
 
     @routes.post("/interrupt")

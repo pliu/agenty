@@ -23,11 +23,11 @@ const (
 )
 
 type Worker struct {
-	Cached       bool // A destructive lifecycle decision requires a live observation.
 	ID           string
 	State        WorkerPhase
 	Reason       string
 	Address      string            // host:port, only valid when ready
+	FinalTurnID  int64             // worker-reported watermark on exit
 	Outcome      session.RunStatus // terminal result, if reported
 	UnreadySince time.Time
 	Deleting     bool
@@ -51,7 +51,7 @@ type Rejected struct{ Reason string }
 func (e *Rejected) Error() string { return e.Reason }
 
 // WorkerRuntime owns the worker and its persistent volume independently.
-// Observe and Ensure return nil when absent or awaiting another observation.
+// Observe returns nil on a cache miss or uncertain identity. Refresh reads live state.
 // An existing identity must match before any destructive operation.
 type WorkerRuntime interface {
 	Observe(context.Context, session.Session) (*Worker, error)

@@ -55,7 +55,7 @@ func (a *Runtime) workerPod(sess session.Session) (*core.Pod, error) {
 		Spec: core.PodSpec{
 			NodeSelector:  map[string]string{workerNode: "true"},
 			RestartPolicy: core.RestartPolicyNever, AutomountServiceAccountToken: ptr(false),
-			TerminationGracePeriodSeconds: ptr(int64(10)),
+			TerminationGracePeriodSeconds: ptr(int64(20)),
 			Containers:                    []core.Container{worker},
 			SecurityContext:               &core.PodSecurityContext{FSGroup: ptr(int64(1000)), FSGroupChangePolicy: ptr(core.FSGroupChangeOnRootMismatch)},
 			Volumes: []core.Volume{{

@@ -12,25 +12,32 @@ import (
 	"unicode/utf8"
 )
 
-type Service struct {
-	store        Store
+type Lifecycle struct {
+	store        LifecycleStore
 	OnTransition func(before, after Session)
 }
 
-func New(store Store) *Service {
-	return &Service{store: store}
+func NewLifecycle(store LifecycleStore) *Lifecycle { return &Lifecycle{store: store} }
+
+type Service struct {
+	*Lifecycle
+	catalog SessionStore
 }
 
-func (s *Service) Get(ctx context.Context, id string) (Session, error) {
+func New(store SessionStore) *Service {
+	return &Service{Lifecycle: NewLifecycle(store), catalog: store}
+}
+
+func (s *Lifecycle) Get(ctx context.Context, id string) (Session, error) {
 	return s.store.Get(ctx, id)
 }
 
 func (s *Service) List(ctx context.Context, states ...string) ([]Summary, error) {
-	return s.store.List(ctx, states...)
+	return s.catalog.List(ctx, states...)
 }
 
-func (s *Service) Runs(ctx context.Context, id string) ([]Run, error) {
-	return s.store.Runs(ctx, id)
+func (s *Service) Runs(ctx context.Context, id string) ([]RunSummary, error) {
+	return s.catalog.Runs(ctx, id)
 }
 
 func newID() string {
@@ -47,6 +54,10 @@ const (
 )
 
 var ErrInvalidOptions = errors.New("invalid session options")
+
+func validTitle(title string) bool {
+	return utf8.RuneCountInString(title) <= MaxTitleRunes && !strings.ContainsRune(title, 0)
+}
 
 func (opts *Options) Normalize() error {
 	if opts.Mode == "" {
@@ -66,7 +77,7 @@ func (opts *Options) Normalize() error {
 	}
 	opts.Model = strings.TrimSpace(opts.Model)
 	opts.Title = strings.TrimSpace(opts.Title)
-	if len(opts.Model) > 128 || utf8.RuneCountInString(opts.Title) > MaxTitleRunes || strings.ContainsRune(opts.Model+opts.Title, 0) {
+	if len(opts.Model) > 128 || !validTitle(opts.Title) || strings.ContainsRune(opts.Model, 0) {
 		return fmt.Errorf("%w: invalid model or title", ErrInvalidOptions)
 	}
 	return nil
@@ -84,7 +95,7 @@ func (s *Service) Create(ctx context.Context, opts Options, key string) (Session
 	if opts.Mode == ModeInteractive {
 		session.start()
 	}
-	result, err := s.store.Insert(ctx, session, key)
+	result, err := s.catalog.Insert(ctx, session, key)
 	if err != nil {
 		return Session{}, err
 	}
@@ -107,7 +118,7 @@ func (r *Run) Finish(outcome RunStatus) {
 	}
 }
 
-func (s *Service) save(ctx context.Context, next Session) (bool, error) {
+func (s *Lifecycle) save(ctx context.Context, next Session) (bool, error) {
 	return s.store.CompareAndSwap(ctx, next)
 }
 
@@ -166,7 +177,7 @@ func (s *Service) MarkDeleting(ctx context.Context, id string) (Session, error) 
 	})
 }
 
-func (s *Service) Remove(ctx context.Context, session Session) error {
+func (s *Lifecycle) Remove(ctx context.Context, session Session) error {
 	if session.State != StateDeleting {
 		return nil
 	}
@@ -175,6 +186,10 @@ func (s *Service) Remove(ctx context.Context, session Session) error {
 }
 
 func (s *Service) SetTitle(ctx context.Context, id, title string, onlyIfEmpty bool) (Session, error) {
+	title = strings.TrimSpace(title)
+	if title == "" || !validTitle(title) {
+		return Session{}, fmt.Errorf("%w: title must be between 1 and %d characters", ErrInvalidOptions, MaxTitleRunes)
+	}
 	return s.update(ctx, id, func(session *Session) {
 		if !onlyIfEmpty || session.Title == "" {
 			session.Title = title
@@ -182,7 +197,7 @@ func (s *Service) SetTitle(ctx context.Context, id, title string, onlyIfEmpty bo
 	})
 }
 
-func (s *Service) Transition(ctx context.Context, session Session, state, reason, uid string) error {
+func (s *Lifecycle) Transition(ctx context.Context, session Session, state, reason, uid string) error {
 	before := session
 	session.State, session.Reason = state, reason
 	if state != StateRecovering && state != StateStarting {
@@ -217,7 +232,7 @@ func (s *Service) Transition(ctx context.Context, session Session, state, reason
 
 // Restart begins a distinct worker lifetime only after the interrupted run has
 // been committed and its worker has disappeared. A racing Stop or Delete wins.
-func (s *Service) Restart(ctx context.Context, current Session) error {
+func (s *Lifecycle) Restart(ctx context.Context, current Session) error {
 	if current.State != StateRecovering || !current.WantsRecovery() {
 		return nil
 	}
@@ -234,6 +249,10 @@ func (s Session) WantsRecovery() bool {
 var ErrWrongMode = errors.New("run submission requires a one-shot session")
 
 func (s *Service) Submit(ctx context.Context, id, key, text string) (Run, error) {
+	key = strings.TrimSpace(key)
+	if key == "" || len(key) > MaxKeyBytes {
+		return Run{}, fmt.Errorf("%w: send an Idempotency-Key of up to %d bytes", ErrInvalidOptions, MaxKeyBytes)
+	}
 	hash := sha256.Sum256([]byte(text))
 	digest := hex.EncodeToString(hash[:])
 	for {
@@ -244,7 +263,7 @@ func (s *Service) Submit(ctx context.Context, id, key, text string) (Run, error)
 		if session.Mode != ModeOneShot {
 			return Run{}, ErrWrongMode
 		}
-		previous, err := s.store.FindRun(ctx, id, key)
+		previous, err := s.catalog.FindRun(ctx, id, key)
 		if err != nil {
 			return Run{}, err
 		}
@@ -275,7 +294,7 @@ func (s *Service) Submit(ctx context.Context, id, key, text string) (Run, error)
 	}
 }
 
-func (s *Service) transition(ctx context.Context, before, after Session) (bool, error) {
+func (s *Lifecycle) transition(ctx context.Context, before, after Session) (bool, error) {
 	ok, err := s.save(ctx, after)
 	if ok && err == nil && before.State != after.State && s.OnTransition != nil {
 		s.OnTransition(before, after)
@@ -284,5 +303,5 @@ func (s *Service) transition(ctx context.Context, before, after Session) (bool, 
 }
 
 func (s *Service) Summary(ctx context.Context, id string) (Summary, error) {
-	return s.store.Summary(ctx, id)
+	return s.catalog.Summary(ctx, id)
 }

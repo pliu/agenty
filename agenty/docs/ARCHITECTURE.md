@@ -77,7 +77,7 @@ Before automatic teardown based on a cached pod observation, the controller veri
 
 The first replacement is immediate. Repeated short-lived runs trigger exponential backoff from two seconds to one minute. A run lasting at least a minute resets the delay on its next interruption. The recovery state and delay survive a coordinator restart. An explicit Stop or Delete supersedes recovery. Resource identity mismatches and permanent provisioning errors still require intervention.
 
-The browser reuses an idempotency key when retrying session creation or a prompt after an ambiguous response. The worker saves the interactive key and prompt in the same transaction on the session volume. A retry receives the previous turn ID even if the worker has restarted. If the worker died after saving a prompt, the turn may be interrupted. Sending the prompt again intentionally requires a fresh key.
+The browser reuses an idempotency key when retrying session creation or a prompt after an ambiguous response. The worker saves the interactive key and prompt in the same transaction on the session volume. A retry receives the previous turn ID even if the worker has restarted. If the worker died after saving a prompt, the turn may be interrupted. A terminal failure receipt keeps the draft and explains that the next Send starts a new turn. The browser clears the retry key only after a receipt. An ambiguous transport failure preserves the key.
 
 ### One-shot dispatch
 

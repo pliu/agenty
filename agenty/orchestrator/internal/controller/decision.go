@@ -44,6 +44,9 @@ func decide(s session.Session, w runtime.Worker, now time.Time, timeout time.Dur
 	if s.Mode == session.ModeOneShot && w.Outcome != "" {
 		return decision{retireWorker, w.Outcome, ""}
 	}
+	if s.Mode == session.ModeOneShot && (w.Exited || w.Deleting) {
+		return decision{retireWorker, session.RunInterrupted, "Worker lost before reporting an outcome"}
+	}
 	switch w.State {
 	case runtime.Starting:
 		if s.State == session.StateReady {

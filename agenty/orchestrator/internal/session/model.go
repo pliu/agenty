@@ -60,16 +60,17 @@ type Session struct {
 
 // A run owns one worker lifetime. Its turns and responses live on the worker volume.
 type Run struct {
-	ID         string    `json:"id"`
-	Status     RunStatus `json:"status"`
-	StartedAt  string    `json:"started_at"`
-	FinishedAt string    `json:"finished_at,omitempty"`
-	TurnID     int64     `json:"turn_id,omitempty"`
-	Address    string    `json:"-"`
-	WorkerID   string    `json:"-"`
-	Key        string    `json:"-"`
-	Digest     string    `json:"-"`
-	Pending    string    `json:"-"`
+	ID          string    `json:"id"`
+	Status      RunStatus `json:"status"`
+	StartedAt   string    `json:"started_at"`
+	FinishedAt  string    `json:"finished_at,omitempty"`
+	TurnID      int64     `json:"turn_id,omitempty"`
+	Address     string    `json:"-"`
+	WorkerID    string    `json:"-"`
+	Key         string    `json:"-"`
+	Digest      string    `json:"-"`
+	Pending     string    `json:"-"`
+	FinalTurnID int64     `json:"-"` // optional exit evidence for the final lifecycle write
 }
 
 type RunStatus string
@@ -95,9 +96,10 @@ func (s Session) Active() bool { return slices.Contains(ActiveStates(), s.State)
 // CostUpdate carries either a provider session total or an incremental turn
 // estimate. A missing price is different from a known zero-cost turn.
 type CostUpdate struct {
-	NanoUSD    *int64
-	Cumulative bool
-	Partial    bool
+	PreviousTurnID *int64 // previous generated report, independent of event ID gaps
+	NanoUSD        *int64
+	Cumulative     bool
+	Partial        bool
 }
 
 // RunSummary is a read-only projection. It cannot be used for lifecycle writes.

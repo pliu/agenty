@@ -1,4 +1,4 @@
-import { retryKey, clearRetry } from "./state.js";
+import { retryKey, clearRetry, sendPrompt } from "./submissions.js";
 
 export const sessionsURL = "/api/sessions";
 
@@ -8,7 +8,15 @@ export async function request(path, options = {}) {
     ...options,
     headers: { ...(options.body && { "Content-Type": "application/json" }), ...options.headers },
   });
-  if (!response.ok) throw new Error((await response.text()).trim() || response.statusText);
+  if (!response.ok) {
+    const message = (await response.text()).trim();
+    let details;
+    if (response.headers.get("content-type")?.includes("application/json")) {
+      try { details = JSON.parse(message); } catch { /* Incomplete response, keep the retry key. */ }
+    }
+    throw Object.assign(new Error(details?.message || message || response.statusText),
+      { status: response.status, details });
+  }
   return response;
 }
 
@@ -42,11 +50,9 @@ export async function create({ provider, model }) {
 
 export async function submit(session, text) {
   const oneShot = session.mode === "one-shot";
-  const key = await retryKey(session.id, text);
-  const response = await post(sessionURL(session.id) + (oneShot ? "/runs" : "/messages"),
-    { text }, key, oneShot ? undefined : session.run?.id);
-  clearRetry(session.id);
-  return response;
+  return sendPrompt(session.id, text, key => post(
+    sessionURL(session.id) + (oneShot ? "/runs" : "/messages"),
+    { text }, key, oneShot ? undefined : session.run?.id));
 }
 
 export function answer(id, requestID, response) {

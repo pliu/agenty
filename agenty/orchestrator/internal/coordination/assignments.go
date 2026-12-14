@@ -83,15 +83,21 @@ func (g *assignments) update(ctx context.Context, shards []int, deadline time.Ti
 
 func (g *assignments) stop() { g.update(context.Background(), nil, time.Time{}) }
 
-// wait returns false on assignment failure. Readiness requires every assigned
-// shard's initial scan. No shard events are needed for an idle controller.
-func (g *assignments) wait(ctx context.Context, tick <-chan time.Time, ready func(bool)) bool {
+// Report failed assignments individually. Keep healthy siblings running
+// until the next normal renewal. No failed queue is ever reused.
+func (g *assignments) wait(ctx context.Context, tick <-chan time.Time, ready func(bool), failed func(int)) {
+	healthy := true
 	for {
-		all := true
-		for _, a := range g.active {
+		all := healthy
+		for id, a := range g.active {
 			select {
 			case <-a.done:
-				return false
+				a.deadline.Stop()
+				a.cancel()
+				delete(g.active, id)
+				failed(id)
+				healthy, all = false, false
+				continue
 			default:
 			}
 			all = all && a.synced.Load()
@@ -99,9 +105,9 @@ func (g *assignments) wait(ctx context.Context, tick <-chan time.Time, ready fun
 		ready(all)
 		select {
 		case <-ctx.Done():
-			return true
+			return
 		case <-tick:
-			return true
+			return
 		case <-g.changed:
 		}
 	}

@@ -19,4 +19,4 @@ rules:
     verbs: ["create", "get", "delete"]
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
-    verbs: ["list", "create", "update"]
+    verbs: ["get", "list", "create", "update"]

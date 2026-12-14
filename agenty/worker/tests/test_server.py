@@ -223,6 +223,27 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         row = self.history.db.execute("SELECT reply, status FROM turns").fetchone()
         self.assertEqual(tuple(row), ("final", "completed"))
 
+    async def test_failed_receipt_replay_and_fresh_send(self):
+        self.worker.run = AsyncMock()
+        self.worker.ready()
+        self.worker.agent.send = AsyncMock(side_effect=[RuntimeError("rejected"), None])
+        async with TestClient(TestServer(create_app(self.worker, ""))) as client:
+            async def send(key):
+                return await client.post("/messages", json={"text": "work"}, headers={"Idempotency-Key": key})
+            with self.assertLogs(level="ERROR"):
+                failed = await send("intent")
+            replay = await send("intent")
+            self.assertEqual((failed.status, replay.status), (409, 409))
+            receipt = await failed.json()
+            self.assertEqual(receipt["code"], "turn_ended")
+            self.assertEqual(receipt["status"], "failed")
+            self.assertEqual(await replay.json(), receipt)
+            self.worker.agent.send.assert_awaited_once()
+            new = await send("fresh")
+            self.assertEqual(new.status, 202)
+            self.assertNotEqual((await new.json())["turn_id"], receipt["turn_id"])
+            self.assertEqual(self.worker.agent.send.await_count, 2)
+
     async def test_interactive_receipt_survives_replacement(self):
         self.worker.ready()
         with patch.object(self.worker.agent, "send", new_callable=AsyncMock) as send:

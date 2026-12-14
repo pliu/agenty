@@ -17,6 +17,7 @@
     "run_id": "run",
     "worker_id": "pod",
     "turn_id": 7,
+    "previous_turn_id": 2,
     "model": "gpt-6.2-sol",
     "outcome": "completed",
     "duration": 2,

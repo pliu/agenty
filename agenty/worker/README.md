@@ -53,7 +53,7 @@ Keep this endpoint internal. Standalone workers require `WORKER_TOKEN` unless `W
 | `POST /requests/{id}` | Replies with `{"allow":true}` or `{"answers":{"<question id>":["<answer>"]}}` |
 | `POST /interrupt` | Send `{"run_id":"…","turn_id":7}` for the visible turn. A stale target returns 409. Standalone workers without a run ID accept just `turn_id`. |
 
-For interactive prompts, set a unique `Idempotency-Key` of up to 128 bytes per intended turn. Retrying the same key and text returns the original turn ID, including after a restart. Different text with the same key returns 409. The optional `Agenty-Run-ID` header prevents delivery of new work to a replacement run.
+For interactive prompts, set a unique `Idempotency-Key` of up to 128 bytes per intended turn. Retrying the same key and text returns the original turn ID, including after a restart. For a failed, interrupted or cancelled turn, the response is HTTP 409 with JSON fields `code` set to `turn_ended`, `turn_id`, `status` and `message`. Check the history before using a fresh key to start a new turn. Different text with the same key also returns 409. The optional `Agenty-Run-ID` header prevents delivery of new work to a replacement run.
 
 A one-shot worker waits up to 90 seconds for its first prompt. The coordinator reports a delivery failure if the worker exits idle with a pending prompt. For coordinator retries, see [one-shot dispatch](../docs/ARCHITECTURE.md#one-shot-dispatch).
 

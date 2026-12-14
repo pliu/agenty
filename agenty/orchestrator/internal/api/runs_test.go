@@ -85,6 +85,10 @@ func TestPromptBodyLimit(t *testing.T) {
 	}
 }
 
+func (r readyWorker) Refresh(ctx context.Context, s session.Session) (*runtime.Worker, error) {
+	return r.Observe(ctx, s)
+}
+
 func (readyWorker) Observe(context.Context, session.Session) (*runtime.Worker, error) {
 	return &runtime.Worker{ID: "pod-a", Address: "127.0.0.1:8080", State: session.StateReady}, nil
 }
@@ -135,7 +139,7 @@ func TestQueuedRunSurvivesRestartAndLostAcknowledgment(t *testing.T) {
 	if current := get(); current.Run.Pending != "private prompt" || current.Policy != session.PolicyBypass {
 		t.Fatal("lost pending run")
 	}
-	reconciler := controller.Reconciler{Sessions: app.Sessions, Sender: app.Worker, Runtime: readyWorker{}}
+	reconciler := controller.Reconciler{Check: testOwnership, Sessions: app.Sessions.Lifecycle, Sender: app.Worker, Runtime: readyWorker{}}
 	if err := reconciler.Reconcile(ctx, get()); err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +232,7 @@ func TestOtherReplicaProxiesByPersistedIdentity(t *testing.T) {
 		}
 	}
 	check("/messages", 409)
-	r := controller.Reconciler{Sessions: svc, Runtime: readyWorker{}}
+	r := controller.Reconciler{Check: testOwnership, Sessions: svc.Lifecycle, Runtime: readyWorker{}}
 	if err := r.Reconcile(ctx, s); err != nil {
 		t.Fatal(err)
 	}
@@ -264,3 +268,5 @@ func TestOneShotOnlyUsesDurableSubmission(t *testing.T) {
 		t.Fatal(s, err)
 	}
 }
+
+func testOwnership(ctx context.Context, _ string) error { return ctx.Err() }

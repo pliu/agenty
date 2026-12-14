@@ -56,7 +56,7 @@ func (m *memoryRuntime) DeleteState(context.Context, session.Session) (bool, err
 func TestCompletedOneShotRetainsVolume(t *testing.T) {
 	store := &record{current: session.Session{ID: "s", Mode: session.ModeOneShot, State: session.StateStarting, Run: session.Run{ID: "run"}}}
 	workers := &memoryRuntime{}
-	r := Reconciler{Sessions: session.New(store), Runtime: workers}
+	r := Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(store), Runtime: workers}
 	reconcile := func() {
 		t.Helper()
 		if err := r.Reconcile(t.Context(), store.current); err != nil {
@@ -83,7 +83,7 @@ func TestLostWorkerNeverReplaysPrompt(t *testing.T) {
 			DesiredState: session.DesiredRunning, VolumeID: "saved",
 			Run: session.Run{ID: "run", WorkerID: "lost", Pending: "task"}}}
 		workers := &memoryRuntime{volume: "saved"}
-		r := Reconciler{Sessions: session.New(store), Runtime: workers}
+		r := Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(store), Runtime: workers}
 		for range 4 {
 			if err := r.Reconcile(t.Context(), store.current); err != nil {
 				t.Fatal(err)
@@ -107,7 +107,7 @@ func TestRecoveryWaitsForPodAndBacksOffRepeatedFailures(t *testing.T) {
 	store := &record{current: session.Session{ID: "s", Mode: session.ModeInteractive, State: session.StateReady,
 		DesiredState: session.DesiredRunning, VolumeID: "saved", Run: session.Run{ID: "old", WorkerID: "dying"}}}
 	workers := &memoryRuntime{worker: &runtime.Worker{ID: "dying", Deleting: true}}
-	r := Reconciler{Sessions: session.New(store), Runtime: workers}
+	r := Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(store), Runtime: workers}
 	reconcile := func() {
 		t.Helper()
 		if err := r.Reconcile(t.Context(), store.current); err != nil {
@@ -145,7 +145,7 @@ func TestLateStartupCleansUpWithoutAdoptingReadyWorker(t *testing.T) {
 		Run: session.Run{ID: "run", WorkerID: "pod", StartedAt: time.Now().Add(-5 * time.Minute).Format(time.RFC3339Nano)}}
 	st := &record{current: s}
 	rt := &memoryRuntime{worker: &runtime.Worker{ID: "pod", State: session.StateStarting}, volume: "state"}
-	r := Reconciler{Runtime: rt, Sessions: session.New(st)}
+	r := Reconciler{Check: testOwnership, Runtime: rt, Sessions: session.NewLifecycle(st)}
 	if err := r.Reconcile(t.Context(), s); err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestUnreadyInteractiveWorkerRecovers(t *testing.T) {
 		Run: session.Run{ID: "run", WorkerID: "pod", Address: "addr", Status: session.RunRunning}}
 	st := &record{current: s}
 	rt := &memoryRuntime{worker: &runtime.Worker{ID: "pod", State: session.StateStarting, UnreadySince: time.Now().Add(-time.Minute)}}
-	r := Reconciler{Runtime: rt, Sessions: session.New(st)}
+	r := Reconciler{Check: testOwnership, Runtime: rt, Sessions: session.NewLifecycle(st)}
 	if err := r.Reconcile(t.Context(), s); err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestIdleBeforeDeliveryIsFailure(t *testing.T) {
 		Run: session.Run{ID: "run", WorkerID: "pod", Status: session.RunQueued, Pending: "task", Key: "key"}}
 	st := &record{current: s}
 	rt := &memoryRuntime{worker: &runtime.Worker{ID: "pod", State: session.StateFailed, Outcome: session.RunIdle, Exited: true}}
-	r := Reconciler{Runtime: rt, Sessions: session.New(st)}
+	r := Reconciler{Check: testOwnership, Runtime: rt, Sessions: session.NewLifecycle(st)}
 	for range 3 {
 		if err := r.Reconcile(t.Context(), st.current); err != nil {
 			t.Fatal(err)
@@ -222,7 +222,7 @@ func TestWorkerConflictRevalidatesIdentityBeforeRetry(t *testing.T) {
 		st := &record{current: s}
 		rt := &routingConflict{live: runtime.Worker{ID: tc.uid, Address: tc.address, State: session.StateReady}}
 		rt.worker = &runtime.Worker{ID: "expected", Address: "old", State: session.StateReady}
-		r := Reconciler{Runtime: rt, Sessions: session.New(st), Sender: rt}
+		r := Reconciler{Check: testOwnership, Runtime: rt, Sessions: session.NewLifecycle(st), Sender: rt}
 		if err := r.Reconcile(t.Context(), s); err != nil {
 			t.Fatal(err)
 		}
@@ -232,5 +232,61 @@ func TestWorkerConflictRevalidatesIdentityBeforeRetry(t *testing.T) {
 		if tc.state == session.StateReady && (st.current.Run.Address != "new" || st.current.Run.Pending != "task") {
 			t.Fatal(st.current)
 		}
+	}
+}
+
+func testOwnership(ctx context.Context, _ string) error { return ctx.Err() }
+
+type staleReady struct{ memoryRuntime }
+
+func (*staleReady) Refresh(context.Context, session.Session) (*runtime.Worker, error) {
+	return nil, nil
+}
+func TestScanOverridesStaleReady(t *testing.T) {
+	s := session.Session{ID: "s", State: session.StateReady, Mode: session.ModeInteractive, DesiredState: session.DesiredRunning,
+		Run: session.Run{ID: "run", WorkerID: "old", Address: "old:8080", Status: session.RunRunning}}
+	st := &record{current: s}
+	rt := &staleReady{}
+	rt.worker = &runtime.Worker{State: runtime.Ready, ID: "old", Address: "old:8080"}
+	r := Reconciler{Runtime: rt, Sessions: session.NewLifecycle(st), Check: testOwnership}
+	if err := r.Reconcile(t.Context(), s); err != nil || st.current.State != session.StateReady {
+		t.Fatal(err, st.current)
+	}
+	if err := r.reconcile(t.Context(), s, true); err != nil || st.current.State != session.StateRecovering || st.current.Run.Address != "" {
+		t.Fatal(err, st.current)
+	}
+}
+
+func TestEvictedOneShotIsInterrupted(t *testing.T) {
+	s := session.Session{Mode: session.ModeOneShot, State: session.StateReady}
+	w := runtime.Worker{State: runtime.Failed, Exited: true}
+	if d := decide(s, w, time.Now(), 0); d.action != retireWorker || d.outcome != session.RunInterrupted {
+		t.Fatal(d)
+	}
+	w.Outcome = session.RunCompleted
+	if d := decide(s, w, time.Now(), 0); d.outcome != session.RunCompleted {
+		t.Fatal(d)
+	}
+}
+
+func TestQueueDepthIncludesSlotWaiters(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	q := NewQueue(session.Shard("s"))
+	q.Slots = make(chan struct{})
+	done := make(chan struct{})
+	go func() { defer close(done); q.Run(ctx, Reconciler{}, nil) }()
+	q.Enqueue("s")
+	deadline := time.Now().Add(time.Second)
+	for q.waiting.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if q.waiting.Load() != 1 || q.Depth() != 1 {
+		t.Fatal("missing waiter", q.Depth())
+	}
+	cancel()
+	<-done
+	if q.Depth() != 0 {
+		t.Fatal("leaked waiter")
 	}
 }

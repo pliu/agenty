@@ -7,8 +7,6 @@ import (
 	"log"
 	"net/http"
 	"slices"
-	"strings"
-	"unicode/utf8"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
@@ -73,12 +71,12 @@ func (a *App) create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) get(w http.ResponseWriter, r *http.Request) {
-	sess, err := a.Sessions.Get(r.Context(), r.PathValue("id"))
+	sess, err := a.Sessions.Summary(r.Context(), r.PathValue("id"))
 	if err != nil {
 		requestError(w, err)
 		return
 	}
-	jsonResponse(w, http.StatusOK, sess.Summary())
+	jsonResponse(w, http.StatusOK, sess)
 }
 
 func (a *App) stop(w http.ResponseWriter, r *http.Request) {
@@ -126,11 +124,6 @@ func (a *App) rename(w http.ResponseWriter, r *http.Request) {
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF {
 		http.Error(w, "Expected a JSON object with a title", http.StatusBadRequest)
-		return
-	}
-	input.Title = strings.TrimSpace(input.Title)
-	if input.Title == "" || strings.ContainsRune(input.Title, 0) || utf8.RuneCountInString(input.Title) > session.MaxTitleRunes {
-		http.Error(w, "Title must be between 1 and 80 characters", http.StatusBadRequest)
 		return
 	}
 	sess, err := a.Sessions.SetTitle(r.Context(), r.PathValue("id"), input.Title, input.OnlyIfEmpty)

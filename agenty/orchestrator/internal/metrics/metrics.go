@@ -39,7 +39,7 @@ func New(depth func() int) *Metrics {
 	hist := func(name, help string, buckets []float64, labels ...string) *prometheus.HistogramVec {
 		return f.NewHistogramVec(prometheus.HistogramOpts{Namespace: "agenty", Name: name + "_seconds", Help: help, Buckets: buckets}, labels)
 	}
-	f.NewGaugeFunc(prometheus.GaugeOpts{Name: "agenty_reconcile_queue_depth", Help: "Sessions waiting for a reconciliation consumer, excluding delayed retries."}, func() float64 { return float64(depth()) })
+	f.NewGaugeFunc(prometheus.GaugeOpts{Name: "agenty_reconcile_queue_depth", Help: "Sessions queued or waiting for a reconciliation slot, excluding delayed retries."}, func() float64 { return float64(depth()) })
 	return &Metrics{
 		registry: registry, models: make(map[string]bool),
 		created:         counter("sessions_created_total", "New sessions committed.", "provider", "mode"),
@@ -122,7 +122,7 @@ func startupReason(reason string) string {
 }
 
 type population struct {
-	store session.Store
+	store session.PopulationStore
 	desc  *prometheus.Desc
 }
 

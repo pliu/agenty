@@ -26,12 +26,12 @@ serverFiles:
       - name: agenty
         rules:
           - alert: AgentyCoordinatorUnavailable
-            expr: kube_deployment_status_replicas_available{deployment="agenty-coordinator"} < 1
+            expr: kube_deployment_status_replicas_available{deployment=~"agenty-coordinator(-controller)?"} < 1
             for: 2m
             labels:
               severity: warning
             annotations:
-              summary: Agenty coordinator has no available replicas
+              summary: An Agenty coordinator deployment has no available replicas
 
 alertmanager:
   enabled: true

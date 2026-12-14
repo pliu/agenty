@@ -302,3 +302,59 @@ func TestClaudeCostResetKeepsBalanceAndCountsSubsequentDeltas(t *testing.T) {
 		}
 	}
 }
+
+func TestCostMarksOnlyMissingReportsAcrossEventGaps(t *testing.T) {
+	ctx := t.Context()
+	svc, db := testSessions(t, testdb.URL(t))
+	s, err := svc.Create(ctx, session.Options{Provider: "codex", Mode: session.ModeInteractive}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Transition(ctx, s, session.StateReady, "", "pod"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		turn, previous int64
+		partial        bool
+	}{{2, 0, false}, {500, 2, false}, {600, 550, true}, {700, 600, true}} {
+		value := int64(1)
+		ok, err := db.AdvanceReport(ctx, s.ID, s.Run.ID, "pod", tc.turn, session.CostUpdate{NanoUSD: &value, PreviousTurnID: &tc.previous})
+		if !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+		v, err := db.Summary(ctx, s.ID)
+		if err != nil || v.CostPartial != tc.partial {
+			t.Fatal(tc, v, err)
+		}
+	}
+}
+
+func TestWorkerExitDetectsMissingFinalReport(t *testing.T) {
+	ctx := t.Context()
+	svc, db := testSessions(t, testdb.URL(t))
+	for _, last := range []int64{15, 24} {
+		s, err := svc.Create(ctx, session.Options{Provider: "codex", Mode: session.ModeInteractive}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = svc.Transition(ctx, s, session.StateReady, "", "pod"); err != nil {
+			t.Fatal(err)
+		}
+		s, err = svc.Get(ctx, s.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		value := int64(1000)
+		if ok, err := db.AdvanceReport(ctx, s.ID, s.Run.ID, "pod", 15, session.CostUpdate{NanoUSD: &value}); !ok || err != nil {
+			t.Fatal(err)
+		}
+		s.Run.FinalTurnID = last
+		if err = svc.Interrupt(ctx, s, "pod"); err != nil {
+			t.Fatal(err)
+		}
+		v, err := db.Summary(ctx, s.ID)
+		if err != nil || v.CostPartial != (last > 15) || v.EstimatedCostUSD == nil {
+			t.Fatal(v, err)
+		}
+	}
+}

@@ -24,7 +24,7 @@ func (m *Metrics) model(name string) string {
 	return name
 }
 
-func (m *Metrics) Record(s session.Session, r turns.Report) {
+func (m *Metrics) Record(s session.ReportSource, r turns.Report) {
 	provider, model := s.Provider, m.model(r.Model)
 	m.turns.WithLabelValues(provider, model, s.Mode, string(r.Outcome)).Inc()
 	m.duration.WithLabelValues(provider, model, s.Mode).Observe(*r.Duration)

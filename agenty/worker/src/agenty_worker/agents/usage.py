@@ -90,14 +90,9 @@ def codex_error(error):
 
 
 class CodexUsage:
-    def __init__(self):
-        self.previous = None
-        self.observed = False
-
-    def start_turn(self):
-        if not self.observed:
-            # A missing turn must not be charged to the next model.
-            self.previous = None
+    def __init__(self, prior=None):
+        self.previous = prior.previous if prior and prior.observed else None
+        self.uncertain = False
         self.observed = False
 
     def update(self, snapshot, metrics):

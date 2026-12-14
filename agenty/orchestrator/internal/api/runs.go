@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/worker"
 )
 
@@ -17,10 +16,6 @@ type prompt struct {
 
 func (a *App) submit(w http.ResponseWriter, r *http.Request) {
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-	if len(key) == 0 || len(key) > session.MaxKeyBytes {
-		http.Error(w, "Send an Idempotency-Key of up to 128 bytes", http.StatusBadRequest)
-		return
-	}
 	var input prompt
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, worker.MaxPromptBytes))
 	decoder.DisallowUnknownFields()
@@ -56,7 +51,7 @@ func (a *App) submit(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) runs(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, err := a.Sessions.Get(r.Context(), id); err != nil {
+	if _, err := a.Sessions.Summary(r.Context(), id); err != nil {
 		requestError(w, err)
 		return
 	}
@@ -65,9 +60,5 @@ func (a *App) runs(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
-	items := make([]session.RunSummary, len(runs))
-	for i, run := range runs {
-		items[i] = run.Summary()
-	}
-	jsonResponse(w, http.StatusOK, items)
+	jsonResponse(w, http.StatusOK, runs)
 }

@@ -29,12 +29,8 @@ type Runtime struct {
 	changed  func(string)
 }
 
-func podSelector(shards []int) string {
-	ids := make([]string, len(shards))
-	for i, v := range shards {
-		ids[i] = strconv.Itoa(v)
-	}
-	return managedLabel + "," + shardLabel + " in (" + strings.Join(ids, ",") + ")"
+func podSelector(shard int) string {
+	return managedLabel + "," + shardLabel + "=" + strconv.Itoa(shard)
 }
 
 // Factory shares one API client and request budget across shard watches.
@@ -55,10 +51,10 @@ func NewFactory(config Config) (*Factory, error) {
 	}
 	return &Factory{config: config, client: client}, nil
 }
-func (f *Factory) Runtime(shards []int, changed func(string)) (*Runtime, error) {
+func (f *Factory) Runtime(shard int, changed func(string)) (*Runtime, error) {
 	config, client := f.config, f.client
 	source := cache.NewFilteredListWatchFromClient(client.RESTClient(), "pods", config.Namespace,
-		func(options *metav1.ListOptions) { options.LabelSelector = podSelector(shards) })
+		func(options *metav1.ListOptions) { options.LabelSelector = podSelector(shard) })
 	informer := cache.NewSharedIndexInformer(source, &core.Pod{}, 0, cache.Indexers{})
 
 	r := &Runtime{
@@ -108,17 +104,10 @@ func (a *Runtime) Observe(ctx context.Context, sess session.Session) (*runtime.W
 	if err != nil {
 		return nil, err
 	}
-	// Confirm cache misses and identity changes before acting on them.
-	if pod == nil || sess.Run.WorkerID == "" || sess.Run.Status == session.RunDispatching || !matchingPod(pod, sess) ||
-		sess.State == session.StateRecovering || sess.State == session.StateStopping || sess.State == session.StateDeleting {
-		return a.Refresh(ctx, sess)
+	if pod == nil || !matchingPod(pod, sess) {
+		return nil, nil
 	}
-	w := describe(pod)
-	if a.missingCredential(ctx, sess, pod) {
-		return a.Refresh(ctx, sess)
-	}
-	w.Cached = true
-	return w, nil
+	return a.describeWorker(ctx, sess, pod), nil
 }
 
 func (a *Runtime) Refresh(ctx context.Context, sess session.Session) (*runtime.Worker, error) {
@@ -138,34 +127,21 @@ func (a *Runtime) Refresh(ctx context.Context, sess session.Session) (*runtime.W
 	if sess.Run.WorkerID != "" && !matchingPod(pod, sess) {
 		return nil, runtime.ErrIdentity
 	}
-	w := describe(pod)
-	if a.missingCredential(ctx, sess, pod) {
-		w.State = runtime.Failed
-		w.Reason = "Codex auth.json is missing or is not a file. Check CODEX_HOST_DIR and sign in before restarting."
-	}
-	return w, nil
+	return a.describeWorker(ctx, sess, pod), nil
 }
 
-// Mount failures happen before the credential init container can run.
-func (a *Runtime) missingCredential(ctx context.Context, s session.Session, pod *core.Pod) bool {
-	if a.events == nil || s.Provider != "codex" || s.State != session.StateStarting || pod.Status.Phase != core.PodPending || pod.UID == "" || pod.Spec.NodeName == "" {
-		return false
-	}
-	for _, c := range pod.Status.InitContainerStatuses {
-		if c.Name == "seed-codex" && c.State.Waiting == nil {
-			return false
+func (a *Runtime) describeWorker(ctx context.Context, s session.Session, pod *core.Pod) *runtime.Worker {
+	w := describe(pod)
+	for _, p := range providers {
+		if p.ID == s.Provider && p.diagnose != nil {
+			if reason := p.diagnose(ctx, a.events, pod); reason != "" {
+				w.State = runtime.Failed
+				w.Reason = reason
+			}
+			break
 		}
 	}
-	events, err := a.events.List(ctx, metav1.ListOptions{FieldSelector: "involvedObject.uid=" + string(pod.UID) + ",reason=FailedMount"})
-	if err != nil {
-		return false
-	}
-	for _, e := range events.Items {
-		if e.InvolvedObject.UID == pod.UID && e.Reason == "FailedMount" && strings.Contains(e.Message, "codex-auth") && strings.Contains(e.Message, "hostPath type check failed") {
-			return true
-		}
-	}
-	return false
+	return w
 }
 
 func (a *Runtime) Ensure(ctx context.Context, sess session.Session) (*runtime.Worker, error) {
@@ -227,9 +203,13 @@ func describe(pod *core.Pod) *runtime.Worker {
 		if exit := status.State.Terminated; status.Name == "worker" && exit != nil {
 			worker.Outcome = session.RunInterrupted
 			if exit.ExitCode == 0 {
-				switch session.RunStatus(exit.Message) {
+				outcome, watermark, _ := strings.Cut(exit.Message, "\n")
+				if id, err := strconv.ParseInt(watermark, 10, 64); err == nil && id > 0 {
+					worker.FinalTurnID = id
+				}
+				switch session.RunStatus(outcome) {
 				case session.RunCompleted, session.RunFailed, session.RunIdle, session.RunStartupFailed:
-					worker.Outcome = session.RunStatus(exit.Message)
+					worker.Outcome = session.RunStatus(outcome)
 				}
 			}
 		}

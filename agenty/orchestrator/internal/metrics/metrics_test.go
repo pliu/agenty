@@ -108,7 +108,7 @@ func TestOrderedReports(t *testing.T) {
 			m, svc, store := setup(t)
 			updates := make(chan string, 6)
 			mux := http.NewServeMux()
-			mux.HandleFunc("POST /internal/turns/{id}", turns.Handler(store, func(s session.Session, r turns.Report) { m.Record(s, r); updates <- s.ID }))
+			mux.HandleFunc("POST /internal/turns/{id}", turns.Handler(store, func(s session.ReportSource, r turns.Report) { m.Record(s, r); updates <- s.ID }))
 			h := m.Handler(mux)
 			s, err := svc.Create(ctx, session.Options{Provider: "codex", Mode: mode}, "")
 			if err != nil {

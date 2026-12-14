@@ -86,7 +86,7 @@ func run() error {
 		sessions.OnTransition = monitor.Transition
 		updates := &api.Updates{}
 		group.Go(func() {
-			err := store.Listen(ctx, nil, func(id string) { updates.Publish(ctx, sessions, id) }, func(ok bool) {
+			err := store.ListenUpdates(ctx, func(id string) { updates.Publish(ctx, sessions, id) }, func(ok bool) {
 				updates.Reset()
 				apiReady.Store(ok)
 			})

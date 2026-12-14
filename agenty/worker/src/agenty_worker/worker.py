@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from .agents import PROVIDERS
 from .events import EventStream
-from .metrics import Reporter, TurnMetrics
+from .metrics import Reporter, TurnMetrics, TurnReports
 
 
 class TurnConflict(Exception):
@@ -16,7 +16,10 @@ class TurnConflict(Exception):
 
 
 class AgentRejected(Exception):
-    pass
+    def __init__(self, turn_id, status):
+        super().__init__(f"Turn {turn_id} {status}")
+        self.turn_id = turn_id
+        self.status = status
 
 
 class Worker:
@@ -38,8 +41,7 @@ class Worker:
         self.outcome = None
         self.idle_timer = None
         self.dispatch = None
-        self._report_timer = None
-        self._pending_report = None
+        self.reports = TurnReports(lambda report: self.reporter.submit(report), history.last_turn_id())
         self.agent = PROVIDERS[provider](self, model)
         self.history = history
         self.state = "starting"
@@ -69,7 +71,6 @@ class Worker:
         self.stream.publish(kind, data)
 
     def start_turn(self, text, key=None):
-        self.flush_report()
         turn_id = self.history.event_id + 1
         self.stream.publish("turn.started", {"turn_id": turn_id, "run_id": self.run_id, "text": text},
                             request_key=key)
@@ -104,16 +105,6 @@ class Worker:
             logging.exception("Agent rejected a message")
             self.complete({"status": "failed", "error": "Agent rejected the message"})
 
-    def pending_metrics(self):
-        return self.metrics if self._pending_report is not None else None
-
-    def flush_report(self):
-        if self._pending_report is not None:
-            self._report_timer.cancel()
-            self._pending_report["tokens"] = dict(self.metrics.tokens)
-            self.reporter.submit(self._pending_report)
-            self._pending_report = self._report_timer = None
-
     def complete(self, result, *, usage_grace=0):
         if self.state == "running":
             for item, future in tuple(self.pending.values()):
@@ -128,13 +119,7 @@ class Worker:
             self.emit("turn.completed", result)
             if result.get("result"):
                 self.metrics.text()
-            report = self.metrics.report(self.turn_id, result["status"])
-            if usage_grace and self.reporter.url:
-                # Freeze latency at completion, without delaying the reply.
-                self._pending_report = report
-                self._report_timer = asyncio.get_running_loop().call_later(usage_grace, self.flush_report)
-            else:
-                self.reporter.submit(report)
+            self.reports.finish(self.metrics, self.turn_id, result["status"], usage_grace)
             self.turn_id = None
             if self.one_shot:
                 self.finish(result["status"])
@@ -192,6 +177,8 @@ class Worker:
             if previous:
                 if previous["prompt"] != text:
                     raise TurnConflict("Idempotency key reused with different text")
+                if previous["status"] in {"failed", "interrupted", "cancelled"}:
+                    raise AgentRejected(previous["id"], previous["status"])
                 return previous["id"]
         if expected_run is not None and expected_run != self.run_id:
             raise TurnConflict("Run has changed")
@@ -217,7 +204,12 @@ class Worker:
             logging.exception("Agent rejected a message")
             if self.turn_id == turn_id:
                 self.complete({"status": "failed", "error": "Agent rejected the message"})
-            raise AgentRejected("Agent rejected the message")
+            # A provider exception can race a completed turn. Report only
+            # the durable outcome, never infer whether tools ran.
+            receipt = self.history.turn_for_key(key) if key else None
+            if receipt and receipt["status"] == "completed":
+                return turn_id
+            raise AgentRejected(turn_id, receipt["status"] if receipt else "failed") from exc
         return turn_id
 
     async def interrupt(self, run_id, turn_id):
@@ -237,7 +229,7 @@ class Worker:
                 await task
         finally:
             if self.turn_id is not None and self.state == "running":
-                self.reporter.submit(self.metrics.report(self.turn_id, "interrupted"))
-            self.flush_report()
+                self.reports.finish(self.metrics, self.turn_id, "interrupted")
+            self.reports.flush()
             self.history.close()
             await self.reporter.close()

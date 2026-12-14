@@ -3,9 +3,11 @@ package postgres
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/lib/pq"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/testdb"
 )
@@ -19,17 +21,17 @@ func TestFenceBlocksEvenFreshReadsByPreviousOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shards := []int{session.Shard(s.ID)}
-	valid := func(context.Context, []int) error { return nil }
-	old, err := db.Fence(ctx, shards, valid)
+	shard := session.Shard(s.ID)
+	valid := func(context.Context, int) error { return nil }
+	old, err := db.Fence(ctx, shard, valid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	current, err := peer.Fence(ctx, shards, valid)
+	current, err := peer.Fence(ctx, shard, valid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Fence(ctx, shards, func(context.Context, []int) error { return ErrFenced }); !errors.Is(err, ErrFenced) {
+	if _, err := db.Fence(ctx, shard, func(context.Context, int) error { return ErrFenced }); !errors.Is(err, ErrFenced) {
 		t.Fatal(err)
 	}
 	if err := current.Check(ctx, s.ID); err != nil {
@@ -71,24 +73,24 @@ func TestDistributedNotificationsAndFilteredScan(t *testing.T) {
 	}
 	shard := session.Shard(s.ID)
 	// The shard is stored independently of DB connection and process.
-	ids, err := peer.ActiveIDs(ctx, []int{shard})
+	ids, err := peer.ActiveIDs(ctx, shard)
 	if err != nil || len(ids) != 1 || ids[0] != s.ID {
 		t.Fatal(ids, err)
 	}
-	ids, err = peer.ActiveIDs(ctx, []int{(shard + 1) % session.ShardCount})
+	ids, err = peer.ActiveIDs(ctx, (shard+1)%session.ShardCount)
 	if err != nil || len(ids) != 0 {
 		t.Fatal(ids, err)
 	}
-	listen := func(shards []int) chan string {
+	listen := func(channel string) chan string {
 		events := make(chan string, 128)
 		ready := make(chan struct{}, 1)
 		done := make(chan error, 1)
 		go func() {
-			done <- peer.Listen(ctx, shards, func(id string) { events <- id }, func(ok bool) {
+			done <- peer.listen(ctx, channel, func(id string) { events <- id }, func(ok bool) {
 				if ok {
 					ready <- struct{}{}
 				}
-			})
+			}, time.Second)
 		}()
 		select {
 		case <-ready:
@@ -107,8 +109,8 @@ func TestDistributedNotificationsAndFilteredScan(t *testing.T) {
 		})
 		return events
 	}
-	updates := listen(nil)
-	owned := listen([]int{shard})
+	updates := listen(updates)
+	owned := listen(work(shard))
 	expect := func(ch chan string) {
 		timeout := time.After(3 * time.Second)
 		for {
@@ -203,5 +205,83 @@ func TestShardMigrationMatchesGo(t *testing.T) {
 	var shard int
 	if err = migrated.db.QueryRowContext(ctx, "SELECT shard_id FROM sessions WHERE id=$1", s.ID).Scan(&shard); err != nil || shard != session.Shard(s.ID) {
 		t.Fatal(shard, err)
+	}
+}
+
+func TestListenerDrainsWhileCallbackAndKeepaliveOverlap(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, db := testSessions(t, testdb.URL(t))
+	const channel = "agenty_test_backlog"
+	ready, gate := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	received := make(chan string, 300)
+	go func() {
+		done <- db.listen(ctx, channel, func(id string) {
+			received <- id
+			select {
+			case <-gate:
+			case <-ctx.Done():
+			}
+		}, func(ok bool) {
+			if ok {
+				close(ready)
+			}
+		}, 10*time.Millisecond)
+	}()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatal(err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("startup")
+	}
+	if _, err := db.db.ExecContext(ctx, "SELECT pg_notify($1, 's'||i) FROM generate_series(1,300) AS i", channel+db.channelSuffix); err != nil {
+		t.Fatal(err)
+	}
+	timeout := time.After(5 * time.Second)
+	for i := 1; i <= 300; i++ {
+		select {
+		case id := <-received:
+			if id != "s"+strconv.Itoa(i) {
+				t.Fatal(i, id)
+			}
+			if i == 1 {
+				time.Sleep(50 * time.Millisecond)
+				close(gate)
+			}
+		case <-timeout:
+			t.Fatalf("only %d notifications drained", i-1)
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("listener did not shut down")
+	}
+}
+
+func TestPumpCoalescesAndResyncs(t *testing.T) {
+	in := make(chan *pq.Notification)
+	out := make(chan string)
+	go pump(t.Context(), in, out)
+	defer close(in)
+	for i := range 1025 {
+		in <- &pq.Notification{Extra: strconv.Itoa(i)}
+	}
+	if id := <-out; id != "" {
+		t.Fatalf("expected rescan, got %s", id)
+	}
+	for range 2 {
+		in <- &pq.Notification{Extra: "a"}
+	}
+	in <- &pq.Notification{Extra: "b"}
+	if <-out != "a" || <-out != "b" {
+		t.Fatal("IDs not coalesced in order")
+	}
+	in <- nil
+	if <-out != "" {
+		t.Fatal("no rescan after reconnect")
 	}
 }
