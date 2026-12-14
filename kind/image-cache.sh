@@ -66,6 +66,7 @@ EOF
 }
 
 setup_cache docker.io registry-1.docker.io
+setup_cache ghcr.io
 setup_cache quay.io
 # Elastic issues its anonymous pull tokens from a separate origin.
 setup_cache docker.elastic.co docker.elastic.co '["https://docker-auth.elastic.co"]'

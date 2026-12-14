@@ -101,7 +101,7 @@ func run() error {
 		}
 		login, err := auth.New(ctx, auth.Config{
 			PublicURL: os.Getenv("AGENTY_PUBLIC_URL"), Issuer: os.Getenv("OIDC_ISSUER"), ClientID: os.Getenv("OIDC_CLIENT_ID"),
-			ClientSecret:  os.Getenv("OIDC_CLIENT_SECRET"),
+			ClientSecret: os.Getenv("OIDC_CLIENT_SECRET"), LocalDexURL: os.Getenv("LOCAL_DEX_URL"),
 			RequestGroups: os.Getenv("OIDC_REQUEST_GROUPS") == "true",
 		}, store)
 		if err != nil {

@@ -11,7 +11,7 @@ make kind_create
 kubectl get nodes
 ```
 
-This provisions one control-plane node and one worker, starts a writable registry and [image caches](#public-image-caches), and installs Envoy Gateway, [monitoring](#monitoring-and-alert-routing) and [centralized logging](#container-logs). Rerun the target to finish setup or reapply the infrastructure.
+This provisions one control-plane node and one worker, starts a writable registry and [image caches](#public-image-caches), and installs Envoy Gateway, [Dex](#shared-login-with-dex), [monitoring](#monitoring-and-alert-routing) and [centralized logging](#container-logs). Rerun the target to finish setup or reapply the infrastructure.
 
 The [Makefile](../Makefile) accepts these overrides. Use `make kind_config` to preview the rendered [node configuration](config.yaml.in) before creation.
 
@@ -38,6 +38,7 @@ Cluster startup exports the kind context to `~/.kube/config` and makes it curren
 | Upstream | Cache container and Docker volume | Images used here |
 | --- | --- | --- |
 | `docker.io` | `agenty-cache-docker-io` | Envoy Gateway, Envoy, Vector, PostgreSQL |
+| `ghcr.io` | `agenty-cache-ghcr-io` | Dex |
 | `quay.io` | `agenty-cache-quay-io` | Prometheus, Alertmanager, config reloader, Elasticsearch exporter |
 | `docker.elastic.co` | `agenty-cache-docker-elastic-co` | Elasticsearch, Kibana |
 | `registry.k8s.io` | `agenty-cache-registry-k8s-io` | kube-state-metrics |
@@ -104,6 +105,28 @@ spec:
 kubectl apply -f my-route.yaml
 curl http://127.0.0.1:8080/my-app
 ```
+
+## Shared login with Dex
+
+`make kind_create` installs the [Dex chart](dex/) as a separate Helm release named `dex` in the `dex` namespace. `make dex_apply` installs or updates it on an existing cluster without deploying Agenty. The shared issuer retains the original `/agenty-idp` path so existing Agenty users keep their session ownership. See the [discovery document](http://127.0.0.1:8080/agenty-idp/.well-known/openid-configuration) for the default port.
+
+Use these public test accounts only on a trusted local cluster. Enter the short username in Dex's email field.
+
+| Username | Password | Groups |
+| --- | --- | --- |
+| `test1` | `password1` | `developers`, `team-a` |
+| `test2` | `password2` | `developers`, `team-b` |
+
+The [chart values](dex/values.yaml) define user IDs, bcrypt password hashes, group memberships and OAuth clients. To register another application, add an entry under `clients` with its client ID, display name and exact callback path. For example, add the following alongside `agenty` and rerun `make dex_apply`.
+
+```yaml
+clients:
+  dashboard:
+    name: Dashboard
+    callbackPath: /dashboard/auth/callback
+```
+
+The chart generates a separate `dex-client-<id>` Secret per client and reuses it on upgrades. Give each application only its own `client-secret` key. The browser uses the gateway origin and the actual published port. A pod can reach the same provider at `http://dex.dex.svc:5556/agenty-idp`. Validate tokens against the public issuer. Dex keeps signing keys and authorization codes in memory, so a restart can interrupt an in-progress login.
 
 ## Monitoring and alert routing
 

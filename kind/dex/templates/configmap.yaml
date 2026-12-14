@@ -1,0 +1,28 @@
+{{- if not (regexMatch "^http://(127\\.0\\.0\\.1|localhost)(:[0-9]+)?$" .Values.publicURL) }}
+{{- fail "Local Dex test accounts require a loopback HTTP origin" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}
+data:
+  config.yaml: |
+    issuer: {{ .Values.publicURL }}{{ .Values.issuerPath }}
+    storage:
+      type: memory
+    web:
+      http: 0.0.0.0:5556
+    oauth2:
+      skipApprovalScreen: true
+      responseTypes: ["code"]
+    staticClients:
+      {{- range $id, $client := .Values.clients }}
+      - id: {{ $id | quote }}
+        name: {{ $client.name | quote }}
+        secretEnv: DEX_CLIENT_{{ $id }}
+        redirectURIs:
+          - {{ printf "%s%s" $.Values.publicURL $client.callbackPath | quote }}
+      {{- end }}
+    enablePasswordDB: true
+    staticPasswords:
+      {{- .Values.staticPasswords | toYaml | nindent 6 }}

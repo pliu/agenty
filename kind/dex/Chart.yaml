@@ -1,0 +1,4 @@
+apiVersion: v2
+name: dex
+description: Shared OpenID Connect provider for local kind applications
+version: 0.1.0

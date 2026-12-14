@@ -19,7 +19,7 @@ coordinator_push: check_profile
 coordinator_install: kind_create worker_push
 	$(MAKE) coordinator_release
 
-coordinator_install_minimal: envoy_apply worker_push
+coordinator_install_minimal: dex_apply worker_push
 	$(MAKE) coordinator_release
 
 # Keep the deployed worker on coordinator-only upgrades, even if a newer
@@ -33,15 +33,31 @@ coordinator_upgrade: coordinator_push
 coordinator_release: coordinator_push
 	$(MAKE) helm_release
 
+# Secret references are namespace-local. Copy only Agenty's client credential.
+.PHONY: coordinator_dex_client
+coordinator_dex_client: check_profile
+	@set -eu; \
+	key="$$( $(KUBECTL) -n "$(DEX_NAMESPACE)" get secret dex-client-agenty --ignore-not-found -o jsonpath='{.data.client-secret}' )"; \
+	if [ -z "$$key" ]; then echo 'Missing Dex client. Run make dex_apply first.' >&2; exit 1; fi; \
+	$(KUBECTL) create namespace "$(COORDINATOR_NAMESPACE)" --dry-run=client -o yaml | $(KUBECTL) apply -f -; \
+	printf '{"apiVersion":"v1","kind":"Secret","metadata":{"name":"dex-client-agenty"},"data":{"client-secret":"%s"}}\n' "$$key" | \
+		$(KUBECTL) -n "$(COORDINATOR_NAMESPACE)" apply --server-side -f -
+
 .PHONY: helm_release
-helm_release: check_profile
+helm_release: check_profile $(if $(strip $(AGENTY_VALUES)),,coordinator_dex_client)
 	@set -eu; \
 	worker="$(WORKER_REF)"; \
 	if [ -z "$$worker" ]; then worker="$$(cat "agenty/.images/$(WORKER_IMAGE)")"; fi; \
 	image="$$(cat "agenty/.images/$(COORDINATOR_IMAGE)")"; \
 	address="$$(docker port "$(CLUSTER_NAME)-worker" 30000/tcp)"; \
-	set -- --set-string "auth.publicURL=http://$$address"; \
-	if [ -n "$(AGENTY_VALUES)" ]; then set -- -f "$(AGENTY_VALUES)"; fi; \
+	if [ -n "$(AGENTY_VALUES)" ]; then \
+		set -- -f "$(AGENTY_VALUES)"; \
+	else \
+		set -- --set-string "auth.publicURL=http://$$address" \
+			--set-string "auth.issuer=http://$$address/agenty-idp" \
+			--set-string "auth.localDexURL=http://dex.$(DEX_NAMESPACE).svc:5556/agenty-idp" \
+			--set-string auth.existingSecret=dex-client-agenty; \
+	fi; \
 	if [ -s "$(CLAUDE_CREDENTIAL_FILE)" ]; then set -- "$$@" --set-file "worker.claudeAPIKey=$(CLAUDE_CREDENTIAL_FILE)"; fi; \
 	if [ -z "$$CODEX_HOST_DIR" ] || [ ! -f "$$CODEX_HOST_DIR/auth.json" ]; then \
 		if [ ! -s "$(CLAUDE_CREDENTIAL_FILE)" ]; then echo 'Warning: no provider credentials found. The session picker will be empty.' >&2; fi; \

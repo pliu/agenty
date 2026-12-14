@@ -2,6 +2,14 @@
 
 Agenty uses OpenID Connect (OIDC) for human sign-in. The API decides which profiles a person may launch and which sessions they may access. The first profile is `interactive-developer`. It records the signed-in user as the principal for delegated work. **Downstream delegation is still a design.** Workers do not receive user access tokens or automatically inherit access to Kubernetes, Git, logs or other services.
 
+## Local sign-in
+
+[Shared Dex](../../kind/README.md#shared-login-with-dex) provides the local accounts and groups. Open the URL printed by Make and choose **Sign in**. Agenty is one client of the cluster's provider. The default Make installation copies just the `dex-client-agenty` Secret into the coordinator namespace and configures the API to read it. The coordinator chart does not manage Dex.
+
+Use the loopback origin printed by Make consistently. The hostname and port are part of the issuer. Switching from `127.0.0.1` to `localhost` or changing the port changes the identity namespace.
+
+To check isolation, start a session as `test1` and copy its URL. Open a private window, sign in as `test2` and paste the URL. Only `test2`'s sessions should appear. A direct `GET /api/sessions/{id}` for the first session should return 404. Sign back in as `test1` to resume it.
+
 ## Launch and access decisions
 
 | Decision | Current rule |
@@ -26,7 +34,7 @@ The profile catalog currently exposes only this interactive profile. The coordin
 
 ## External OIDC
 
-Register a confidential authorization-code client with the exact redirect URI `https://agenty.example.org/agenty/auth/callback`. Configure the provider to emit the `groups` claim in the ID token. For Keycloak, map group membership to a string array and use the exact group names emitted by the mapper. Disable `requestGroups` if the provider supplies the claim without a separate `groups` scope.
+Register a confidential authorization-code client with the exact redirect URI `https://agenty.example.org/agenty/auth/callback`. Configure the provider to emit the [groups claim](https://dexidp.io/docs/configuration/custom-scopes-claims-clients/) in the ID token. For Keycloak, map group membership to a string array and use the exact group names emitted by the mapper. Disable `requestGroups` if the provider supplies the claim without a separate `groups` scope.
 
 Create a Secret named `agenty-oidc` with a `client-secret` key in the release namespace. Use a Helm values file such as the following.
 
@@ -40,11 +48,11 @@ auth:
   interactiveGroups: [developers]
 ```
 
-Set `AGENTY_VALUES` to the file path on each Make installation or upgrade. Configure a dedicated HTTPS origin and matching gateway listener separately. The API uses discovery at the configured issuer. Only the API deployment reads the OAuth client secret from the environment.
+Set `AGENTY_VALUES` to the file path on each Make installation or upgrade. Configure a dedicated HTTPS origin and matching gateway listener separately. The API uses discovery at the configured issuer. For local kind only, Envoy routes `/agenty-idp` to Dex and the API reaches the token and signing-key endpoints over the internal Dex Service. Only the API deployment reads the OAuth client secret from the environment.
 
 ## Trust boundaries
 
-The kind chart is for trusted local development. Authorized users can spend the shared [Claude and Codex credentials](../README.md#credentials). Keep the gateway on loopback. Other applications on the same origin can make browser requests with the user's cookie. Cookies also span ports on a host. Avoid logging cookies, authorization codes or tokens.
+The kind chart is for trusted local development. Local accounts can spend the shared [Claude and Codex credentials](../README.md#credentials). Keep the gateway on loopback. Other applications on the same origin can make browser requests with the user's cookie. Cookies also span ports on a host. Avoid logging cookies, authorization codes or tokens.
 
 The API enforces access through Agenty. Direct pod traffic still trusts the cluster network. A worker UID guards against address reuse. It does not authenticate callers. Before admitting untrusted users, isolate workers from each other and internal services, authenticate worker traffic, restrict egress, protect model credentials and use separate origins for the UI and administrative tools. CLI approval prompts cannot enforce resource permissions.
 

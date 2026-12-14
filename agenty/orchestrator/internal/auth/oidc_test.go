@@ -24,6 +24,7 @@ func TestRejectIncompleteOrInsecureConfiguration(t *testing.T) {
 		{},
 		{PublicURL: "http://app.example", Issuer: "https://id.example", ClientID: "app", ClientSecret: "secret"},
 		{PublicURL: "https://app.example", Issuer: "http://id.example", ClientID: "app", ClientSecret: "secret"},
+		{PublicURL: "https://app.example", Issuer: "https://app.example/agenty-idp", ClientID: "app", ClientSecret: "secret", LocalDexURL: "http://dex"},
 	} {
 		if _, err := auth.New(t.Context(), c, nil); err == nil {
 			t.Fatal("accepted insecure config")

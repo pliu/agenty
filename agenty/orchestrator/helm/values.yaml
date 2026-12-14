@@ -38,6 +38,8 @@ auth:
   clientID: agenty
   # External OIDC uses discovery and a Secret containing client-secret.
   issuer: ""
+  # Optional internal endpoint for a loopback Dex issuer in kind.
+  localDexURL: ""
   existingSecret: ""
   requestGroups: true
   # Any matching group grants access. An empty list allows all signed-in users.

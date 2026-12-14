@@ -14,6 +14,7 @@ ALERTMANAGER_CONFIG ?= kind/monitoring/alertmanager.yml
 KIND_KUBECONFIG := $(CURDIR)/kind/.kubeconfig-$(CLUSTER_NAME)
 KUBECTL = kubectl --kubeconfig "$(KIND_KUBECONFIG)"
 ENVOY_NAMESPACE := envoy-gateway-system
+DEX_NAMESPACE := dex
 MONITORING_NAMESPACE := monitoring
 LOGGING_NAMESPACE := logging
 export HTTP_PORT CODEX_HOST_DIR
@@ -29,9 +30,9 @@ awk -f kind/render.awk kind/config.yaml.in
 endef
 
 .PHONY: kind_create kind_cluster kind_config kind_use_context kind_cache kind_registry envoy_apply kind_destroy
-.PHONY: monitoring_apply alertmanager_check alertmanager_apply logging_apply
+.PHONY: dex_apply monitoring_apply alertmanager_check alertmanager_apply logging_apply
 
-kind_create: monitoring_apply logging_apply
+kind_create: dex_apply monitoring_apply logging_apply
 	@printf 'Image registry: localhost:%s\n' "$(REGISTRY_PORT)"
 	@printf 'Kubeconfig: %s\n' "$(KIND_KUBECONFIG)"
 
@@ -72,6 +73,16 @@ envoy_apply: kind_registry
 	$(KUBECTL) apply -f kind/gateway.yaml
 	$(KUBECTL) wait --namespace "$(ENVOY_NAMESPACE)" --for=condition=Programmed \
 		--timeout=5m gateway/local
+
+dex_apply: envoy_apply
+	@address="$$(docker port "$(CLUSTER_NAME)-worker" 30000/tcp)" && \
+	helm upgrade --install dex kind/dex --namespace "$(DEX_NAMESPACE)" \
+		--kubeconfig "$(KIND_KUBECONFIG)" --create-namespace \
+		--set-string "publicURL=http://$$address" --wait --timeout 3m
+	$(KUBECTL) wait --namespace "$(DEX_NAMESPACE)" --timeout=1m \
+		--for='jsonpath={.status.parents[0].conditions[?(@.type=="Accepted")].status}=True' httproute/dex
+	$(KUBECTL) wait --namespace "$(DEX_NAMESPACE)" --timeout=1m \
+		--for='jsonpath={.status.parents[0].conditions[?(@.type=="ResolvedRefs")].status}=True' httproute/dex
 
 monitoring_apply: envoy_apply
 	$(KUBECTL) create namespace "$(MONITORING_NAMESPACE)" --dry-run=client -o yaml | $(KUBECTL) apply -f -

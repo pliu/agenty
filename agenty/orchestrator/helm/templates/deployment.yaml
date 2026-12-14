@@ -63,6 +63,10 @@ spec:
             {{- end }}
             - name: INTERACTIVE_GROUPS
               value: {{ join "," $auth.interactiveGroups | quote }}
+            {{- with $auth.localDexURL }}
+            - name: LOCAL_DEX_URL
+              value: {{ . | quote }}
+            {{- end }}
             - name: OIDC_ISSUER
               value: {{ required "Set auth.issuer for external OIDC" $auth.issuer | quote }}
             - name: OIDC_CLIENT_SECRET

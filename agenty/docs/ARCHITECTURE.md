@@ -10,8 +10,8 @@ For installation, see the [quick start](../README.md#quick-start). For package d
 flowchart LR
     Browser -->|HTTP and SSE| Envoy
     Envoy --> API[API replicas]
-    Browser -->|sign in| IdP[Identity provider]
-    API -->|OIDC| IdP
+    Envoy -->|local login| Dex
+    API -->|OIDC| Dex
     API <-->|sessions and notifications| DB[(PostgreSQL)]
     Controller[Controller replicas] <-->|assigned sessions| DB
     Controller <-->|leases, pod watches and PVCs| K8s[Kubernetes API]

@@ -14,6 +14,7 @@ import (
 
 type Config struct {
 	PublicURL, Issuer, ClientID, ClientSecret string
+	LocalDexURL                               string
 	RequestGroups                             bool
 }
 
@@ -40,12 +41,23 @@ func New(ctx context.Context, c Config, store Store) (*Server, error) {
 	}
 	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	ctx = oidc.ClientContext(ctx, client)
-	p, err := oidc.NewProvider(ctx, c.Issuer)
-	if err != nil {
-		return nil, err
-	}
-	if !validURL(p.Endpoint().AuthURL, false) || !validURL(p.Endpoint().TokenURL, false) {
-		return nil, errors.New("invalid OIDC endpoints")
+	var p *oidc.Provider
+	if c.LocalDexURL != "" {
+		// Browser and pod have different loopback addresses. Trust only the configured
+		// kind Service for exchange and keys, keeping the public issuer check intact.
+		if !strings.HasPrefix(c.PublicURL, "http://") || c.Issuer != c.PublicURL+"/agenty-idp" {
+			return nil, errors.New("local Dex requires a loopback HTTP origin")
+		}
+		p = (&oidc.ProviderConfig{IssuerURL: c.Issuer, AuthURL: c.Issuer + "/auth", TokenURL: c.LocalDexURL + "/token", JWKSURL: c.LocalDexURL + "/keys"}).NewProvider(ctx)
+	} else {
+		var err error
+		p, err = oidc.NewProvider(ctx, c.Issuer)
+		if err != nil {
+			return nil, err
+		}
+		if !validURL(p.Endpoint().AuthURL, false) || !validURL(p.Endpoint().TokenURL, false) {
+			return nil, errors.New("invalid OIDC endpoints")
+		}
 	}
 	scopes := []string{oidc.ScopeOpenID, "profile"}
 	if c.RequestGroups {

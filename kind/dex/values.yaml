@@ -1,0 +1,23 @@
+publicURL: http://127.0.0.1:8080
+# Keep the original issuer path so existing users retain their subject bindings.
+issuerPath: /agenty-idp
+image: ghcr.io/dexidp/dex:v2.46.1
+
+# Each client gets a separate Secret named dex-client-<id>.
+clients:
+  agenty:
+    name: Agenty
+    callbackPath: /agenty/auth/callback
+
+# Public development passwords. Dex uses the email field as the login identifier.
+staticPasswords:
+  - email: test1
+    username: test1
+    userID: "418d46e6-6a6f-449a-86cd-bca03035753a"
+    groups: [developers, team-a]
+    hash: "$2y$10$2LO5cC1t7SQgT6G1gRw0o.Sm4IIcn0cDSmKfSdqQWTjUoy2q69e.."
+  - email: test2
+    username: test2
+    userID: "90617ae3-bd8c-4a79-b37c-301fd55f9392"
+    groups: [developers, team-b]
+    hash: "$2y$10$Oew/jOVHULZI8TH8RXeBUOEn2mh10.YKa7Y.4f331FBvRPJ2cESDS"
