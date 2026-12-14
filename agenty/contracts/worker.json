@@ -12,6 +12,18 @@
     {"mode":"one-shot","policy":"unattended","expected":""}
   ],
   "providers": ["claude", "codex"],
+  "tools": ["agent", "edit", "mcp", "other", "plan", "question", "read", "search", "shell", "web", "write"],
+  "errors": ["authentication", "billing", "other", "process", "rate_limit", "request", "server", "timeout", "transport"],
+  "protocol": {
+    "uid_header": "Agenty-Worker-UID",
+    "run_header": "Agenty-Run-ID",
+    "receipt": {"turn_id": 7},
+    "interrupt": {"run_id": "run", "turn_id": 7},
+    "exit": "completed\n7\n7",
+    "previous_only": "idle\n7\n0",
+    "oversized": {"status": "completed", "turn_id": 7}
+  },
+  "terminal_code": "turn_ended",
   "outcomes": ["completed", "failed", "interrupted", "cancelled"],
   "report": {
     "run_id": "run",

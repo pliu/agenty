@@ -55,6 +55,15 @@ func (g *assignments) start(ctx context.Context, shard int) *assignment {
 	return a
 }
 
+func (g *assignments) synced(shards []int) bool {
+	for _, i := range shards {
+		if a := g.active[i]; a == nil || !a.synced.Load() {
+			return false
+		}
+	}
+	return true
+}
+
 func (g *assignments) update(ctx context.Context, shards []int, deadline time.Time) {
 	// Cancel all lost shards first so one slow drain cannot extend another lease.
 	var draining []*assignment

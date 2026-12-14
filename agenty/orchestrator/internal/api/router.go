@@ -31,13 +31,18 @@ func (a *App) Handler() http.Handler {
 	router.HandleFunc("GET /agenty", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/agenty/", http.StatusPermanentRedirect)
 	})
-	router.Handle("GET /agenty/", http.StripPrefix("/agenty", http.FileServer(http.FS(ui.Files))))
+	assets := http.StripPrefix("/agenty", http.FileServer(http.FS(ui.Files)))
+	router.HandleFunc("GET /agenty/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		assets.ServeHTTP(w, r)
+	})
 	router.HandleFunc("GET /api/providers", func(w http.ResponseWriter, _ *http.Request) {
 		jsonResponse(w, http.StatusOK, a.Runtime.Providers())
 	})
 	router.HandleFunc("GET /api/sessions", a.list)
 	router.HandleFunc("GET /api/sessions/events", a.sessionEvents)
 	router.HandleFunc("POST /api/sessions/{id}/runs", a.submit)
+	router.HandleFunc("POST /api/sessions/{id}/history", a.history)
 	router.HandleFunc("GET /api/sessions/{id}/runs", a.runs)
 	router.HandleFunc("POST /api/sessions", a.create)
 	router.HandleFunc("GET /api/sessions/{id}", a.get)

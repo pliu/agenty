@@ -4,6 +4,7 @@ import (
 	"math"
 	"regexp"
 
+	"github.com/pliu/agenty/agenty/orchestrator/internal/provider"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 )
 
@@ -33,15 +34,15 @@ var codexRates = map[string]rates{
 var datedModel = regexp.MustCompile(`-\d{4}-\d{2}-\d{2}$`)
 
 // EstimateCost consumes the same disjoint token counts that feed Prometheus.
-func EstimateCost(provider string, totalUSD *float64, tokens map[string]map[string]int64) session.CostUpdate {
-	switch provider {
-	case "claude":
+func EstimateCost(id string, totalUSD *float64, tokens map[string]map[string]int64) session.CostUpdate {
+	switch id {
+	case provider.Claude:
 		// Claude restores the prior spend when resuming a session.
 		if totalUSD != nil && *totalUSD >= 0 && *totalUSD < float64(math.MaxInt64)/1e9 {
 			n := int64(math.Round(*totalUSD * 1e9))
 			return session.CostUpdate{NanoUSD: &n, Cumulative: true}
 		}
-	case "codex":
+	case provider.Codex:
 		var total int64
 		var estimate session.CostUpdate
 		var explicitZero bool

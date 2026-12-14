@@ -12,32 +12,31 @@ import (
 	"unicode/utf8"
 )
 
-type Lifecycle struct {
-	store        LifecycleStore
+type mutations[T RevisionStore] struct {
+	store        T
 	OnTransition func(before, after Session)
 }
 
-func NewLifecycle(store LifecycleStore) *Lifecycle { return &Lifecycle{store: store} }
+type Lifecycle struct{ mutations[LifecycleStore] }
 
-type Service struct {
-	*Lifecycle
-	catalog SessionStore
+func NewLifecycle(store LifecycleStore) *Lifecycle {
+	return &Lifecycle{mutations[LifecycleStore]{store: store}}
 }
 
-func New(store SessionStore) *Service {
-	return &Service{Lifecycle: NewLifecycle(store), catalog: store}
-}
+type Service struct{ mutations[SessionStore] }
 
-func (s *Lifecycle) Get(ctx context.Context, id string) (Session, error) {
+func New(store SessionStore) *Service { return &Service{mutations[SessionStore]{store: store}} }
+
+func (s *mutations[T]) Get(ctx context.Context, id string) (Session, error) {
 	return s.store.Get(ctx, id)
 }
 
 func (s *Service) List(ctx context.Context, states ...string) ([]Summary, error) {
-	return s.catalog.List(ctx, states...)
+	return s.store.List(ctx, states...)
 }
 
 func (s *Service) Runs(ctx context.Context, id string) ([]RunSummary, error) {
-	return s.catalog.Runs(ctx, id)
+	return s.store.Runs(ctx, id)
 }
 
 func newID() string {
@@ -91,15 +90,15 @@ func (s *Service) Create(ctx context.Context, opts Options, key string) (Session
 		return Session{}, fmt.Errorf("%w: idempotency key too long", ErrInvalidOptions)
 	}
 	session := Session{ID: newID(), Provider: opts.Provider, Model: opts.Model, Mode: opts.Mode,
-		Title: opts.Title, Policy: opts.Policy, CreatedAt: now(), State: StateStopped, DesiredState: DesiredStopped}
+		Title: opts.Title, InitialTitle: opts.Title, ResourceKey: newID(), Policy: opts.Policy, CreatedAt: now(), State: StateStopped, DesiredState: DesiredStopped}
 	if opts.Mode == ModeInteractive {
 		session.start()
 	}
-	result, err := s.catalog.Insert(ctx, session, key)
+	result, err := s.store.Insert(ctx, session, key)
 	if err != nil {
 		return Session{}, err
 	}
-	if result.Provider != opts.Provider || result.Mode != opts.Mode || result.Model != opts.Model || result.Policy != opts.Policy {
+	if result.InitialTitle != opts.Title || result.Provider != opts.Provider || result.Mode != opts.Mode || result.Model != opts.Model || result.Policy != opts.Policy {
 		return Session{}, ErrIdempotencyConflict
 	}
 	return result, nil
@@ -118,7 +117,7 @@ func (r *Run) Finish(outcome RunStatus) {
 	}
 }
 
-func (s *Lifecycle) save(ctx context.Context, next Session) (bool, error) {
+func (s *mutations[T]) save(ctx context.Context, next Session) (bool, error) {
 	return s.store.CompareAndSwap(ctx, next)
 }
 
@@ -177,73 +176,12 @@ func (s *Service) MarkDeleting(ctx context.Context, id string) (Session, error) 
 	})
 }
 
-func (s *Lifecycle) Remove(ctx context.Context, session Session) error {
-	if session.State != StateDeleting {
-		return nil
-	}
-	_, err := s.store.Delete(ctx, session.ID, session.Revision)
-	return err
-}
-
 func (s *Service) SetTitle(ctx context.Context, id, title string, onlyIfEmpty bool) (Session, error) {
 	title = strings.TrimSpace(title)
 	if title == "" || !validTitle(title) {
 		return Session{}, fmt.Errorf("%w: title must be between 1 and %d characters", ErrInvalidOptions, MaxTitleRunes)
 	}
-	return s.update(ctx, id, func(session *Session) {
-		if !onlyIfEmpty || session.Title == "" {
-			session.Title = title
-		}
-	})
-}
-
-func (s *Lifecycle) Transition(ctx context.Context, session Session, state, reason, uid string) error {
-	before := session
-	session.State, session.Reason = state, reason
-	if state != StateRecovering && state != StateStarting {
-		session.RecoveryStarted = ""
-	}
-	if uid != "" {
-		session.Run.WorkerID = uid
-	}
-	switch state {
-	case StateReady:
-		if session.Run.Pending == "" {
-			session.Run.Status = RunRunning
-		}
-	case StateFailed:
-		session.DesiredState = DesiredStopped
-		session.RestartCount = 0
-		session.Run.Finish(RunFailed)
-	case StateRecovering:
-		session.Run.Finish(RunInterrupted)
-		if session.RecoveryStarted == "" {
-			session.RecoveryStarted = session.Run.FinishedAt
-		}
-		session.RestartCount++
-	case StateStopping, StateStopped:
-		session.DesiredState = DesiredStopped
-		session.RestartCount = 0
-		session.Run.Finish(RunInterrupted)
-	}
-	_, err := s.transition(ctx, before, session)
-	return err
-}
-
-// Restart begins a distinct worker lifetime only after the interrupted run has
-// been committed and its worker has disappeared. A racing Stop or Delete wins.
-func (s *Lifecycle) Restart(ctx context.Context, current Session) error {
-	if current.State != StateRecovering || !current.WantsRecovery() {
-		return nil
-	}
-	before := current
-	current.start()
-	_, err := s.transition(ctx, before, current)
-	return err
-}
-
-func (s Session) WantsRecovery() bool {
-	return s.Mode == ModeInteractive && s.DesiredState == DesiredRunning
+	return s.store.UpdateTitle(ctx, id, title, onlyIfEmpty)
 }
 
 var ErrWrongMode = errors.New("run submission requires a one-shot session")
@@ -263,7 +201,7 @@ func (s *Service) Submit(ctx context.Context, id, key, text string) (Run, error)
 		if session.Mode != ModeOneShot {
 			return Run{}, ErrWrongMode
 		}
-		previous, err := s.catalog.FindRun(ctx, id, key)
+		previous, err := s.store.FindRun(ctx, id, key)
 		if err != nil {
 			return Run{}, err
 		}
@@ -294,7 +232,7 @@ func (s *Service) Submit(ctx context.Context, id, key, text string) (Run, error)
 	}
 }
 
-func (s *Lifecycle) transition(ctx context.Context, before, after Session) (bool, error) {
+func (s *mutations[T]) transition(ctx context.Context, before, after Session) (bool, error) {
 	ok, err := s.save(ctx, after)
 	if ok && err == nil && before.State != after.State && s.OnTransition != nil {
 		s.OnTransition(before, after)
@@ -303,5 +241,19 @@ func (s *Lifecycle) transition(ctx context.Context, before, after Session) (bool
 }
 
 func (s *Service) Summary(ctx context.Context, id string) (Summary, error) {
-	return s.catalog.Summary(ctx, id)
+	return s.store.Summary(ctx, id)
+}
+
+// RequestHistory schedules a read-only worker. Multiple clients share a
+// bounded access window. Only the controller can publish its endpoint.
+func (s *Service) RequestHistory(ctx context.Context, id string) (Session, error) {
+	result, err := s.update(ctx, id, func(item *Session) {
+		if item.State == StateStopped && item.VolumeID != "" && item.Reader.ID == "" {
+			item.Reader = Reader{ID: newID(), Until: time.Now().UTC().Add(90 * time.Second).Format(time.RFC3339Nano)}
+		}
+	})
+	if err == nil && (result.State != StateStopped || result.Reader.ID == "") {
+		return Session{}, ErrBusy
+	}
+	return result, err
 }

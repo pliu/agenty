@@ -7,13 +7,17 @@ type Population struct {
 	Count                 int
 }
 
-// LifecycleStore is the write path for a single controller assignment.
-// CompareAndSwap and Delete return false for stale revisions.
-type LifecycleStore interface {
+// RevisionStore is shared by user commands and fenced observations.
+type RevisionStore interface {
 	Get(ctx context.Context, id string) (Session, error)
 	CompareAndSwap(ctx context.Context, next Session) (bool, error)
+}
+
+// LifecycleStore is the write path for a single controller assignment.
+type LifecycleStore interface {
+	RevisionStore
 	Delete(ctx context.Context, id string, revision int64) (bool, error)
-	FinishedWorker(ctx context.Context, id, runID, uid string) (bool, error)
+	FinishedWorker(ctx context.Context, id, runID, uid string, verified bool) (bool, error)
 	// WithDispatch serializes bounded admission against Stop, Delete and takeover.
 	WithDispatch(ctx context.Context, expected Session, send func(context.Context) (int64, error)) (int64, error)
 }
@@ -25,7 +29,8 @@ type Catalog interface {
 }
 
 type SessionStore interface {
-	LifecycleStore
+	RevisionStore
+	UpdateTitle(ctx context.Context, id, title string, onlyIfEmpty bool) (Session, error)
 	Catalog
 	// Insert returns the existing record for a duplicate nonempty key.
 	Insert(ctx context.Context, session Session, key string) (Session, error)
@@ -49,6 +54,7 @@ type ReportStore interface {
 
 // Store is the complete data interface implemented by the backend.
 type Store interface {
+	LifecycleStore
 	SessionStore
 	PopulationStore
 	ReportStore
@@ -60,8 +66,19 @@ type ScopedStore interface {
 	LifecycleStore
 	Check(context.Context, string) error
 }
+
+// A nil Target withdraws a shard subscription. Changes for one shard
+// are ordered by its assignment lifetime.
+type WorkSubscription struct {
+	Shard  int
+	Target interface {
+		Enqueue(string)
+		Rescan()
+	}
+}
+
 type ControllerStore interface {
-	ListenWork(context.Context, int, func(string), func(bool)) error
+	ListenWork(context.Context, <-chan WorkSubscription, func(bool)) error
 	Fence(context.Context, int, func(context.Context, int) error) (ScopedStore, error)
 	ActiveIDs(context.Context, int) ([]string, error)
 }

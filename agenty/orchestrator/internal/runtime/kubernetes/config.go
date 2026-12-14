@@ -3,6 +3,7 @@ package kubernetes
 import (
 	"encoding/json"
 	"errors"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/provider"
 	"os"
 	"path"
 
@@ -17,6 +18,7 @@ const (
 )
 
 type Config struct {
+	Disabled           map[string]bool
 	LeaseGroup         string
 	CoordinatorService string
 	Namespace          string
@@ -30,6 +32,7 @@ type Config struct {
 
 func ConfigFromEnv() (Config, error) {
 	config := Config{
+		Disabled:           map[string]bool{provider.Claude: os.Getenv("CLAUDE_ENABLED") == "false", provider.Codex: os.Getenv("CODEX_ENABLED") == "false"},
 		CoordinatorService: env("COORDINATOR_SERVICE", "agenty-coordinator"),
 		Namespace:          os.Getenv("POD_NAMESPACE"),
 		WorkerImage:        os.Getenv("WORKER_IMAGE"),
@@ -38,13 +41,16 @@ func ConfigFromEnv() (Config, error) {
 		CodexAuthPath:      env("CODEX_AUTH_PATH", "/mnt/codex/auth.json"),
 	}
 	config.LeaseGroup = env("LEASE_GROUP", config.CoordinatorService)
-	if config.Namespace == "" || config.WorkerImage == "" || config.ClaudeSecret == "" {
-		return Config{}, errors.New("set POD_NAMESPACE, WORKER_IMAGE, and CLAUDE_SECRET_NAME")
+	if config.Namespace == "" || config.WorkerImage == "" {
+		return Config{}, errors.New("set POD_NAMESPACE and WORKER_IMAGE")
 	}
-	if !path.IsAbs(config.CodexAuthPath) {
+	if !config.Disabled[provider.Claude] && config.ClaudeSecret == "" {
+		return Config{}, errors.New("set CLAUDE_SECRET_NAME when Claude is enabled")
+	}
+	if !config.Disabled[provider.Codex] && !path.IsAbs(config.CodexAuthPath) {
 		return Config{}, errors.New("CODEX_AUTH_PATH must be an absolute node path")
 	}
-	if config.ClaudeKey != "ANTHROPIC_API_KEY" && config.ClaudeKey != "CLAUDE_CODE_OAUTH_TOKEN" {
+	if !config.Disabled[provider.Claude] && config.ClaudeKey != "ANTHROPIC_API_KEY" && config.ClaudeKey != "CLAUDE_CODE_OAUTH_TOKEN" {
 		return Config{}, errors.New("CLAUDE_SECRET_KEY must identify an API key or Claude Code OAuth token")
 	}
 	var err error

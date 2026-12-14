@@ -17,6 +17,9 @@ _TOOLS = {
 }
 
 
+ERRORS = ("authentication", "billing", "rate_limit", "timeout", "transport", "server", "process", "request")
+
+
 class TurnMetrics:
     def __init__(self, model=None):
         self.model = model or "unknown"
@@ -58,7 +61,7 @@ class TurnMetrics:
             self.tools.append({"tool": tool, "outcome": outcome, "duration": max(0.0, self.elapsed() - start)})
 
     def failure_category(self):
-        for category in ("authentication", "billing", "rate_limit", "timeout", "transport", "server", "process", "request"):
+        for category in ERRORS:
             if category in self.errors:
                 return category
         return "other"

@@ -17,6 +17,7 @@ Start with the [architecture](ARCHITECTURE.md) for request flow, persistence and
 | [worker](../orchestrator/internal/worker) | Go HTTP client for one-shot delivery and reverse proxy for live chat, approvals and events. Receives a resolved address and worker ID. |
 | [metrics](../orchestrator/internal/metrics) | Prometheus registry, session and storage observations, HTTP and SSE instrumentation and aggregation of accepted reports. |
 | [turns](../orchestrator/internal/turns) | Internal report validation, worker identity checks and atomic cost updates. Shares a [contract fixture](../contracts/worker.json) with Python. |
+| [provider](../orchestrator/internal/provider) | Public provider identities and enabled catalog, independent of pod configuration. |
 | [pricing](../orchestrator/internal/pricing) | Converts provider estimates and token counts into session cost updates. |
 | [api](../orchestrator/internal/api) | Public routes, request validation, session responses, run submission and session SSE. Resolves worker addresses from committed session data. |
 | [ui](../orchestrator/internal/ui) | Static assets embedded at compile time. Rebuild the coordinator after editing them. |
@@ -29,9 +30,11 @@ The [worker package](../worker/src/agenty_worker) and [tests](../worker/tests) h
 
 | Module | Responsibility |
 | --- | --- |
+| [`supervisor.py`](../worker/src/agenty_worker/supervisor.py) | Provider lifetime, availability and terminal outcomes independent of persistence. |
+| [`reader.py`](../worker/src/agenty_worker/reader.py) | Credential-free snapshots from stopped session volumes. |
 | [`__main__.py`](../worker/src/agenty_worker/__main__.py) | Read environment settings, prepare the workspace, select the provider and report the final outcome. |
 | [server.py](../worker/src/agenty_worker/server.py) | aiohttp routes, request validation, optional bearer authentication, streaming responses and server shutdown. |
-| [worker.py](../worker/src/agenty_worker/worker.py) | Agent lifetime, turn admission, duplicate delivery, pending questions and approvals. Implements the provider's host callbacks. |
+| [worker.py](../worker/src/agenty_worker/worker.py) | Turn admission, duplicate delivery, pending questions and approvals. Implements the provider's host callbacks. |
 | [metrics.py](../worker/src/agenty_worker/metrics.py) | Active turn and tool timing, late usage, report ordering and bounded delivery. [agents/usage.py](../worker/src/agenty_worker/agents/usage.py) normalizes provider token usage and errors. |
 | [events.py](../worker/src/agenty_worker/events.py) | Record events, encode SSE frames, manage bounded replay and disconnect slow subscribers. |
 | [history.py](../worker/src/agenty_worker/history.py) | SQLite transcript, snapshots, run receipts and recovery of interrupted turns. |
@@ -54,7 +57,7 @@ The UI uses native ES modules and requires no build step. [app.js](../orchestrat
 1. Implement [`Agent`](../worker/src/agenty_worker/agents/base.py) in a new [adapter module](../worker/src/agenty_worker/agents). Initialize provider files in `prepare_state(state_dir)`, keep the session open in `run()`, accept turns in `send()` and cancel active work in `interrupt()`.
 2. Use `AgentHost` to restore and save the provider session ID, signal readiness and completion, emit events and await approvals or answers. Normalize usage and errors for [turn reporting](METRICS.md#turns).
 3. Register the class in [`PROVIDERS`](../worker/src/agenty_worker/agents/__init__.py). Install required SDKs or CLIs in the [worker image](../worker/Dockerfile).
-4. Register the same ID, a display name and a pod configuration function in [providers.go](../orchestrator/internal/runtime/kubernetes/providers.go). Supply credentials at runtime and verify that only the intended workers receive them. Add any provider-specific pod diagnosis alongside the configuration hook. Define cost estimation in [pricing](../orchestrator/internal/pricing/cost.go).
+4. Register the ID and display name in the [catalog](../orchestrator/internal/provider/catalog.go) and a pod configuration function in [providers.go](../orchestrator/internal/runtime/kubernetes/providers.go). Supply credentials at runtime and verify that only the intended workers receive them. Add any provider-specific pod diagnosis alongside the configuration hook. Define cost estimation in [pricing](../orchestrator/internal/pricing/cost.go).
 5. Rebuild both images. `GET /api/providers` drives the UI picker and the API validates against the same registry. Check that the worker image supports every advertised ID.
 
 ### Add a storage backend

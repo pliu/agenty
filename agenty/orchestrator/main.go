@@ -5,10 +5,11 @@ import (
 	"errors"
 	"flag"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -18,6 +19,7 @@ import (
 	"github.com/pliu/agenty/agenty/orchestrator/internal/controller"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/coordination"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/metrics"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/provider"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime/kubernetes"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
@@ -57,7 +59,15 @@ func run() error {
 	if *role != "api" && *role != "controller" && *role != "all" {
 		return errors.New("invalid --role")
 	}
-	store, err := postgres.Open(os.Getenv("DATABASE_URL"))
+	limit := postgres.DefaultPoolSize
+	if raw := os.Getenv("DB_MAX_OPEN_CONNS"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			return errors.New("DB_MAX_OPEN_CONNS must be a positive integer")
+		}
+		limit = n
+	}
+	store, err := postgres.OpenWithLimit(os.Getenv("DATABASE_URL"), limit)
 	if err != nil {
 		return err
 	}
@@ -65,7 +75,7 @@ func run() error {
 	client := worker.New()
 	defer client.Transport.CloseIdleConnections()
 	var queues [session.ShardCount]atomic.Pointer[controller.Queue]
-	monitor := metrics.New(func() int {
+	monitor := metrics.ForRole(*role, func() int {
 		depth := 0
 		for i := range queues {
 			if q := queues[i].Load(); q != nil {
@@ -77,7 +87,9 @@ func run() error {
 
 	var group sync.WaitGroup
 	defer func() { stop(); group.Wait() }()
-	var apiReady, controllerReady atomic.Bool
+	var apiReady, controllerReady, workOnline atomic.Bool
+	workOnline.Store(true) // an idle replica needs no subscription
+	controllerSynced := func() bool { return controllerReady.Load() && workOnline.Load() }
 	var public http.Handler
 
 	if *role != "controller" {
@@ -87,6 +99,7 @@ func run() error {
 		updates := &api.Updates{}
 		group.Go(func() {
 			err := store.ListenUpdates(ctx, func(id string) { updates.Publish(ctx, sessions, id) }, func(ok bool) {
+				apiReady.Store(false)
 				updates.Reset()
 				apiReady.Store(ok)
 			})
@@ -95,7 +108,7 @@ func run() error {
 				stop()
 			}
 		})
-		directory := runtime.StoredDirectory{Catalog: kubernetes.Providers(), Synced: func() bool { return apiReady.Load() && (*role != "all" || controllerReady.Load()) }}
+		directory := runtime.StoredDirectory{Catalog: provider.Catalog(os.Getenv("CLAUDE_ENABLED") != "false", os.Getenv("CODEX_ENABLED") != "false"), Synced: func() bool { return apiReady.Load() && (*role != "all" || controllerSynced()) }}
 		app := api.App{Sessions: sessions, Runtime: directory, Worker: client, Updates: updates}
 		mux := http.NewServeMux()
 		mux.HandleFunc("POST /internal/turns/{id}", turns.Handler(measured, monitor.Record))
@@ -119,14 +132,21 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		pool := controllerPool{factory: factory, timeout: timeout, store: store, verify: manager.Verify, client: client, monitor: monitor, current: &queues, slots: make(chan struct{}, controller.Concurrency)}
+		pool := controllerPool{lifetime: ctx, subscriptions: make(chan session.WorkSubscription, 2*session.ShardCount), factory: factory, timeout: timeout, store: store, verify: manager.Verify, client: client, monitor: monitor, current: &queues, slots: make(chan struct{}, controller.Concurrency)}
+		group.Go(func() {
+			err := store.ListenWork(ctx, pool.subscriptions, workOnline.Store)
+			if ctx.Err() == nil {
+				log.Printf("controller listener stopped: %v", err)
+				stop()
+			}
+		})
 		group.Go(func() { manager.Run(ctx, pool.serve, controllerReady.Store) })
 	}
 	if *role == "controller" {
 		probes := http.NewServeMux()
 		probes.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 		probes.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
-			if !controllerReady.Load() {
+			if !controllerSynced() {
 				w.WriteHeader(http.StatusServiceUnavailable)
 			}
 		})
@@ -145,20 +165,26 @@ func run() error {
 					return
 				}
 			}
+			if strings.HasSuffix(r.URL.Path, "/events") {
+				stream, cancel := context.WithCancel(r.Context())
+				defer cancel()
+				defer context.AfterFunc(ctx, cancel)()
+				r = r.WithContext(stream)
+			}
 			handler.ServeHTTP(w, r)
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       75 * time.Second,
-		BaseContext:       func(_ net.Listener) context.Context { return ctx },
 	}
-	go func() {
+	group.Go(func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdown); err != nil {
 			log.Printf("HTTP shutdown: %v", err)
+			_ = server.Close()
 		}
-	}()
+	})
 	log.Printf("coordinator role=%s listening on %s", *role, listen)
 	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err

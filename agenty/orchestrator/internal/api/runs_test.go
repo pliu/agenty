@@ -20,7 +20,8 @@ import (
 type readyWorker struct{ runtime.WorkerRuntime }
 
 func TestPromptBodyLimit(t *testing.T) {
-	svc := session.New(database(t, testdb.URL(t)))
+	db := database(t, testdb.URL(t))
+	svc := session.New(db)
 	client := worker.New()
 	defer client.Transport.CloseIdleConnections()
 	h := (&App{Sessions: svc, Runtime: runtime.StoredDirectory{}, Worker: client}).Handler()
@@ -45,7 +46,7 @@ func TestPromptBodyLimit(t *testing.T) {
 			}
 			path := "/api/sessions/" + s.ID
 			if mode == session.ModeInteractive {
-				if err := svc.Observe(ctx, s, session.StateReady, "", "pod", "127.0.0.1:8080"); err != nil {
+				if err := session.NewLifecycle(db).Observe(ctx, s, session.StateReady, "", "pod", "127.0.0.1:8080"); err != nil {
 					t.Fatal(err)
 				}
 				path += "/messages"
@@ -139,7 +140,7 @@ func TestQueuedRunSurvivesRestartAndLostAcknowledgment(t *testing.T) {
 	if current := get(); current.Run.Pending != "private prompt" || current.Policy != session.PolicyBypass {
 		t.Fatal("lost pending run")
 	}
-	reconciler := controller.Reconciler{Check: testOwnership, Sessions: app.Sessions.Lifecycle, Sender: app.Worker, Runtime: readyWorker{}}
+	reconciler := controller.Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(database(t, dsn)), Sender: app.Worker, Runtime: readyWorker{}}
 	if err := reconciler.Reconcile(ctx, get()); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +174,7 @@ func TestQueuedRunSurvivesRestartAndLostAcknowledgment(t *testing.T) {
 		t.Fatal("missing worker acknowledgment")
 	}
 	current.Run.Finish("completed")
-	if err := app.Sessions.Transition(ctx, current, session.StateStopped, "", ""); err != nil {
+	if err := session.NewLifecycle(database(t, dsn)).Transition(ctx, current, session.StateStopped, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if retry := submit(); retry.ID != run.ID || retry.Status != "completed" {
@@ -193,7 +194,7 @@ func TestQueuedRunSurvivesRestartAndLostAcknowledgment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := app.Sessions.Remove(ctx, deleting); err != nil {
+	if err := session.NewLifecycle(database(t, dsn)).Remove(ctx, deleting); err != nil {
 		t.Fatal(err)
 	}
 	if runs, err := app.Sessions.Runs(ctx, sess.ID); err != nil || len(runs) != 0 {
@@ -232,7 +233,7 @@ func TestOtherReplicaProxiesByPersistedIdentity(t *testing.T) {
 		}
 	}
 	check("/messages", 409)
-	r := controller.Reconciler{Check: testOwnership, Sessions: svc.Lifecycle, Runtime: readyWorker{}}
+	r := controller.Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(database(t, dsn)), Runtime: readyWorker{}}
 	if err := r.Reconcile(ctx, s); err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +246,8 @@ func TestOtherReplicaProxiesByPersistedIdentity(t *testing.T) {
 }
 
 func TestOneShotOnlyUsesDurableSubmission(t *testing.T) {
-	svc := session.New(database(t, testdb.URL(t)))
+	db := database(t, testdb.URL(t))
+	svc := session.New(db)
 	s, err := svc.Create(t.Context(), session.Options{Provider: "codex", Mode: session.ModeOneShot}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -270,3 +272,63 @@ func TestOneShotOnlyUsesDurableSubmission(t *testing.T) {
 }
 
 func testOwnership(ctx context.Context, _ string) error { return ctx.Err() }
+
+func TestHistoryIsReadOnlyAndNeverReplacesRun(t *testing.T) {
+	ctx := t.Context()
+	db := database(t, testdb.URL(t))
+	svc := session.New(db)
+	s, err := svc.Create(ctx, session.Options{Provider: "codex", Mode: session.ModeOneShot}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.VolumeID = "claim"
+	s.Run = session.Run{ID: "prior", StartedAt: s.CreatedAt, FinishedAt: s.CreatedAt, Status: session.RunCompleted, TurnID: 33}
+	if ok, err := db.CompareAndSwap(ctx, s); err != nil || !ok {
+		t.Fatal(err)
+	}
+	client := worker.New()
+	defer client.Transport.CloseIdleConnections()
+	client.Transport.RegisterProtocol("http", roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Header.Get("Agenty-Worker-UID") != "reader" || req.URL.Host != "reader:8080" || req.Method != "GET" {
+			t.Fatal(req)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"messages":[]}`))}, nil
+	}))
+	handler := (&App{Sessions: svc, Worker: client}).Handler()
+	request := func(method, path string, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(method, "/api/sessions/"+s.ID+path, nil))
+		if w.Code != want {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	request("POST", "/history", 202)
+	request("GET", "/messages", 503)
+	s, err = svc.Get(ctx, s.ID)
+	if err != nil || s.Reader.ID == "" {
+		t.Fatal(err, s)
+	}
+	reader := s.Reader
+	reader.Address = "reader:8080"
+	reader.WorkerID = "reader"
+	if err = session.NewLifecycle(db).PublishReader(ctx, s, reader); err != nil {
+		t.Fatal(err)
+	}
+	request("GET", "/messages", 200)
+	request("POST", "/messages", 409)
+	request("GET", "/events", 409)
+	s, err = svc.Get(ctx, s.ID)
+	if err != nil || s.State != session.StateStopped || s.Run.ID != "prior" || s.Run.TurnID != 33 {
+		t.Fatal(err, s)
+	}
+}
+
+func TestStreamRequiresReadySubscription(t *testing.T) {
+	app := App{Updates: &Updates{}, Runtime: runtime.StoredDirectory{Synced: func() bool { return false }}}
+	w := httptest.NewRecorder()
+	app.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/api/sessions/events", nil))
+	if w.Code != 503 {
+		t.Fatal(w.Code)
+	}
+}

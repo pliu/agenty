@@ -12,6 +12,7 @@ import (
 
 func ownsClaim(sess session.Session, claim *core.PersistentVolumeClaim) bool {
 	return claim.Labels[managedLabel] == sess.ID &&
+		(sess.VolumeID != "" || sess.ResourceKey == "" || claim.Annotations[resourceKey] == sess.ResourceKey) &&
 		(sess.VolumeID == "" || sess.VolumeID == string(claim.UID))
 }
 
@@ -19,18 +20,18 @@ func (a *Runtime) EnsureVolume(ctx context.Context, sess session.Session) (strin
 	claim, err := a.claims.Get(ctx, claimName(sess.ID), metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		if sess.VolumeID != "" {
-			return "", &runtime.Rejected{Reason: "Session volume was removed"}
+			return "", &runtime.Rejected{Failure: session.Volume, Reason: "Session volume was removed"}
 		}
 		claim, err = a.claims.Create(ctx, a.workerClaim(sess), metav1.CreateOptions{})
 	}
 	if apierrors.IsForbidden(err) || apierrors.IsInvalid(err) {
-		return "", &runtime.Rejected{Reason: "Kubernetes rejected the session volume"}
+		return "", &runtime.Rejected{Failure: session.Volume, Reason: "Kubernetes rejected the session volume"}
 	}
 	if err != nil {
 		return "", err
 	}
 	if !ownsClaim(sess, claim) || claim.DeletionTimestamp != nil {
-		return "", &runtime.Rejected{Reason: "Session volume is unavailable"}
+		return "", &runtime.Rejected{Failure: session.Volume, Reason: "Session volume is unavailable"}
 	}
 	return string(claim.UID), nil
 }

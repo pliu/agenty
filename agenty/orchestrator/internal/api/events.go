@@ -108,6 +108,10 @@ func (u *Updates) Publish(ctx context.Context, svc interface {
 func (a *App) sessionEvents(w http.ResponseWriter, r *http.Request) {
 	updates, unsubscribe := a.Updates.subscribe()
 	defer unsubscribe()
+	if a.Runtime != nil && !a.Runtime.Ready() {
+		http.Error(w, "Session updates temporarily unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	items, err := a.Sessions.List(r.Context())
 	if err != nil {
 		requestError(w, err)

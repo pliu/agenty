@@ -3,31 +3,53 @@
 export const submissions = new Map();
 
 export function submissionFor(id, text) {
-  const existing = submissions.get(id);
-  if (existing?.text === text) return existing;
-  const submission = { key: crypto.randomUUID(), text };
-  submissions.set(id, submission);
-  return submission;
+  if (!submissions.has(id)) submissions.set(id, new Map());
+  const pending = submissions.get(id);
+  if (!pending.has(text)) pending.set(text, { key: crypto.randomUUID() });
+  return pending.get(text);
 }
 
-// Retain only a digest and an opaque key across a tab reload. The prompt
-// itself stays in memory. Browsers with storage disabled still retry in-tab.
+// Store a digest per unresolved request. Never persist the prompt.
 const retryPrefix = "agenty.retry.";
-export async function retryKey(id, text) {
+function outstanding(id) {
+  const stored = JSON.parse(sessionStorage.getItem(retryPrefix + id));
+  // Recover a single outstanding request from older clients too.
+  return stored?.digest ? { [stored.digest]: stored.key } : stored || {};
+}
+
+export async function retryKey(id, text, chooseNew) {
   const submission = submissionFor(id, text);
+  let retry = submission.attempted;
   try {
     const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
     const digest = Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
-    const previous = JSON.parse(sessionStorage.getItem(retryPrefix + id));
-    if (previous?.digest === digest) submission.key = previous.key;
-    sessionStorage.setItem(retryPrefix + id, JSON.stringify({ digest, key: submission.key }));
-  } catch { /* Storage may be unavailable. */ }
+    submission.digest = digest;
+    const previous = outstanding(id)[digest];
+    if (previous) {
+      retry = true;
+      submission.key = previous;
+    }
+  } catch { /* In-memory recovery when storage is disabled. */ }
+  if (retry && chooseNew?.()) submission.key = crypto.randomUUID();
+  submission.attempted = true;
+  try {
+    if (submission.digest) sessionStorage.setItem(retryPrefix + id,
+      JSON.stringify({ ...outstanding(id), [submission.digest]: submission.key }));
+  } catch { /* In-memory only. */ }
   return submission.key;
 }
 
-export function clearRetry(id) {
-  submissions.delete(id);
-  try { sessionStorage.removeItem(retryPrefix + id); } catch { /* In-memory only. */ }
+export function clearRetry(id, key) {
+  const pending = submissions.get(id);
+  if (key && pending) {
+    for (const [text, request] of pending) if (request.key === key) pending.delete(text);
+  }
+  if (!key || !pending?.size) submissions.delete(id);
+  try {
+    const remaining = key ? Object.fromEntries(Object.entries(outstanding(id)).filter(([, v]) => v !== key)) : {};
+    if (Object.keys(remaining).length) sessionStorage.setItem(retryPrefix + id, JSON.stringify(remaining));
+    else sessionStorage.removeItem(retryPrefix + id);
+  } catch { /* In-memory only. */ }
 }
 
 export function pruneRetries(live) {
@@ -42,14 +64,14 @@ export function pruneRetries(live) {
   }
 }
 
-export async function sendPrompt(id, text, send) {
-  const key = await retryKey(id, text);
+export async function sendPrompt(id, text, send, chooseNew) {
+  const key = await retryKey(id, text, chooseNew);
   try {
     const response = await send(key);
-    clearRetry(id);
+    clearRetry(id, key);
     return response;
   } catch (error) {
-    if (error.status === 409 && error.details?.code === "turn_ended") clearRetry(id);
+    if (error.status === 409 && error.details?.code === "turn_ended") clearRetry(id, key);
     throw error;
   }
 }

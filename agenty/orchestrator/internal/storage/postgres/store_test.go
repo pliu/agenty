@@ -11,14 +11,14 @@ import (
 	"github.com/pliu/agenty/agenty/orchestrator/internal/testdb"
 )
 
-func testSessions(t *testing.T, dsn string) (*session.Service, *Store) {
+func testSessions(t *testing.T, dsn string) (*testdb.Services, *Store) {
 	t.Helper()
 	db, err := Open(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	return session.New(db), db
+	return testdb.Both(db), db
 }
 
 func TestSessionCreationIsIdempotentAcrossRestart(t *testing.T) {
@@ -356,5 +356,99 @@ func TestWorkerExitDetectsMissingFinalReport(t *testing.T) {
 		if err != nil || v.CostPartial != (last > 15) || v.EstimatedCostUSD == nil {
 			t.Fatal(v, err)
 		}
+	}
+}
+
+func TestRenamePreservesAdmissionAndOriginalOptions(t *testing.T) {
+	ctx := t.Context()
+	svc, db := testSessions(t, testdb.URL(t))
+	options := session.Options{Provider: "codex", Title: "first", Mode: session.ModeOneShot}
+	s, err := svc.Create(ctx, options, "key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.Submit(ctx, s.ID, "req", "job"); err != nil {
+		t.Fatal(err)
+	}
+	s, err = svc.Get(ctx, s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.Observe(ctx, s, session.StateReady, "", "uid", "addr"); err != nil {
+		t.Fatal(err)
+	}
+	s, err = svc.Get(ctx, s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := svc.SetTitle(ctx, s.ID, "changed", false)
+	if err != nil || renamed.Revision != s.Revision {
+		t.Fatal(renamed, err)
+	}
+	if err = svc.Dispatch(ctx, &s, func(context.Context) (int64, error) { return 43, nil }); err != nil {
+		t.Fatal(err)
+	}
+	actual, err := svc.Get(ctx, s.ID)
+	if err != nil || actual.Run.Pending != "" || actual.Run.TurnID != 43 || actual.Title != "changed" || actual.Revision != s.Revision {
+		t.Fatal(actual, err)
+	}
+	if _, err = svc.Create(ctx, options, "key"); err != nil {
+		t.Fatal(err)
+	}
+	options.Title = "changed"
+	if _, err = svc.Create(ctx, options, "key"); !errors.Is(err, session.ErrIdempotencyConflict) {
+		t.Fatal(err)
+	}
+	deleted, err := svc.MarkDeleting(ctx, s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.Remove(ctx, deleted); err != nil {
+		t.Fatal(err)
+	}
+	scoped, err := db.Fence(ctx, session.Shard(s.ID), func(context.Context, int) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.Get(ctx, s.ID); !errors.Is(err, session.ErrNotFound) {
+		t.Fatal(err)
+	}
+	marker, err := scoped.Get(ctx, s.ID)
+	if err != nil || marker.ResourceKey != s.ResourceKey || marker.State != session.StateCleanup || marker.Run.WorkerID != "uid" {
+		t.Fatal(marker, err)
+	}
+}
+
+func TestRunScopedReportRepairsMissingReceipt(t *testing.T) {
+	ctx := t.Context()
+	svc, db := testSessions(t, testdb.URL(t))
+	s, err := svc.Create(ctx, session.Options{Provider: "codex", Mode: session.ModeOneShot}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.Submit(ctx, s.ID, "key", "task"); err != nil {
+		t.Fatal(err)
+	}
+	s, _ = svc.Get(ctx, s.ID)
+	if err = svc.Observe(ctx, s, session.StateReady, "", "uid", "addr"); err != nil {
+		t.Fatal(err)
+	}
+	s, _ = svc.Get(ctx, s.ID)
+	if ok, err := db.AdvanceReport(ctx, s.ID, s.Run.ID, "wrong", 100, session.CostUpdate{}); err != nil || ok {
+		t.Fatal(ok, err)
+	}
+	if ok, err := db.AdvanceReport(ctx, s.ID, s.Run.ID, "uid", 42, session.CostUpdate{}); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	s, err = svc.Get(ctx, s.ID)
+	if err != nil || s.Run.Pending != "" || s.Run.TurnID != 42 {
+		t.Fatal(s, err)
+	}
+	if err = svc.Retire(ctx, s, session.RunCompleted, "", "uid"); err != nil {
+		t.Fatal(err)
+	}
+	actual, err := svc.Get(ctx, s.ID)
+	if err != nil || actual.Run.TurnID != 42 || actual.Run.Pending != "" {
+		t.Fatal(actual, err)
 	}
 }

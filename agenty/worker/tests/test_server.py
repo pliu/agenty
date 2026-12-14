@@ -55,8 +55,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 413)
 
     async def test_proxy_request_for_previous_pod_is_rejected(self):
-        with patch.dict("os.environ", WORKER_POD_UID="new-pod"):
-            app = create_app(self.worker, "")
+        app = create_app(self.worker, "", pod_uid="new-pod")
         app.freeze()
         for uid, expected in [("new-pod", 200), ("old-pod", 409)]:
             request = make_mocked_request("GET", "/messages", headers={"Agenty-Worker-UID": uid}, app=app)
@@ -170,7 +169,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
                         patch.object(worker, "provider_session", return_value=previous),
                     ):
                         await agent.run()
-                    worker.finish("idle")
+                    worker.supervisor.finish("idle")
                     method, params = rpc.await_args.args
                     self.assertEqual(method, "thread/resume" if previous else "thread/start")
                     self.assertEqual(params["sandbox"], sandbox)
@@ -187,7 +186,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
                 with patch("claude_agent_sdk.ClaudeSDKClient") as sdk:
                     sdk.return_value.__aenter__.return_value = MagicMock()
                     await worker.agent.run()
-                worker.finish("idle")
+                worker.supervisor.finish("idle")
                 options = sdk.call_args.args[0]
                 self.assertEqual(options.permission_mode, mode)
                 self.assertEqual(options.can_use_tool is None, mode == "bypassPermissions")
@@ -235,7 +234,8 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             replay = await send("intent")
             self.assertEqual((failed.status, replay.status), (409, 409))
             receipt = await failed.json()
-            self.assertEqual(receipt["code"], "turn_ended")
+            fixture = Path(__file__).resolve().parents[2] / "contracts" / "worker.json"
+            self.assertEqual(receipt["code"], json.loads(fixture.read_text())["terminal_code"])
             self.assertEqual(receipt["status"], "failed")
             self.assertEqual(await replay.json(), receipt)
             self.worker.agent.send.assert_awaited_once()

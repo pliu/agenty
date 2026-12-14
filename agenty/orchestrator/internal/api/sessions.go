@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
@@ -141,6 +142,16 @@ func (a *App) proxy(workerPath string) http.HandlerFunc {
 			requestError(w, err)
 			return
 		}
+		if r.Method == http.MethodGet && workerPath == "/messages" && sess.State == session.StateStopped && sess.Reader.ID != "" {
+			until, _ := time.Parse(time.RFC3339Nano, sess.Reader.Until)
+			if sess.Reader.Address == "" || sess.Reader.WorkerID == "" || !time.Now().Before(until) {
+				w.Header().Set("Retry-After", "1")
+				http.Error(w, "Waiting for history reader", http.StatusServiceUnavailable)
+				return
+			}
+			a.Worker.Proxy(w, r, sess.Reader.Address, sess.Reader.WorkerID, workerPath)
+			return
+		}
 		if sess.State != session.StateReady {
 			http.Error(w, "Worker is "+sess.State, http.StatusConflict)
 			return
@@ -161,4 +172,13 @@ func (a *App) proxy(workerPath string) http.HandlerFunc {
 		}
 		a.Worker.Proxy(w, r, address, sess.Run.WorkerID, workerPath)
 	}
+}
+
+func (a *App) history(w http.ResponseWriter, r *http.Request) {
+	s, err := a.Sessions.RequestHistory(r.Context(), r.PathValue("id"))
+	if err != nil {
+		requestError(w, err)
+		return
+	}
+	jsonResponse(w, http.StatusAccepted, map[string]string{"until": s.Reader.Until})
 }

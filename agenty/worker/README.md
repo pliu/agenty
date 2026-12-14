@@ -1,6 +1,6 @@
 # Agenty worker
 
-Each worker process hosts one live Claude Code or Codex session. Run `make worker_push` from the repo root to build and publish `localhost:5001/agenty-worker:dev`. Set `WORKER_TAG` to publish a different tag and `REGISTRY_PORT` to use a different local registry port.
+Each agent worker hosts one live Claude Code or Codex session. Run `make worker_push` from the repo root to build locally as `localhost:5001/agenty-worker:dev` and publish a build tag derived from the image ID. Set `WORKER_TAG` to change the local tag and `REGISTRY_PORT` to use a different local registry port. Publishing alone leaves the installed release unchanged.
 
 See the [worker modules](../docs/MODULES.md#worker), [provider extension guide](../docs/MODULES.md#add-an-agent) and [local test commands](../docs/MODULES.md#local-verification) for development.
 
@@ -62,6 +62,10 @@ A one-shot worker waits up to 90 seconds for its first prompt. The coordinator r
 1. Load `GET /messages` and render the snapshot.
 2. Open `/events?after=<through_event_id>`. Use `turn_id` to match live text and approvals to the transcript.
 3. Reload the snapshot and reconnect with its new cursor if an oversized event triggers `snapshot.required` or the stream returns `409` after cursor expiry or worker replacement.
+
+## Worker termination
+
+A provider transport timeout or persistent history failure retires the worker. Codex RPCs have a single 30-second deadline covering the write and reply. The worker never automatically repeats an uncertain provider request. The termination message records the outcome, the session-wide turn watermark and the last turn admitted by this process on separate lines. Only the third line proves admission in this run.
 
 ## Transcript storage
 

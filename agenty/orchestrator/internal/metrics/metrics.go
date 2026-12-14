@@ -3,7 +3,7 @@ package metrics
 
 import (
 	"context"
-	"strings"
+
 	"sync"
 	"time"
 
@@ -29,7 +29,9 @@ type Metrics struct {
 
 var seconds = []float64{.1, .25, .5, 1, 2, 5, 10, 20, 30, 60, 120, 180, 300, 600, 1800, 3600}
 
-func New(depth func() int) *Metrics {
+func New(depth func() int) *Metrics { return ForRole("all", depth) }
+
+func ForRole(role string, depth func() int) *Metrics {
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	f := promauto.With(registry)
@@ -39,8 +41,10 @@ func New(depth func() int) *Metrics {
 	hist := func(name, help string, buckets []float64, labels ...string) *prometheus.HistogramVec {
 		return f.NewHistogramVec(prometheus.HistogramOpts{Namespace: "agenty", Name: name + "_seconds", Help: help, Buckets: buckets}, labels)
 	}
-	f.NewGaugeFunc(prometheus.GaugeOpts{Name: "agenty_reconcile_queue_depth", Help: "Sessions queued or waiting for a reconciliation slot, excluding delayed retries."}, func() float64 { return float64(depth()) })
-	return &Metrics{
+	if role != "api" {
+		f.NewGaugeFunc(prometheus.GaugeOpts{Name: "agenty_reconcile_queue_depth", Help: "Sessions queued or waiting for a reconciliation slot, excluding delayed retries."}, func() float64 { return float64(depth()) })
+	}
+	m := &Metrics{
 		registry: registry, models: make(map[string]bool),
 		created:         counter("sessions_created_total", "New sessions committed.", "provider", "mode"),
 		startup:         hist("worker_startup_duration", "Start request to first worker readiness.", seconds, "provider", "mode"),
@@ -63,6 +67,17 @@ func New(depth func() int) *Metrics {
 		toolDuration:    hist("tool_duration", "Observed active tool duration.", seconds, "provider", "tool"),
 		providerErrors:  counter("provider_errors_total", "Turns affected by a provider error, once per reason.", "provider", "reason"),
 	}
+	if role == "api" {
+		for _, c := range []prometheus.Collector{m.reconcile, m.reconcileErrors, m.retries, m.startup, m.startupFailures, m.restarts, m.recovery} {
+			registry.Unregister(c)
+		}
+	}
+	if role == "controller" {
+		for _, c := range []prometheus.Collector{m.created, m.turns, m.tools, m.tokens, m.duration, m.first, m.toolDuration, m.providerErrors, m.streams, m.requests, m.latency} {
+			registry.Unregister(c)
+		}
+	}
+	return m
 }
 
 func (m *Metrics) Reconciled(elapsed time.Duration, retry, failed bool) {
@@ -91,33 +106,13 @@ func (m *Metrics) Transition(before, after session.Session) {
 			}
 		case session.StateFailed, session.StateRecovering, session.StateStopping, session.StateStopped:
 			if after.Run.Status != session.RunCancelled {
-				m.startupFailures.WithLabelValues(after.Provider, startupReason(before.Reason+" "+after.Reason)).Inc()
+				code := after.Failure
+				if code == "" {
+					code = "other"
+				}
+				m.startupFailures.WithLabelValues(after.Provider, string(code)).Inc()
 			}
 		}
-	}
-}
-
-func startupReason(reason string) string {
-	reason = strings.ToLower(reason)
-	switch {
-	case strings.Contains(reason, "image"):
-		return "image_pull"
-	case strings.Contains(reason, "schedul"):
-		return "scheduling"
-	case strings.Contains(reason, "volume"), strings.Contains(reason, "claim"):
-		return "volume"
-	case strings.Contains(reason, "credential"):
-		return "credentials"
-	case strings.Contains(reason, "timed out"), strings.Contains(reason, "in time"):
-		return "timeout"
-	case strings.Contains(reason, "rejected"):
-		return "rejected"
-	case strings.Contains(reason, "interrupt"), strings.Contains(reason, "removed"):
-		return "interrupted"
-	case strings.Contains(reason, "exited"):
-		return "exited"
-	default:
-		return "other"
 	}
 }
 

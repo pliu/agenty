@@ -8,15 +8,14 @@ import signal
 from aiohttp import web
 
 from .events import CursorExpired
-from .worker import AgentRejected, TurnConflict
+from .worker import AgentRejected, TurnConflict, WorkerUnavailable
 
 
 MAX_KEY_BYTES = 128
 MAX_PROMPT_BYTES = 1 << 20
 
 
-def create_app(worker, token):
-    pod_uid = os.environ.get("WORKER_POD_UID")
+def create_app(worker, token, *, pod_uid=None):
 
     @web.middleware
     async def authorize(request, handler):
@@ -33,7 +32,7 @@ def create_app(worker, token):
 
     @routes.get("/healthz")
     async def health(_request):
-        available = worker.state in {"ready", "running", "finished"} and worker.outcome not in {"startup_failed", "interrupted"}
+        available = worker.supervisor.online or worker.outcome in {"completed", "failed", "idle"}
         return web.json_response({"state": worker.state}, status=200 if available else 503)
 
     @routes.get("/session")
@@ -96,6 +95,8 @@ def create_app(worker, token):
             raise web.HTTPBadRequest(text="Expected nonempty text")
         try:
             turn_id = await worker.submit(text, key, expected_run=request.headers.get("Agenty-Run-ID"))
+        except WorkerUnavailable as error:
+            raise web.HTTPConflict(text=str(error), headers={"Retry-After": "1"})
         except TurnConflict as error:
             raise web.HTTPConflict(text=str(error))
         except AgentRejected as error:

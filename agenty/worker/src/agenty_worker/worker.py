@@ -3,15 +3,19 @@
 import asyncio
 from contextlib import suppress
 import logging
-import os
 from uuid import uuid4
 
 from .agents import PROVIDERS
+from .supervisor import Supervisor
 from .events import EventStream
 from .metrics import Reporter, TurnMetrics, TurnReports
 
 
 class TurnConflict(Exception):
+    pass
+
+
+class WorkerUnavailable(TurnConflict):
     pass
 
 
@@ -23,13 +27,13 @@ class AgentRejected(Exception):
 
 
 class Worker:
-    def __init__(self, provider, model, history, *, state_dir=None, one_shot=False, policy=None, run_id=""):
+    def __init__(self, provider, model, history, *, state_dir=None, one_shot=False, policy=None, run_id="", reporter=None):
         self.provider = provider
         self.state_dir = state_dir
         self.one_shot = one_shot
         self.run_id = run_id
         self.metrics = TurnMetrics()
-        self.reporter = Reporter(os.getenv("WORKER_METRICS_URL"), run_id, os.getenv("WORKER_POD_UID"))
+        self.reporter = reporter or Reporter(None, run_id, None)
         if policy is None:
             policy = "bypass" if one_shot else "ask"
         if policy not in {"ask", "bypass"}:
@@ -37,17 +41,29 @@ class Worker:
         if policy == "bypass" and not one_shot:
             raise ValueError("Bypass requires one-shot mode")
         self.policy = policy
-        self.finished = asyncio.Event()
-        self.outcome = None
-        self.idle_timer = None
+        self.supervisor = Supervisor()
+        self.finished = self.supervisor.finished
         self.dispatch = None
         self.reports = TurnReports(lambda report: self.reporter.submit(report), history.last_turn_id())
         self.agent = PROVIDERS[provider](self, model)
         self.history = history
-        self.state = "starting"
+        history.on_failure = self.supervisor.storage_failed
+        self.last_admitted = 0
         self.turn_id = None
         self.stream = EventStream(history)
         self.pending = {}
+
+    @property
+    def outcome(self):
+        return self.supervisor.outcome
+
+    @property
+    def state(self):
+        if self.finished.is_set():
+            return "finished"
+        if not self.supervisor.online:
+            return "starting"
+        return "running" if self.turn_id is not None else "ready"
 
     def provider_session(self):
         if self.state_dir is None:
@@ -58,7 +74,7 @@ class Worker:
             return None
 
     def save_provider_session(self, session_id):
-        if self.state_dir is not None:
+        if self.state_dir is not None and isinstance(session_id, str) and session_id.strip():
             temp = self.state_dir / "provider-session.tmp"
             temp.write_text(session_id)
             temp.replace(self.state_dir / "provider-session")
@@ -75,24 +91,13 @@ class Worker:
         self.stream.publish("turn.started", {"turn_id": turn_id, "run_id": self.run_id, "text": text},
                             request_key=key)
         self.metrics = TurnMetrics()
-        self.turn_id = turn_id
-        self.state = "running"
-        if self.idle_timer is not None:
-            self.idle_timer.cancel()
+        self.last_admitted = self.turn_id = turn_id
+        self.supervisor.admitted()
         return turn_id
 
     def ready(self):
-        self.state = "ready"
         self.emit("session.ready", {"provider": self.provider})
-        if self.one_shot:
-            self.idle_timer = asyncio.get_running_loop().call_later(90, self.finish, "idle")
-
-    def finish(self, outcome):
-        if self.idle_timer is not None:
-            self.idle_timer.cancel()
-        self.outcome = outcome
-        self.state = "finished"
-        self.finished.set()
+        self.supervisor.ready(self.one_shot)
 
     async def send_once(self, text):
         try:
@@ -110,10 +115,10 @@ class Worker:
             for item, future in tuple(self.pending.values()):
                 if item["turn_id"] == self.turn_id:
                     self.pending.pop(item["id"])
+                    future.cancel()
                     self.emit("input.resolved", {
                         "id": item["id"], "turn_id": self.turn_id, "status": "cancelled",
                     })
-                    future.cancel()
             if result["status"] == "failed":
                 result = {**result, "failure": self.metrics.failure_category()}
             self.emit("turn.completed", result)
@@ -122,9 +127,7 @@ class Worker:
             self.reports.finish(self.metrics, self.turn_id, result["status"], usage_grace)
             self.turn_id = None
             if self.one_shot:
-                self.finish(result["status"])
-            else:
-                self.state = "ready"
+                self.supervisor.finish(result["status"])
 
     async def ask(self, kind, details):
         if self.policy == "bypass":
@@ -155,21 +158,21 @@ class Worker:
         if self.outcome is not None:
             return
         starting = self.state == "starting"
-        self.complete({"status": "failed", "error": "The agent process stopped"})
-        if self.outcome is None:
-            self.finish("startup_failed" if starting else "interrupted")
-        self.emit("agent.error", {"message": "The agent process stopped"})
+        try:
+            self.complete({"status": "failed", "error": "The agent process stopped"})
+            self.emit("agent.error", {"message": "The agent process stopped"})
+        except Exception:
+            logging.exception("Could not persist provider failure")
+        finally:
+            if self.outcome is None:
+                self.supervisor.finish("startup_failed" if starting else "interrupted")
 
     async def run(self):
-        try:
-            await self.agent.run()
-            raise RuntimeError(f"{self.provider} session ended")
-        except Exception:
-            if self.outcome is not None:
-                return
-            logging.exception("Agent session failed")
+        def failed():
             self.metrics.errors.add("process")
             self.fail_provider()
+
+        await self.supervisor.supervise(self.agent, failed)
 
     async def submit(self, text, key=None, *, expected_run=None):
         if not self.one_shot and key:
@@ -191,7 +194,7 @@ class Worker:
                     return previous["id"]
                 raise TurnConflict("Run already has a turn")
         if self.state != "ready":
-            raise TurnConflict(f"Agent state is {self.state}")
+            raise WorkerUnavailable(f"Agent state is {self.state}")
         turn_id = self.start_turn(text, None if self.one_shot else key or None)
         if self.one_shot:
             self.dispatch = asyncio.create_task(self.send_once(text))
@@ -206,7 +209,7 @@ class Worker:
                 self.complete({"status": "failed", "error": "Agent rejected the message"})
             # A provider exception can race a completed turn. Report only
             # the durable outcome, never infer whether tools ran.
-            receipt = self.history.turn_for_key(key) if key else None
+            receipt = self.history.turn(turn_id)
             if receipt and receipt["status"] == "completed":
                 return turn_id
             raise AgentRejected(turn_id, receipt["status"] if receipt else "failed") from exc
@@ -222,14 +225,17 @@ class Worker:
         if self.dispatch is not None:
             self.dispatch.cancel()
             await asyncio.gather(self.dispatch, return_exceptions=True)
-        if self.idle_timer is not None:
-            self.idle_timer.cancel()
         try:
             with suppress(asyncio.CancelledError):
                 await task
         finally:
-            if self.turn_id is not None and self.state == "running":
-                self.reports.finish(self.metrics, self.turn_id, "interrupted")
-            self.reports.flush()
-            self.history.close()
-            await self.reporter.close()
+            try:
+                if self.turn_id is not None:
+                    self.metrics.usage_partial = True
+                    self.reports.finish(self.metrics, self.turn_id, "interrupted")
+                self.reports.flush()
+            finally:
+                try:
+                    self.history.close()
+                finally:
+                    await self.reporter.close()

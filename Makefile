@@ -16,13 +16,6 @@ KUBECTL = kubectl --kubeconfig "$(KIND_KUBECONFIG)"
 ENVOY_NAMESPACE := envoy-gateway-system
 MONITORING_NAMESPACE := monitoring
 LOGGING_NAMESPACE := logging
-WORKER_TAG ?= dev
-WORKER_IMAGE = localhost:$(REGISTRY_PORT)/agenty-worker:$(WORKER_TAG)
-COORDINATOR_TAG ?= dev
-COORDINATOR_IMAGE = localhost:$(REGISTRY_PORT)/agenty-coordinator:$(COORDINATOR_TAG)
-COORDINATOR_NAMESPACE ?= agenty
-CLAUDE_CREDENTIAL_FILE ?= $(CURDIR)/agenty/worker/claude-credential
-
 export HTTP_PORT CODEX_HOST_DIR
 
 # Render the optional mount at the worker placeholder.
@@ -35,7 +28,7 @@ case "$$CODEX_HOST_DIR" in ''|/*) ;; *) echo 'CODEX_HOST_DIR must be an absolute
 awk -f kind/render.awk kind/config.yaml.in
 endef
 
-.PHONY: kind_create kind_cluster kind_config kind_use_context kind_cache kind_registry envoy_apply kind_destroy worker_push coordinator_install coordinator_upgrade
+.PHONY: kind_create kind_cluster kind_config kind_use_context kind_cache kind_registry envoy_apply kind_destroy
 .PHONY: monitoring_apply alertmanager_check alertmanager_apply logging_apply
 
 kind_create: monitoring_apply logging_apply
@@ -51,12 +44,7 @@ kind_cluster:
 	config="$$(render_config)"; \
 	clusters="$$(kind get clusters)"; \
 	if printf '%s\n' "$$clusters" | grep -Fxq -- "$(CLUSTER_NAME)"; then \
-		if [ -n "$$CODEX_HOST_DIR" ]; then \
-			mounts="$$(docker inspect --format '{{range .Mounts}}{{println .Destination .Source}}{{end}}' "$(CLUSTER_NAME)-worker")"; \
-			if ! printf '%s\n' "$$mounts" | grep -Fxq -e "/mnt/codex $$CODEX_HOST_DIR" -e "/mnt/codex /host_mnt$$CODEX_HOST_DIR"; then \
-				echo 'Existing cluster has a different CODEX_HOST_DIR mount. Recreate it or use a new CLUSTER_NAME to apply the change.' >&2; \
-			fi; \
-		fi; \
+		sh kind/check-mount.sh "$(CLUSTER_NAME)-worker"; \
 		kind export kubeconfig --name "$(CLUSTER_NAME)" --kubeconfig "$(KIND_KUBECONFIG)"; \
 	else \
 		if [ -n "$$CODEX_HOST_DIR" ]; then (umask 077; mkdir -p "$$CODEX_HOST_DIR"); fi; \
@@ -142,33 +130,4 @@ alertmanager_apply: alertmanager_check
 kind_destroy:
 	kind delete cluster --name "$(CLUSTER_NAME)" --kubeconfig "$(KIND_KUBECONFIG)"
 
-worker_push: kind_registry
-	docker build --pull --no-cache --tag "$(WORKER_IMAGE)" agenty/worker
-	docker push "$(WORKER_IMAGE)"
-
-coordinator_install: kind_create worker_push
-	$(MAKE) coordinator_upgrade
-
-.PHONY: coordinator_install_minimal
-coordinator_install_minimal: envoy_apply worker_push
-	$(MAKE) coordinator_upgrade
-
-# Reuse an existing cluster, registry and worker image during coordinator development.
-coordinator_upgrade:
-	@if [ -z "$$CODEX_HOST_DIR" ] || [ ! -f "$$CODEX_HOST_DIR/auth.json" ]; then \
-		echo "Warning: Codex workers require CODEX_HOST_DIR/auth.json. Claude workers are unaffected." >&2; \
-	fi
-	docker build --tag "$(COORDINATOR_IMAGE)" agenty/orchestrator
-	docker push "$(COORDINATOR_IMAGE)"
-	@set -e; \
-	build_id="$$(docker image inspect --format '{{.Id}}' "$(COORDINATOR_IMAGE)")"; \
-	helm upgrade --install agenty-coordinator agenty/orchestrator/helm \
-		--set-string "imageID=$$build_id" \
-		--kubeconfig "$(KIND_KUBECONFIG)" --namespace "$(COORDINATOR_NAMESPACE)" --create-namespace \
-		--set-string "image=$(COORDINATOR_IMAGE)" --set-string "worker.image=$(WORKER_IMAGE)" \
-		--set-file "worker.claudeAPIKey=$(CLAUDE_CREDENTIAL_FILE)" --wait --timeout 3m
-	$(KUBECTL) wait --namespace "$(COORDINATOR_NAMESPACE)" --timeout=1m \
-		--for='jsonpath={.status.parents[0].conditions[?(@.type=="Accepted")].status}=True' \
-		httproute/agenty-coordinator
-	@address="$$(docker port "$(CLUSTER_NAME)-worker" 30000/tcp)" && \
-		printf 'Agenty UI: http://%s/agenty/\n' "$$address"
+include agenty/release.mk

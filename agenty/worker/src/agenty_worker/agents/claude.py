@@ -1,5 +1,6 @@
 from dataclasses import asdict
 import os
+import asyncio
 from pathlib import Path
 from shutil import which
 
@@ -54,7 +55,7 @@ class ClaudeAgent(Agent):
                             self.worker.emit("tool", {"type": type(block).__name__, "item": asdict(block)})
                 elif isinstance(message, ResultMessage):
                     usage.result(self.worker.metrics, message)
-                    self.worker.save_provider_session(message.session_id)
+                    self.worker.save_provider_session(getattr(message, "session_id", None))
                     status = "failed" if message.is_error else "completed"
                     if getattr(message, "terminal_reason", None) in {"interrupted", "aborted_streaming", "aborted_tools"}:
                         status = "interrupted"
@@ -77,8 +78,15 @@ class ClaudeAgent(Agent):
         return PermissionResultDeny(message="User declined the tool request")
 
     async def send(self, text):
-        await self.client.query(text)
+        try:
+            async with asyncio.timeout(30):
+                await self.client.query(text)
+        except TimeoutError:
+            self.worker.metrics.errors.add("timeout")
+            self.worker.fail_provider()
+            raise
 
     async def interrupt(self):
-        await self.client.interrupt()
+        async with asyncio.timeout(30):
+            await self.client.interrupt()
         return True

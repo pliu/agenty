@@ -68,7 +68,7 @@ def http_error(status):
         return "authentication"
     if status in (408, 504):
         return "timeout"
-    if status and status >= 500:
+    if isinstance(status, int) and status >= 500:
         return "server"
     return "request"
 
@@ -86,7 +86,7 @@ def codex_error(error):
         "rateLimitExceeded": "rate_limit", "usageLimitExceeded": "rate_limit",
         "unauthorized": "authentication", "apiKeySpendLimitExceeded": "billing",
         "serverOverloaded": "server", "internalServerError": "server", "badRequest": "request",
-    }.get(info, "other")
+    }.get(info, "other") if isinstance(info, str) else "other"
 
 
 class CodexUsage:
@@ -96,29 +96,34 @@ class CodexUsage:
         self.observed = False
 
     def update(self, snapshot, metrics):
-        if not isinstance(snapshot, dict) or not isinstance(snapshot.get("total"), dict):
-            return
-        raw = snapshot["total"]
-        if not any(key in raw for key in ("inputTokens", "outputTokens")):
-            return
-        if any(type(raw[key]) is not int or raw[key] < 0 for key in _CODEX.values() if key in raw):
-            return
+        def reject():
+            self.uncertain = True
+            if metrics is not None:
+                metrics.usage_partial = True
+
+        raw = snapshot.get("total") if isinstance(snapshot, dict) else None
+        if not _valid_snapshot(raw):
+            return reject()
         total = _counts(raw, _CODEX)
-        if self.previous and any(_CODEX[k] not in raw for k in self.previous):
-            # Partial totals must not discard the last reliable baseline.
-            return
-        if total["cache_read"] + total["cache_write"] > total["input"] or total["reasoning"] > total["output"]:
-            return
-        self.observed = True
-        previous, self.previous = self.previous, total
-        if metrics is None:
-            return
+        previous = self.previous
+        if previous and any(_CODEX[k] not in raw for k in previous):
+            return reject()
+        last = snapshot.get("last")
         if previous is None or any(total[k] < previous[k] for k in previous):
-            # The thread might predate this worker, or its counters may have reset.
-            delta = _counts(snapshot.get("last"), _CODEX)
+            # A resumed thread may have usage from a different process.
+            if not _valid_snapshot(last) or any(v > total[k] for k, v in _counts(last, _CODEX).items()):
+                # The total is still a useful baseline for future deltas.
+                self.previous, self.observed = total, True
+                return reject()
+            delta = _counts(last, _CODEX)
         else:
             delta = total - previous
-        last = snapshot.get("last")
+        if not _consistent(delta):
+            return reject()
+        self.observed = True
+        self.previous = total
+        if metrics is None:
+            return
         if not delta and isinstance(last, dict) and all(
             type(last.get(k)) is int and last[k] == 0 for k in ("inputTokens", "outputTokens")
         ) and not _counts(last, _CODEX):
@@ -129,3 +134,56 @@ class CodexUsage:
             delta["input"] = max(0, delta["input"] - delta["cache_read"] - delta["cache_write"])
             delta["output"] = max(0, delta["output"] - delta["reasoning"])
             metrics.tokens[metrics.model].update(+delta)
+
+
+def _consistent(counts):
+    return (counts["cache_read"] + counts["cache_write"] <= counts["input"]
+            and counts["reasoning"] <= counts["output"])
+
+
+def _valid_snapshot(raw):
+    return (isinstance(raw, dict) and ("inputTokens" in raw or "outputTokens" in raw)
+            and all(type(raw[k]) is int and raw[k] >= 0 for k in _CODEX.values() if k in raw)
+            and _consistent(_counts(raw, _CODEX)))
+
+
+class TurnUsage:
+    """Keep late usage attributable until the previous report is frozen."""
+
+    def __init__(self):
+        self.active = False
+        self.completed_turn = self.completed_metrics = self.completed_usage = None
+
+    def start(self, metrics):
+        self.active = True
+        self.current = CodexUsage(self.completed_usage)
+        metrics.usage_partial = bool(self.completed_usage and self.completed_usage.uncertain)
+
+    def complete(self, turn, metrics):
+        self.active = False
+        self.completed_turn, self.completed_metrics, self.completed_usage = turn, metrics, self.current
+
+    def update(self, turn, snapshot, metrics):
+        if turn == self.completed_turn:
+            self.late_usage(snapshot, metrics)
+        elif self.active:
+            self.current.update(snapshot, metrics)
+
+    def late_usage(self, snapshot, metrics):
+        # Each thread total belongs to its tagged turn. A late update may
+        # move the next baseline only before that turn has observed usage.
+        old = self.completed_usage
+        before = old.previous
+        pending = not self.completed_metrics.finalized
+        overlap = self.active and self.current.observed
+        old.update(snapshot, self.completed_metrics if pending and not overlap else None)
+        if old.previous == before:
+            return
+        if self.active and not self.current.observed:
+            self.current.previous = old.previous
+        if not pending or overlap:
+            # An earlier report has already left, or the delta may overlap.
+            # Carry the uncertainty to the next report.
+            old.uncertain = True
+            if self.active:
+                metrics.usage_partial = True

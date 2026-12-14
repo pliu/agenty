@@ -69,6 +69,13 @@ func (c *Client) Send(ctx context.Context, address, workerID, runID, text string
 	if response.StatusCode == http.StatusConflict && response.Header.Get("Agenty-Identity-Mismatch") == "true" {
 		return 0, session.ErrEndpointChanged
 	}
+	if response.StatusCode == http.StatusConflict && response.Header.Get("Retry-After") != "" {
+		return 0, fmt.Errorf("worker not ready for admission")
+	}
+	switch response.StatusCode {
+	case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusTooEarly:
+		return 0, fmt.Errorf("temporary worker admission failure: %s", response.Status)
+	}
 	if response.StatusCode >= 400 && response.StatusCode < 500 {
 		return 0, session.ErrRejected
 	}

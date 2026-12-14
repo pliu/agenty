@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"regexp"
+	"slices"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/turns"
@@ -39,9 +40,7 @@ func (m *Metrics) Record(s session.ReportSource, r turns.Report) {
 	}
 	for _, call := range r.Tools {
 		tool := call.Tool
-		switch tool {
-		case "shell", "read", "write", "edit", "search", "web", "mcp", "agent", "plan", "question":
-		default:
+		if !slices.Contains(turns.Tools, tool) {
 			tool = "other"
 		}
 		m.tools.WithLabelValues(provider, tool, call.Outcome).Inc()
@@ -51,9 +50,7 @@ func (m *Metrics) Record(s session.ReportSource, r turns.Report) {
 	}
 	seen := map[string]bool{}
 	for _, reason := range r.Errors {
-		switch reason {
-		case "authentication", "billing", "rate_limit", "request", "server", "timeout", "process", "transport":
-		default:
+		if !slices.Contains(turns.Errors, reason) {
 			reason = "other"
 		}
 		if !seen[reason] {

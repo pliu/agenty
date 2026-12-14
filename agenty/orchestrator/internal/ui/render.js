@@ -1,4 +1,4 @@
-import { state, currentSession, providerName, sessionCost, terminalNotice } from "./state.js";
+import { state, currentSession, providerName, sessionCost, terminalNotice, questionAnswers } from "./state.js";
 
 export const element = id => document.getElementById(id);
 
@@ -39,6 +39,7 @@ export function updateControls() {
   element("status").textContent = session
     ? [provider, session.model, mode, policy, status, sessionCost(session), session.reason].filter(Boolean).join(" · ")
     : "";
+  element("history").hidden = session?.state !== "stopped" || !session.run?.id;
   element("start").hidden = !session || idle || !restartable;
   element("stop").hidden = !session || ["stopping", "stopped", "failed", "deleting"].includes(session.state);
   element("delete").hidden = !session || session.state === "deleting";
@@ -144,7 +145,7 @@ export function renderRequest(item, respond) {
       const answers = {};
       for (const { id, choices, other } of fields) {
         const value = other.value.trim();
-        answers[id] = value ? [value] : choices.filter(choice => choice.checked).map(choice => choice.value);
+        answers[id] = questionAnswers(choices, value);
         if (!answers[id].length) return showError("Answer each question first.");
       }
       respond(form, item.id, { answers });

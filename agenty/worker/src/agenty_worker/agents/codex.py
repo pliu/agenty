@@ -3,7 +3,7 @@ from pathlib import Path
 
 from .base import Agent
 from .rpc import JsonRPC
-from .usage import CodexUsage, codex_error
+from .usage import TurnUsage, codex_error
 
 
 class CodexAgent(Agent):
@@ -19,11 +19,8 @@ class CodexAgent(Agent):
     def __init__(self, worker, model):
         super().__init__(worker, model)
         self.thread_id = None
-        self.usage = CodexUsage()
+        self.usage = TurnUsage()
         self.rpc = JsonRPC(self.notification, self.handle_request)
-        self.completed_turn = None
-        self.completed_metrics = None
-        self.completed_usage = None
         self.turn_id = None
         self.turns_started = 0
         self.streamed_message_ids = set()
@@ -65,55 +62,39 @@ class CodexAgent(Agent):
         if method == "turn/completed":
             return bool(self.turn_id and params["turn"]["id"] == self.turn_id)
         if method == "thread/tokenUsage/updated":
-            return bool(params.get("turnId") and params["turnId"] in (self.turn_id, self.completed_turn))
+            return bool(params.get("turnId") and params["turnId"] in (self.turn_id, self.usage.completed_turn))
         if method and method.startswith("item/") and not self.turn_id:
             return False
         return params.get("turnId", self.turn_id) == self.turn_id
 
-    def late_usage(self, snapshot):
-        # Each thread total belongs to its tagged turn. A late update may
-        # move the next baseline only before that turn has observed usage.
-        old = self.completed_usage
-        before = old.previous
-        pending = not self.completed_metrics.finalized
-        overlap = self.turn_id and self.usage.observed
-        old.update(snapshot, self.completed_metrics if pending and not overlap else None)
-        if old.previous == before:
-            return
-        if self.turn_id and not self.usage.observed:
-            self.usage.previous = old.previous
-        if not pending or overlap:
-            # An earlier report has already left, or the delta may overlap.
-            # Carry the uncertainty to the next report.
-            old.uncertain = True
-            if self.turn_id:
-                self.worker.metrics.usage_partial = True
-
     def notification(self, method, params):
+        if not isinstance(method, str) or not isinstance(params, dict):
+            if method in ("turn/started", "turn/completed"):
+                raise ValueError("Invalid provider turn")
+            return
+        if method in ("turn/started", "turn/completed"):
+            turn = params.get("turn")
+            if not isinstance(turn, dict) or not isinstance(turn.get("id"), str) or not turn["id"]:
+                raise ValueError("Missing provider turn identity")
         if not self.current_event(method, params):
             return
         metrics = self.worker.metrics
         if method == "turn/started":
             metrics.model = self.model or "unknown"
-            self.usage = CodexUsage(self.completed_usage)
-            metrics.usage_partial = bool(self.completed_usage and self.completed_usage.uncertain)
+            self.usage.start(metrics)
             self.turns_started += 1
             self.turn_id = params["turn"]["id"]
             self.worker.save_provider_session(self.thread_id)
-        elif method == "model/rerouted" and params["turnId"] == self.turn_id:
+        elif method == "model/rerouted" and params.get("turnId") == self.turn_id and isinstance(params.get("toModel"), str):
             metrics.model = params["toModel"]
         elif method == "thread/tokenUsage/updated":
-            snapshot = params.get("tokenUsage")
-            if params["turnId"] == self.completed_turn:
-                self.late_usage(snapshot)
-            else:
-                self.usage.update(snapshot, metrics)
+            self.usage.update(params["turnId"], params.get("tokenUsage"), metrics)
         elif method == "turn/completed":
+            if params["turn"].get("status") not in ("completed", "interrupted", "cancelled", "failed"):
+                raise ValueError("Invalid provider turn outcome")
             if params["turn"].get("error"):
                 metrics.errors.add(codex_error(params["turn"]["error"]))
-            self.completed_turn = self.turn_id
-            self.completed_metrics = metrics
-            self.completed_usage = self.usage
+            self.usage.complete(self.turn_id, metrics)
             self.turn_id = None
             self.streamed_message_ids.clear()
             turn = params["turn"]
@@ -126,24 +107,29 @@ class CodexAgent(Agent):
             self.worker.complete({"status": turn["status"], "error": turn.get("error"), "result": answer},
                                  usage_grace=0.25)
         elif method == "serverRequest/resolved":
-            self.rpc.cancel_request(params["requestId"])
+            if isinstance(params.get("requestId"), (str, int)):
+                self.rpc.cancel_request(params["requestId"])
         elif method == "item/agentMessage/delta":
+            if not isinstance(params.get("itemId"), str) or not isinstance(params.get("delta"), str):
+                return
             self.streamed_message_ids.add(params["itemId"])
             self.worker.emit("text.delta", {"text": params["delta"]})
         elif method in {"item/started", "item/completed"}:
-            item = params["item"]
+            item = params.get("item")
+            if not isinstance(item, dict) or not all(isinstance(item.get(k), str) for k in ("type", "id")):
+                return
             if item["type"] in {"commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall",
                                 "webSearch", "collabAgentToolCall", "imageView", "imageGeneration"}:
                 if method == "item/started":
                     metrics.tool_start(item["id"], item["type"])
                 else:
-                    failed = item.get("status") in {"failed", "declined"} or bool(item.get("exitCode"))
+                    failed = item.get("status") in ("failed", "declined") or bool(item.get("exitCode"))
                     metrics.tool_end(item["id"], "failed" if failed else "completed")
             if item["type"] == "userMessage":
                 return
             if item["type"] != "agentMessage":
                 self.worker.emit("tool", {"status": method.split("/")[1], "item": item})
-            elif method == "item/completed":
+            elif method == "item/completed" and isinstance(item.get("text"), str):
                 phase = item.get("phase")
                 if phase == "final_answer":
                     self.final_answer = item["text"]
@@ -153,7 +139,7 @@ class CodexAgent(Agent):
                     self.worker.emit("text.delta", {"text": item["text"]})
         elif method == "error":
             metrics.errors.add(codex_error(params.get("error")))
-            self.worker.emit("agent.error", {"message": params.get("error", {}).get("message")})
+            self.worker.emit("agent.error", {"message": "Provider reported an error"})
 
     async def handle_request(self, request_id, method, params):
         try:
@@ -167,7 +153,13 @@ class CodexAgent(Agent):
                 reply = await self.worker.ask("approval", {"tool": "permissions", "input": params})
                 result = {"permissions": params["permissions"] if reply["allow"] else {}, "scope": "turn"}
             elif method == "item/tool/requestUserInput":
-                reply = await self.worker.ask("question", {"questions": params["questions"]})
+                questions = params.get("questions")
+                if not isinstance(questions, list) or not questions or any(
+                    not isinstance(q, dict) or not isinstance(q.get("id"), str) for q in questions
+                ):
+                    await self.rpc.write({"id": request_id, "error": {"code": -32602, "message": "Invalid questions"}})
+                    return
+                reply = await self.worker.ask("question", {"questions": questions})
                 result = {"answers": {key: {"answers": values} for key, values in reply["answers"].items()}}
             else:
                 await self.rpc.write({"id": request_id, "error": {"code": -32601, "message": "Unsupported worker request"}})

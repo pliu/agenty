@@ -3,7 +3,6 @@ import { clearRetry, pruneRetries } from "./submissions.js";
 export const state = {
   sessions: [],
   selected: "",
-  connection: null,
   connected: false,
   turn: null,
   sending: new Set(),
@@ -59,7 +58,7 @@ export function sessionCost(session) {
   return "Est. " + value + (session.cost_partial ? " (partial)" : "");
 }
 
-const failures = {
+export const failures = {
   authentication: "Authentication failed.", billing: "Billing error.", rate_limit: "Rate limit reached.",
   timeout: "The agent timed out.", transport: "Connection lost.", server: "Provider error.",
   process: "The agent process stopped.", request: "The provider rejected the request.",
@@ -69,4 +68,10 @@ export function terminalNotice({ status, failure }) {
   if (status === "completed") return "_No final answer._";
   if (status === "interrupted" || status === "cancelled") return "_Turn interrupted._";
   return "_Turn failed." + (Object.hasOwn(failures, failure) ? " " + failures[failure] : "") + "_";
+}
+
+export function questionAnswers(choices, value) {
+  const checked = choices.filter(choice => choice.checked).map(choice => choice.value);
+  if (!value) return checked;
+  return choices[0]?.type === "checkbox" ? [...checked, value] : [value];
 }

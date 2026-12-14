@@ -1,0 +1,57 @@
+name: Agenty checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-bookworm
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U postgres" --health-interval 3s --health-retries 10
+    defaults:
+      run:
+        working-directory: agenty/orchestrator
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agenty/orchestrator/go.mod
+          cache-dependency-path: agenty/orchestrator/go.sum
+      - name: Test controllers, API and persistence
+        env:
+          AGENTY_TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/postgres?sslmode=disable
+        run: |
+          go vet ./...
+          go test -race ./...
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --test internal/ui/ui.test.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Test worker
+        working-directory: agenty/worker
+        run: |
+          python -m pip install .
+          python -m unittest discover -s tests
+      - uses: azure/setup-helm@v4
+      - name: Check Helm releases
+        run: |
+          helm lint helm
+          helm template fixture helm > /dev/null
+          helm template fixture helm --set-string worker.claudeAPIKey=fixture > /dev/null

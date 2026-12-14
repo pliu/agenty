@@ -3,16 +3,13 @@ package runtime
 import (
 	"context"
 	"errors"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/provider"
 	"time"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 )
 
-// Provider describes an agent that this deployment knows how to provision.
-type Provider struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-}
+type Provider = provider.Info
 
 type WorkerPhase string
 
@@ -23,15 +20,18 @@ const (
 )
 
 type Worker struct {
-	ID           string
-	State        WorkerPhase
-	Reason       string
-	Address      string            // host:port, only valid when ready
-	FinalTurnID  int64             // worker-reported watermark on exit
-	Outcome      session.RunStatus // terminal result, if reported
-	UnreadySince time.Time
-	Deleting     bool
-	Exited       bool // terminal even if the runtime lost the process exit details
+	ID             string
+	State          WorkerPhase
+	Reason         string
+	Address        string // host:port, only valid when ready
+	Failure        session.FailureCode
+	ExitRecorded   bool
+	AdmittedTurnID int64
+	FinalTurnID    int64             // worker-reported watermark on exit
+	Outcome        session.RunStatus // terminal result, if reported
+	UnreadySince   time.Time
+	Deleting       bool
+	Exited         bool // terminal even if the runtime lost the process exit details
 }
 
 var (
@@ -40,13 +40,19 @@ var (
 )
 
 // OtherRun identifies a same-session pod whose lifetime must be checked.
-type OtherRun struct{ RunID, UID string }
+type OtherRun struct {
+	RunID, UID       string
+	Verified, Reader bool
+}
 
 func (*OtherRun) Error() string { return "worker belongs to another run" }
 
 // Rejected indicates a permanent provisioning error safe to display to the user.
 // Other provisioning errors are retried with backoff.
-type Rejected struct{ Reason string }
+type Rejected struct {
+	Failure session.FailureCode
+	Reason  string
+}
 
 func (e *Rejected) Error() string { return e.Reason }
 
@@ -77,7 +83,7 @@ type StoredDirectory struct {
 	Synced  func() bool
 }
 
-func (d StoredDirectory) Ready() bool           { return d.Synced() }
+func (d StoredDirectory) Ready() bool           { return d.Synced == nil || d.Synced() }
 func (d StoredDirectory) Providers() []Provider { return d.Catalog }
 func (d StoredDirectory) Endpoint(s session.Session) (string, error) {
 	if s.State != session.StateReady || s.Run.WorkerID == "" || s.Run.FinishedAt != "" {

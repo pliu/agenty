@@ -16,10 +16,6 @@ spec:
       app.kubernetes.io/instance: {{ $instance }}
   template:
     metadata:
-      {{- with .Values.imageID }}
-      annotations:
-        agenty.local/image-id: {{ . | quote }}
-      {{- end }}
       labels:
         app.kubernetes.io/instance: {{ $instance }}
     spec:
@@ -52,6 +48,12 @@ spec:
             - name: http
               containerPort: 8080
           env:
+            - name: CLAUDE_ENABLED
+              value: {{ (ne (trim .Values.worker.claudeAPIKey) "") | quote }}
+            - name: CODEX_ENABLED
+              value: {{ .Values.worker.codexEnabled | quote }}
+            - name: DB_MAX_OPEN_CONNS
+              value: {{ .Values.postgres.poolSize | quote }}
             - name: PGHOST
               value: {{ $name }}-postgres
             - name: PGDATABASE
@@ -92,10 +94,12 @@ spec:
               value: {{ .Values.worker.resources | toJson | quote }}
             - name: WORKER_IMAGE
               value: {{ .Values.worker.image | quote }}
+            {{- if (trim .Values.worker.claudeAPIKey) }}
             - name: CLAUDE_SECRET_NAME
               value: {{ $name }}-claude
             - name: CLAUDE_SECRET_KEY
               value: {{ $claudeKey }}
+            {{- end }}
             - name: CODEX_AUTH_PATH
               value: {{ .Values.worker.codexAuthPath | quote }}
             {{- end }}

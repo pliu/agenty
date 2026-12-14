@@ -14,14 +14,16 @@ import (
 )
 
 type controllerPool struct {
-	factory *kubernetes.Factory
-	timeout time.Duration
-	store   session.ControllerStore
-	verify  func(context.Context, int) error
-	client  *worker.Client
-	monitor *metrics.Metrics
-	current *[session.ShardCount]atomic.Pointer[controller.Queue]
-	slots   chan struct{}
+	lifetime      context.Context
+	subscriptions chan session.WorkSubscription
+	factory       *kubernetes.Factory
+	timeout       time.Duration
+	store         session.ControllerStore
+	verify        func(context.Context, int) error
+	client        *worker.Client
+	monitor       *metrics.Metrics
+	current       *[session.ShardCount]atomic.Pointer[controller.Queue]
+	slots         chan struct{}
 }
 
 // All resources in an assignment share a cancellation boundary. Never reuse
@@ -53,10 +55,19 @@ func (p controllerPool) serve(parent context.Context, shard int, synced func()) 
 	sessions := session.NewLifecycle(p.monitor.Instrument(scoped))
 	sessions.OnTransition = p.monitor.Transition
 	reconciler := controller.Reconciler{Sessions: sessions, Check: scoped.Check, Runtime: workers, StartupTimeout: p.timeout, Sender: p.client}
-	group.Go(func() { q.Run(ctx, reconciler, p.store.ActiveIDs) })
-	return p.store.ListenWork(ctx, shard, q.Enqueue, func(connected bool) {
-		if connected {
-			q.Rescan()
+	// Publish only after the fence and informer are ready. The listener
+	// schedules the initial scan once LISTEN has succeeded.
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case p.subscriptions <- session.WorkSubscription{Shard: shard, Target: q}:
+	}
+	defer func() {
+		select {
+		case p.subscriptions <- session.WorkSubscription{Shard: shard}:
+		case <-p.lifetime.Done():
 		}
-	})
+	}()
+	q.Run(ctx, reconciler, p.store.ActiveIDs)
+	return ctx.Err()
 }

@@ -1,55 +1,59 @@
 import * as api from "./api.js";
-import { listen, watchSessions } from "./streams.js";
+import { conversation, watchSessions } from "./streams.js";
 import { state, currentSession, providerName, firstTitle, updateSessions } from "./state.js";
 import {
   clearTranscript, element, renderMessage, renderProviders, renderRequest,
   renderSessions, renderTranscript, showError, updateControls,
 } from "./render.js";
 
+const stream = conversation({
+  onSnapshot(snapshot) {
+    clearTranscript();
+    state.turn = snapshot.messages.find(item => item.status === "running")?.turn_id ?? null;
+    renderTranscript(snapshot.messages);
+    for (const item of snapshot.requests) if (item.status === "pending") renderRequest(item, respond);
+  },
+  onEvent: acceptEvent,
+  onClose() {
+    state.turn = null;
+    element("requests").replaceChildren();
+  },
+  onConnection(online) {
+    state.connected = online;
+    if (online && element("error").textContent === "Connecting to worker…") showError();
+    updateControls();
+  },
+  onError() { showError("Connecting to worker…"); },
+});
+
 function syncSelection() {
   renderSessions();
   const session = currentSession();
   if (!session && !state.drafts.has(state.selected)) element("prompt").value = "";
-  if (!session || (session.mode !== "one-shot" && session.state === "stopped")) {
-    clearTranscript();
-    state.turn = null;
-  }
-  if (state.connection && (session?.state !== "ready" || state.connection.runID !== session.run?.id)) {
-    state.connection.abort();
-    state.connection = undefined;
-    state.connected = false;
-    state.turn = null;
-    element("requests").replaceChildren();
-    updateControls();
-  }
-  if (session?.state === "ready" && !state.connection) {
-    const controller = new AbortController();
-    controller.runID = session.run?.id;
-    state.connection = controller;
-    listen(session.id, controller.signal, {
-      onSnapshot(snapshot) {
-        clearTranscript();
-        state.turn = snapshot.messages.find(item => item.status === "running")?.turn_id ?? null;
-        renderTranscript(snapshot.messages);
-        for (const item of snapshot.requests) if (item.status === "pending") renderRequest(item, respond);
-      },
-      onEvent: acceptEvent,
-      onConnection(online) {
-        state.connected = online;
-        if (online && element("error").textContent === "Connecting to worker…") showError();
-        updateControls();
-      },
-      onError() { showError("Connecting to worker…"); },
-    });
-  }
+  if (!session) clearTranscript();
+  stream.select(session);
 }
+
+element("history").onclick = async () => {
+  const session = currentSession();
+  const button = element("history");
+  button.disabled = true;
+  button.textContent = "Loading…";
+  showError();
+  try {
+    await stream.history(session);
+  } catch (error) {
+    showError("Could not load history. " + error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = "View history";
+  }
+};
 
 function selectSession() {
   const id = location.hash.slice(1);
   if (state.selected !== id) {
-    state.connection?.abort();
-    state.connection = undefined;
-    state.connected = false;
+    stream.close();
     state.selected = id;
     element("prompt").value = state.drafts.get(id) || "";
     state.turn = null;
@@ -59,15 +63,8 @@ function selectSession() {
   syncSelection();
 }
 
-async function loadCompletedMessage(turnID, controller) {
-  try {
-    const snapshot = await api.snapshot(state.selected, controller.signal);
-    if (state.connection === controller) {
-      renderTranscript(snapshot.messages.filter(message => message.turn_id === turnID && message.role === "assistant"));
-    }
-  } catch (error) {
-    if (state.connection === controller) showError(error.message);
-  }
+function chooseNew() {
+  return window.confirm("An identical request has no confirmed receipt. OK sends a new request and may repeat the work. Cancel retries the original safely.");
 }
 
 async function respond(form, id, body) {
@@ -92,15 +89,14 @@ function acceptEvent(event, data) {
       renderMessage({ id: id + ":user", role: "user", text: data.text });
       break;
     case "turn.completed": {
-      if (data.status === "completed" && data.result === undefined && state.connection) {
-        loadCompletedMessage(id, state.connection);
-      } else {
-        renderTranscript([{ id: id + ":assistant", turn_id: id, role: "assistant",
-          status: data.status, text: data.result, failure: data.failure }]);
-      }
+      renderTranscript([{ id: id + ":assistant", turn_id: id, role: "assistant",
+        status: data.status, text: data.result, failure: data.failure }]);
       if (state.turn === id) state.turn = null;
       break;
     }
+    case "agent.error":
+      showError(data.message || "Provider error");
+      break;
     case "input.requested":
       renderRequest(data, respond);
       break;
@@ -118,7 +114,7 @@ element("create").onsubmit = async event => {
   try {
     const session = await api.create({
       provider: element("provider").value, model: element("model").value,
-    });
+    }, chooseNew);
     location.hash = session.id;
   } catch (error) {
     showError(error.message);
@@ -142,7 +138,7 @@ element("compose").onsubmit = async event => {
   state.sending.add(id);
   updateControls();
   try {
-    await api.submit(session, text);
+    await api.submit(session, text, chooseNew);
     if (state.drafts.get(id)?.trim() === text) state.drafts.delete(id);
     if (state.selected === id && prompt.value.trim() === text) {
       prompt.value = "";
@@ -201,7 +197,15 @@ watchSessions((kind, data) => {
   syncSelection();
 }, online => { element("connection-status").hidden = online; });
 
-api.providers().then(providers => {
-  state.providers = new Map(providers.map(({ id, name }) => [id, name]));
-  renderProviders();
-}).catch(error => showError("Unable to load providers. " + error.message));
+async function loadProviders(delay = 1000) {
+  try {
+    const providers = await api.providers();
+    state.providers = new Map(providers.map(({ id, name }) => [id, name]));
+    if (element("error").textContent.startsWith("Unable to load providers.")) showError();
+    renderProviders();
+  } catch (error) {
+    showError("Unable to load providers. " + error.message);
+    setTimeout(() => loadProviders(Math.min(15000, delay * 2)), delay);
+  }
+}
+loadProviders();

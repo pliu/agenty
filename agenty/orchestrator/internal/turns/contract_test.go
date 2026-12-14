@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime/kubernetes"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/provider"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/worker"
 )
@@ -18,11 +18,14 @@ func TestWorkerContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	var wire struct {
+		Protocol       json.RawMessage
 		MaxPromptBytes int `json:"max_prompt_bytes"`
 		MaxKeyBytes    int `json:"max_key_bytes"`
 		MaxTitleRunes  int `json:"max_title_runes"`
 		Policies       []struct{ Mode, Policy, Expected string }
 		Providers      []string
+		Tools, Errors  []string
+		TerminalCode   string `json:"terminal_code"`
 		Outcomes       []session.RunStatus
 		Report         Report
 	}
@@ -44,8 +47,11 @@ func TestWorkerContract(t *testing.T) {
 			t.Fatal(tc, opt, err)
 		}
 	}
+	if !slices.Equal(wire.Tools, Tools) || !slices.Equal(wire.Errors, Errors) || wire.TerminalCode != "turn_ended" {
+		t.Fatal("worker vocabulary drift")
+	}
 	var providers []string
-	for _, p := range kubernetes.Providers() {
+	for _, p := range provider.Catalog(true, true) {
 		providers = append(providers, p.ID)
 	}
 	slices.Sort(providers)

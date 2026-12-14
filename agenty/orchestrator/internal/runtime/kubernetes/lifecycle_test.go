@@ -39,7 +39,7 @@ func TestOneShotReusesClaimAndDeletesItOnlyWithSession(t *testing.T) {
 	}
 	clientHTTP := worker.New()
 	defer clientHTTP.Transport.CloseIdleConnections()
-	reconciler := controller.Reconciler{Check: testOwnership, Sessions: s.Lifecycle, Runtime: app, Sender: clientHTTP}
+	reconciler := controller.Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(db), Runtime: app, Sender: clientHTTP}
 
 	sess, err := s.Create(ctx, session.Options{Provider: "codex", Mode: session.ModeOneShot}, "")
 	if err != nil || sess.State != session.StateStopped {
@@ -156,7 +156,7 @@ func TestRestartRejectsLostOrReplacedClaim(t *testing.T) {
 	}
 	clientHTTP := worker.New()
 	defer clientHTTP.Transport.CloseIdleConnections()
-	reconciler := controller.Reconciler{Check: testOwnership, Sessions: s.Lifecycle, Runtime: app, Sender: clientHTTP}
+	reconciler := controller.Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(db), Runtime: app, Sender: clientHTTP}
 	sess, err := s.Create(ctx, session.Options{Provider: "claude", Mode: session.ModeInteractive}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -329,14 +329,14 @@ func TestInteractiveWorkerExitObservations(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			tc.pod.ObjectMeta = metav1.ObjectMeta{Name: podName(s.ID), Namespace: "agenty", Labels: map[string]string{managedLabel: s.ID, runLabel: s.Run.ID}, UID: "worker-1"}
+			tc.pod.ObjectMeta = metav1.ObjectMeta{Annotations: map[string]string{resourceKey: s.ResourceKey}, Name: podName(s.ID), Namespace: "agenty", Labels: map[string]string{managedLabel: s.ID, runLabel: s.Run.ID}, UID: "worker-1"}
 			client := fake.NewSimpleClientset(&tc.pod).CoreV1()
 			workers := &Runtime{
 				config:   Config{Namespace: "agenty"},
 				pods:     client.Pods("agenty"),
 				informer: cache.NewSharedIndexInformer(&cache.ListWatch{}, &core.Pod{}, 0, cache.Indexers{}),
 			}
-			r := controller.Reconciler{Check: testOwnership, Sessions: service.Lifecycle, Runtime: workers}
+			r := controller.Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(db), Runtime: workers}
 			if err := r.Reconcile(ctx, s); err != nil {
 				t.Fatal(err)
 			}
@@ -354,7 +354,7 @@ type runHistory struct {
 	saved session.Session
 }
 
-func (h *runHistory) FinishedWorker(_ context.Context, _, run, uid string) (bool, error) {
+func (h *runHistory) FinishedWorker(_ context.Context, _, run, uid string, _ bool) (bool, error) {
 	for _, r := range h.runs {
 		if r.ID == run && r.WorkerID == uid && r.FinishedAt != "" {
 			return true, nil
@@ -421,3 +421,54 @@ func TestRunIdentityAndObsoleteCleanup(t *testing.T) {
 }
 
 func testOwnership(ctx context.Context, _ string) error { return ctx.Err() }
+
+func TestLateCreationCleanup(t *testing.T) {
+	for _, state := range []string{session.StateStopped, session.StateCleanup} {
+		for _, owned := range []bool{true, false} {
+			s := session.Session{ID: "s", ResourceKey: "unique", State: state, Provider: "codex", Run: session.Run{ID: "r"}}
+			client := fake.NewSimpleClientset().CoreV1()
+			rt := &Runtime{config: Config{Namespace: "test"}, claims: client.PersistentVolumeClaims("test"), pods: client.Pods("test")}
+			r := controller.Reconciler{Check: testOwnership, Runtime: rt}
+			ctx := t.Context()
+			pod, err := rt.workerPod(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			claim := rt.workerClaim(s)
+			pod.UID, claim.UID = "late", "late-claim"
+			if !owned {
+				pod.Annotations = nil
+				claim.Annotations = nil
+			}
+			if _, err = rt.pods.Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = rt.claims.Create(ctx, claim, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err = r.Reconcile(ctx, s); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err = rt.pods.Get(ctx, pod.Name, metav1.GetOptions{}); apierrors.IsNotFound(err) != owned {
+				t.Fatal("late pod", state, owned, err)
+			}
+			if _, err = rt.claims.Get(ctx, claim.Name, metav1.GetOptions{}); apierrors.IsNotFound(err) != (owned && state == session.StateCleanup) {
+				t.Fatal("late claim", state, owned, err)
+			}
+		}
+	}
+}
+
+func TestHistoryPodHasNoAgentOrCredentials(t *testing.T) {
+	s := session.Session{ID: "s", Provider: "claude", Run: session.Run{ID: "view"}, Reader: session.Reader{ID: "view"}}
+	pod, err := (&Runtime{}).workerPod(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := pod.Spec.Containers[0]
+	if !c.VolumeMounts[0].ReadOnly || !pod.Spec.Volumes[0].PersistentVolumeClaim.ReadOnly || len(pod.Spec.Volumes) != 1 || len(pod.Spec.InitContainers) != 0 || len(c.Env) != 2 || *pod.Spec.AutomountServiceAccountToken || *pod.Spec.ActiveDeadlineSeconds != 90 || c.Command[3] != "agenty_worker.reader" {
+		t.Fatal(pod.Spec)
+	}
+}

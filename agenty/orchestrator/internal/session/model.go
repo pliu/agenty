@@ -13,6 +13,7 @@ const (
 	StateStopping   = "stopping"
 	StateStopped    = "stopped"
 	StateDeleting   = "deleting"
+	StateCleanup    = "cleanup" // controller-only tombstone
 
 	DesiredRunning = "running"
 	DesiredStopped = "stopped"
@@ -38,7 +39,19 @@ type Options struct {
 	Title    string `json:"title"`
 }
 
+// Reader is a short-lived, credential-free mount of a stopped session.
+// It never changes the identity or result of the last agent run.
+type Reader struct {
+	ID, WorkerID, Address, Until string
+}
+
 type Session struct {
+	Reader Reader `json:"-"`
+
+	InitialTitle string      `json:"-"`
+	ResourceKey  string      `json:"-"`
+	Failure      FailureCode `json:"-"`
+
 	EstimatedCostUSD *float64 `json:"estimated_cost_usd"`
 	CostPartial      bool     `json:"cost_partial"`
 	ID               string   `json:"id"`
@@ -60,6 +73,10 @@ type Session struct {
 
 // A run owns one worker lifetime. Its turns and responses live on the worker volume.
 type Run struct {
+	MissingEvidence bool   `json:"-"`
+	ReadyAt         string `json:"-"`
+	ExitRecorded    bool   `json:"-"`
+
 	ID          string    `json:"id"`
 	Status      RunStatus `json:"status"`
 	StartedAt   string    `json:"started_at"`

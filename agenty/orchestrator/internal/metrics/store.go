@@ -96,11 +96,30 @@ func (s measuredStore) Population(ctx context.Context) (result []session.Populat
 }
 
 func (s measuredLifecycle) WithDispatch(ctx context.Context, expected session.Session, send func(context.Context) (int64, error)) (turn int64, err error) {
-	defer s.observe("dispatch", time.Now(), &err)
-	return s.lifecycle.WithDispatch(ctx, expected, send)
+	start := time.Now()
+	var network time.Duration
+	var workerErr error
+	turn, err = s.lifecycle.WithDispatch(ctx, expected, func(call context.Context) (int64, error) {
+		sent := time.Now()
+		id, e := send(call)
+		network = time.Since(sent)
+		workerErr = e
+		return id, e
+	})
+	storageErr := err
+	if workerErr != nil {
+		storageErr = nil
+	}
+	s.observe("dispatch", start.Add(network), &storageErr)
+	return
 }
 
-func (s measuredLifecycle) FinishedWorker(ctx context.Context, id, runID, uid string) (ok bool, err error) {
+func (s measuredLifecycle) FinishedWorker(ctx context.Context, id, runID, uid string, verified bool) (ok bool, err error) {
 	defer s.observe("finished_worker", time.Now(), &err)
-	return s.lifecycle.FinishedWorker(ctx, id, runID, uid)
+	return s.lifecycle.FinishedWorker(ctx, id, runID, uid, verified)
+}
+
+func (s measuredStore) UpdateTitle(ctx context.Context, id, title string, onlyIfEmpty bool) (result session.Session, err error) {
+	defer s.observe("update_title", time.Now(), &err)
+	return s.raw.UpdateTitle(ctx, id, title, onlyIfEmpty)
 }

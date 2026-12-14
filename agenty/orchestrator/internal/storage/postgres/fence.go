@@ -99,5 +99,15 @@ func (s *Store) WithDispatch(ctx context.Context, expected session.Session, send
 	if err != nil {
 		return 0, err
 	}
-	return send(ctx)
+	turn, err := send(ctx)
+	if err != nil || turn <= 0 {
+		return 0, err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE runs SET turn_id=$1,pending='',status=$2 WHERE id=$3`, turn, session.RunRunning, expected.Run.ID); err != nil {
+		return 0, err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE sessions SET revision=revision+1 WHERE id=$1", expected.ID); err != nil {
+		return 0, err
+	}
+	return turn, s.commitChange(ctx, tx, expected.ID, true)
 }

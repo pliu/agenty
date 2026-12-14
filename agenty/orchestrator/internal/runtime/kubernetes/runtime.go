@@ -121,10 +121,14 @@ func (a *Runtime) Refresh(ctx context.Context, sess session.Session) (*runtime.W
 	if pod.Labels[managedLabel] != sess.ID {
 		return nil, runtime.ErrForeignWorker
 	}
+	verified := sess.ResourceKey != "" && pod.Annotations[resourceKey] == sess.ResourceKey
 	if run := podRun(pod); run == "" || run != sess.Run.ID {
-		return nil, &runtime.OtherRun{RunID: run, UID: string(pod.UID)}
+		return nil, &runtime.OtherRun{RunID: run, UID: string(pod.UID), Verified: verified, Reader: pod.Labels[readerLabel] == "true"}
 	}
-	if sess.Run.WorkerID != "" && !matchingPod(pod, sess) {
+	if (sess.Reader.ID != "" && sess.Reader.ID == sess.Run.ID) != (pod.Labels[readerLabel] == "true") {
+		return nil, runtime.ErrIdentity
+	}
+	if (sess.Run.WorkerID != "" && !matchingPod(pod, sess)) || (sess.Run.WorkerID == "" && sess.ResourceKey != "" && !verified) {
 		return nil, runtime.ErrIdentity
 	}
 	return a.describeWorker(ctx, sess, pod), nil
@@ -132,13 +136,9 @@ func (a *Runtime) Refresh(ctx context.Context, sess session.Session) (*runtime.W
 
 func (a *Runtime) describeWorker(ctx context.Context, s session.Session, pod *core.Pod) *runtime.Worker {
 	w := describe(pod)
-	for _, p := range providers {
-		if p.ID == s.Provider && p.diagnose != nil {
-			if reason := p.diagnose(ctx, a.events, pod); reason != "" {
-				w.State = runtime.Failed
-				w.Reason = reason
-			}
-			break
+	if diagnose := providers[s.Provider].diagnose; diagnose != nil {
+		if reason := diagnose(ctx, a.events, pod); reason != "" {
+			w.State, w.Reason, w.Failure = runtime.Failed, reason, session.Credentials
 		}
 	}
 	return w
@@ -166,7 +166,7 @@ func (a *Runtime) Ensure(ctx context.Context, sess session.Session) (*runtime.Wo
 		return nil, nil
 	}
 	if apierrors.IsForbidden(err) || apierrors.IsInvalid(err) {
-		return nil, &runtime.Rejected{Reason: "Kubernetes rejected the worker pod"}
+		return nil, &runtime.Rejected{Failure: session.Rejected, Reason: "Kubernetes rejected the worker pod"}
 	}
 	if err != nil {
 		return nil, err
@@ -191,6 +191,16 @@ func describe(pod *core.Pod) *runtime.Worker {
 	// Permanent setup failures need operator action. A previously running
 	// worker can also be evicted without an exit code.
 	worker.Exited = pod.Status.Phase == core.PodSucceeded || pod.Status.Phase == core.PodFailed && !setupFailed(pod)
+	switch {
+	case setupFailed(pod):
+		worker.Failure = session.Credentials
+	case worker.Exited:
+		worker.Failure = session.Exited
+	case reason == "ImagePullBackOff" || reason == "ErrImagePull":
+		worker.Failure = session.ImagePull
+	case reason == "Unschedulable":
+		worker.Failure = session.Scheduling
+	}
 	if state == runtime.Ready {
 		worker.Address = net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(workerPort))
 	}
@@ -202,11 +212,16 @@ func describe(pod *core.Pod) *runtime.Worker {
 	for _, status := range pod.Status.ContainerStatuses {
 		if exit := status.State.Terminated; status.Name == "worker" && exit != nil {
 			worker.Outcome = session.RunInterrupted
-			if exit.ExitCode == 0 {
-				outcome, watermark, _ := strings.Cut(exit.Message, "\n")
-				if id, err := strconv.ParseInt(watermark, 10, 64); err == nil && id > 0 {
-					worker.FinalTurnID = id
+			outcome, fields, hasWatermark := strings.Cut(exit.Message, "\n")
+			watermark, admitted, _ := strings.Cut(fields, "\n")
+			if id, err := strconv.ParseInt(watermark, 10, 64); hasWatermark && err == nil && id >= 0 {
+				worker.ExitRecorded = true
+				worker.FinalTurnID = id
+				if turn, err := strconv.ParseInt(admitted, 10, 64); err == nil && turn > 0 && turn == id {
+					worker.AdmittedTurnID = turn
 				}
+			}
+			if exit.ExitCode == 0 || outcome == string(session.RunStartupFailed) {
 				switch session.RunStatus(outcome) {
 				case session.RunCompleted, session.RunFailed, session.RunIdle, session.RunStartupFailed:
 					worker.Outcome = session.RunStatus(outcome)

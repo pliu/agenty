@@ -29,6 +29,9 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         fixture = Path(__file__).resolve().parents[2] / "contracts" / "worker.json"
         contract = json.loads(fixture.read_text())
         self.assertEqual(sorted(PROVIDERS), contract["providers"])
+        from agenty_worker.metrics import ERRORS, _TOOLS
+        self.assertEqual(sorted(set(_TOOLS.values()) | {"other"}), contract["tools"])
+        self.assertEqual(sorted(set(ERRORS) | {"other"}), contract["errors"])
         worker = self.worker(model="gpt-6.2-sol")
         with patch("agenty_worker.metrics.time") as clock:
             clock.monotonic.return_value = 0

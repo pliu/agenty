@@ -48,3 +48,5 @@ __pycache__/
 .venv/
 /agenty/worker/build/
 /agenty/worker/src/*.egg-info/
+
+/agenty/.images/

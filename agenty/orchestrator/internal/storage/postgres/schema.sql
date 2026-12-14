@@ -57,3 +57,22 @@ CREATE TABLE IF NOT EXISTS shard_fences (
     token text NOT NULL
 );
 INSERT INTO shard_fences SELECT generate_series(0,@shard_count@-1), '' ON CONFLICT DO NOTHING;
+
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS initial_title text;
+UPDATE sessions SET initial_title=title WHERE initial_title IS NULL;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS resource_key text NOT NULL DEFAULT '';
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS ready_at text NOT NULL DEFAULT '';
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS exit_recorded boolean NOT NULL DEFAULT false;
+
+-- No prompts or session metadata. Keep creation identities briefly so the
+-- next shard owner can clean up Kubernetes creates which outlive Delete.
+CREATE TABLE IF NOT EXISTS resource_cleanup (
+    id text PRIMARY KEY, shard_id smallint NOT NULL, resource_key text NOT NULL,
+    run_id text NOT NULL, pod_uid text NOT NULL, claim_uid text NOT NULL,
+    expires_at timestamptz NOT NULL DEFAULT now()+interval '10 minutes'
+);
+ALTER TABLE sessions
+    ADD COLUMN IF NOT EXISTS reader_id text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS reader_uid text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS reader_address text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS reader_until text NOT NULL DEFAULT '';

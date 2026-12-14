@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { create, submit, action } from "./api.js";
-import { state, currentSession, updateSessions, sessionCost, terminalNotice, firstTitle } from "./state.js";
+import { state, currentSession, updateSessions, sessionCost, terminalNotice, firstTitle, failures, questionAnswers } from "./state.js";
 import { submissions, submissionFor } from "./submissions.js";
 import { listen } from "./streams.js";
 
@@ -163,4 +163,99 @@ test("a terminal receipt keeps the draft and allows an intentional new send", as
   assert.equal(keys[0], keys[1]);
   await submit(session, "task");
   assert.notEqual(keys[1], keys[2]);
+});
+
+test("intervening requests do not abandon ambiguous receipts", async t => {
+  const keys = [];
+  t.mock.method(globalThis, "fetch", async (_, opts) => {
+    keys.push(opts.headers["Idempotency-Key"]);
+    if (keys.length % 3 === 1) throw Error("lost response");
+    return Response.json({ id: "ok" });
+  });
+  for (const send of [
+    model => create({ provider: "codex", model }),
+    text => submit({ id: "interactive", mode: "interactive" }, text),
+    text => submit({ id: "job", mode: "one-shot" }, text),
+  ]) {
+    await assert.rejects(send("A"));
+    await send("B");
+    await send("A");
+    assert.equal(keys.at(-1), keys.at(-3));
+    assert.notEqual(keys.at(-1), keys.at(-2));
+  }
+  const chat = {id: "abandon", mode: "interactive"};
+  await assert.rejects(submit(chat, "A"));
+  await submit(chat, "A", () => true);
+  assert.notEqual(keys.at(-1), keys.at(-2));
+});
+
+test("a missed large final answer retries the snapshot before advancing the cursor", async t => {
+  const abort = new AbortController();
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async path => {
+    if (path.endsWith("/events")) {
+      return new Response('event: turn.completed\nid: 8\ndata: {"status":"completed","turn_id":2}\n\n');
+    }
+    if (++reads === 2) return new Response("busy", {status: 503});
+    return Response.json({ through_event_id: reads === 1 ? 7 : 8 });
+  });
+  await listen("s", abort.signal, {
+    onSnapshot(data) { if (data.through_event_id === 8) abort.abort(); },
+    onConnection() {}, onEvent: assert.fail, onError(error) { assert.equal(error.status, 503); },
+  });
+  assert.equal(reads, 3);
+});
+
+test("a closed list stream is replaced while a connecting stream is left alone", async t => {
+  const { watchSessions } = await import("./streams.js");
+  const instances = [];
+  globalThis.EventSource = class {
+    static CLOSED = 2;
+    constructor() { instances.push(this); }
+    addEventListener(kind, fn) { this[kind] = fn; }
+    close() {}
+  };
+  t.after(() => { delete globalThis.EventSource; });
+  const scheduled = [];
+  t.mock.method(globalThis, "setTimeout", callback => scheduled.push(callback));
+  const updates = [];
+  const listener = watchSessions(kind => updates.push(kind), () => {});
+  instances[0].readyState = 0;
+  instances[0].onerror();
+  assert.equal(scheduled.length, 0);
+  instances[0].readyState = 2;
+  instances[0].onerror();
+  instances[0].onerror();
+  assert.equal(scheduled.length, 1);
+  scheduled[0]();
+  instances[1].snapshot({ data: "[]" });
+  listener.close();
+  instances[1].onerror();
+  assert.deepEqual(updates, ["snapshot"]);
+  assert.equal(scheduled.length, 1);
+});
+
+test("checkbox answers keep additions and radio answers allow overrides", () => {
+  const choices = [{ type: "checkbox", value: "one", checked: true }];
+  assert.deepEqual(questionAnswers(choices, "two"), ["one", "two"]);
+  choices[0].type = "radio";
+  assert.deepEqual(questionAnswers(choices, "two"), ["two"]);
+  assert.deepEqual(questionAnswers(choices, ""), ["one"]);
+});
+
+test("known failure categories and terminal receipts follow the worker contract", () => {
+  const fixture = new URL("../../../contracts/worker.json", import.meta.url);
+  const contract = JSON.parse(readFileSync(fixture, "utf8"));
+  assert.deepEqual([...Object.keys(failures), "other"].sort(), contract.errors);
+  assert.equal(contract.terminal_code, "turn_ended");
+});
+
+test("interactive submissions target the run from the protocol fixture", async t => {
+  const fixture = new URL("../../../contracts/worker.json", import.meta.url);
+  const { protocol } = JSON.parse(readFileSync(fixture, "utf8"));
+  t.mock.method(globalThis, "fetch", async (_, options) => {
+    assert.equal(options.headers[protocol.run_header], protocol.interrupt.run_id);
+    return Response.json(protocol.receipt, { status: 202 });
+  });
+  await submit({id:"wire", mode:"interactive", run:{id:"run"}}, "hello");
 });

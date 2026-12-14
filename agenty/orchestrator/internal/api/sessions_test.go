@@ -26,7 +26,7 @@ func database(t *testing.T, dsn string) *postgres.Store {
 }
 
 type sessionLookup struct {
-	session.Store
+	session.SessionStore
 	sess session.Session
 }
 
@@ -126,7 +126,7 @@ func TestSessionEventsSnapshotUpdatesAndRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("session", `"status":"cancelled"`)
-	if err = app.Sessions.Remove(ctx, deleting); err != nil {
+	if err = session.NewLifecycle(database(t, dsn)).Remove(ctx, deleting); err != nil {
 		t.Fatal(err)
 	}
 	check("removed", sess.ID)
@@ -197,6 +197,9 @@ func TestEmbeddedUIAssets(t *testing.T) {
 	for _, path := range []string{"", "app.js", "state.js", "submissions.js", "api.js", "render.js", "streams.js", "style.css", "vendor/markdown-it-15.0.3.min.js"} {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest("GET", "/agenty/"+path, nil))
+		if response.Header().Get("Cache-Control") != "no-cache" {
+			t.Errorf("cacheable UI asset %q", path)
+		}
 		if response.Code != http.StatusOK || response.Body.Len() == 0 {
 			t.Errorf("asset %q returned %d with %d bytes", path, response.Code, response.Body.Len())
 		}

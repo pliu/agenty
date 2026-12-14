@@ -53,6 +53,7 @@ type Manager struct {
 	release, identity string
 	pod               meta.OwnerReference
 	seen              map[string]observed
+	pending           bool // preferred leases still held by another replica
 	paused            [session.ShardCount]time.Time
 }
 
@@ -137,6 +138,7 @@ func (m *Manager) renew(ctx context.Context) ([]int, error) {
 	if err := m.claim(ctx, records[member], member, "member"); err != nil {
 		return nil, err
 	}
+	m.pending = false
 	var owned []int
 	for i := range session.ShardCount {
 		eligible := make([]string, 0, len(members))
@@ -156,10 +158,12 @@ func (m *Manager) renew(ctx context.Context) ([]int, error) {
 		name := fmt.Sprintf("%s-shard-%02d", m.release, i)
 		old := records[name]
 		if old != nil && old.Spec.HolderIdentity != nil && *old.Spec.HolderIdentity != m.identity && now.Sub(seen[name].since) < ttl {
+			m.pending = true
 			continue
 		}
 		err := m.claim(ctx, old, name, "shard")
 		if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) || apierrors.IsNotFound(err) {
+			m.pending = true
 			continue
 		}
 		if err != nil {
@@ -199,8 +203,24 @@ func (m *Manager) run(ctx context.Context, serve Serve, ready func(bool), startu
 			}
 			continue
 		}
-		group.update(ctx, next, start.Add(2*heartbeat))
-		group.wait(ctx, tick.C, ready, func(shard int) {
+		deadline := start.Add(2 * heartbeat)
+		if m.pending || len(group.active) != len(next) || !group.synced(next) {
+			ready(false)
+		}
+		group.update(ctx, next, deadline)
+		if !time.Now().Before(deadline) {
+			ready(false)
+			group.stop()
+			continue
+		}
+		group.wait(ctx, tick.C, func(ok bool) {
+			for id, a := range group.active {
+				if a.synced.Load() {
+					m.paused[id] = time.Time{}
+				}
+			}
+			ready(ok && !m.pending && time.Now().Before(deadline))
+		}, func(shard int) {
 			m.paused[shard] = time.Now().Add(2 * ttl)
 		})
 	}

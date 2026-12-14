@@ -25,6 +25,7 @@ spec:
       containers:
         - name: postgres
           image: {{ .Values.postgres.image | quote }}
+          args: ["postgres", "-c", "max_connections={{ .Values.postgres.maxConnections | int }}"]
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:

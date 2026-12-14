@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"net"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/lib/pq"
@@ -32,8 +33,10 @@ func (s *Store) ListenUpdates(ctx context.Context, changed func(string), connect
 	return s.listen(ctx, updates, changed, connected, 30*time.Second)
 }
 
-func (s *Store) ListenWork(ctx context.Context, shard int, changed func(string), connected func(bool)) error {
-	return s.listen(ctx, work(shard), changed, connected, 30*time.Second)
+// ListenWork multiplexes the owned shard channels on one connection.
+// Only the pump consumer changes subscriptions or dispatches work.
+func (s *Store) ListenWork(ctx context.Context, subscriptions <-chan session.WorkSubscription, connected func(bool)) error {
+	return s.listenChannels(ctx, "", subscriptions, nil, connected, 30*time.Second)
 }
 
 // A blocked Listener.Ping holds pq's mutex, so even Close cannot interrupt
@@ -72,18 +75,49 @@ func (c *listenerSocket) Read(buf []byte) (int, error) {
 }
 
 func (s *Store) listen(parent context.Context, channel string, changed func(string), connected func(bool), interval time.Duration) error {
+	return s.listenChannels(parent, channel, nil, changed, connected, interval)
+}
+
+func (s *Store) listenChannels(parent context.Context, channel string, subscriptions <-chan session.WorkSubscription, changed func(string), connected func(bool), interval time.Duration) error {
 	ctx, cancel := context.WithCancel(parent)
+	var targets [session.ShardCount]session.WorkSubscription
+	if subscriptions != nil {
+		changed = func(id string) {
+			if t := targets[session.Shard(id)].Target; t != nil {
+				t.Enqueue(id)
+			}
+		}
+	}
+	// Listener callbacks and pump resyncs run on separate goroutines.
+	// A queued overflow must never resurrect a disconnected listener.
+	var mu sync.Mutex
+	online := false
+	initial := make(chan struct{})
+	resync := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if online && ctx.Err() == nil {
+			for _, sub := range targets {
+				if sub.Target != nil {
+					sub.Target.Rescan()
+				}
+			}
+			connected(true)
+		}
+	}
 	l := pq.NewDialListener(listenerDialer{ctx}, s.dsn, time.Second, 10*time.Second, func(event pq.ListenerEventType, _ error) {
-		if event == pq.ListenerEventDisconnected {
+		mu.Lock()
+		defer mu.Unlock()
+		online = event == pq.ListenerEventConnected || event == pq.ListenerEventReconnected
+		if event == pq.ListenerEventConnected {
+			close(initial)
+		}
+		if !online {
 			connected(false)
 		}
 	})
 	stop := context.AfterFunc(ctx, func() { l.Close() })
 	defer func() { cancel(); stop(); l.Close() }()
-	if err := l.Listen(channel + s.channelSuffix); err != nil {
-		return err
-	}
-	connected(true)
 	// Only this goroutine issues keepalives. Neither a slow application
 	// callback nor Ping can stop the separate notification pump.
 	events := make(chan string)
@@ -93,12 +127,51 @@ func (s *Store) listen(parent context.Context, channel string, changed func(stri
 		pump(ctx, l.Notify, events)
 	}()
 	defer func() { cancel(); <-done }()
+	// pq wakes Listen waiters just before publishing its first Connected
+	// callback. Wait for both before advertising the first subscription.
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-initial:
+	}
+	if subscriptions == nil {
+		if err := l.Listen(channel + s.channelSuffix); err != nil {
+			return err
+		}
+		resync()
+	}
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case sub, open := <-subscriptions:
+			if !open {
+				return nil
+			}
+			name := work(sub.Shard) + s.channelSuffix
+			previous := targets[sub.Shard].Target
+			if sub.Target == nil {
+				if previous != nil {
+					if err := l.Unlisten(name); err != nil {
+						return err
+					}
+				}
+			} else if previous == nil {
+				if err := l.Listen(name); err != nil {
+					return err
+				}
+			}
+			targets[sub.Shard] = sub
+			if sub.Target != nil {
+				mu.Lock()
+				if online {
+					sub.Target.Rescan()
+					connected(true)
+				}
+				mu.Unlock()
+			}
 		case <-tick.C:
 			_ = l.Ping()
 		case id, ok := <-events:
@@ -106,7 +179,7 @@ func (s *Store) listen(parent context.Context, channel string, changed func(stri
 				return ctx.Err()
 			}
 			if id == "" {
-				connected(true)
+				resync()
 			} else {
 				changed(id)
 			}
@@ -150,10 +223,13 @@ func pump(ctx context.Context, in <-chan *pq.Notification, out chan<- string) {
 	}
 }
 
-const active = "shard_id = $1 AND state = ANY($2)"
+const active = "shard_id = $1 AND (state = ANY($2) OR reader_id<>'')"
 
 func (s *Store) ActiveIDs(ctx context.Context, shard int) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id FROM sessions WHERE "+active, shard, pq.Array(session.ActiveStates()))
+	rows, err := s.db.QueryContext(ctx, `WITH expired AS (
+        DELETE FROM resource_cleanup WHERE shard_id=$1 AND expires_at<=now()
+    ) SELECT id FROM sessions WHERE `+active+`
+        UNION ALL SELECT id FROM resource_cleanup WHERE shard_id=$1 AND expires_at>now()`, shard, pq.Array(session.ActiveStates()))
 	if err != nil {
 		return nil, err
 	}

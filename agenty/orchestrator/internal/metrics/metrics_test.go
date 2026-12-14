@@ -15,7 +15,7 @@ import (
 	"github.com/pliu/agenty/agenty/orchestrator/internal/turns"
 )
 
-func setup(t *testing.T) (*Metrics, *session.Service, session.Store) {
+func setup(t *testing.T) (*Metrics, *testdb.Services, session.Store) {
 	t.Helper()
 	raw, err := postgres.Open(testdb.URL(t))
 	if err != nil {
@@ -24,8 +24,9 @@ func setup(t *testing.T) (*Metrics, *session.Service, session.Store) {
 	t.Cleanup(func() { raw.Close() })
 	m := New(func() int { return 3 })
 	store := m.Store(raw)
-	service := session.New(store)
-	service.OnTransition = m.Transition
+	service := testdb.Both(store)
+	service.Service.OnTransition = m.Transition
+	service.Lifecycle.OnTransition = m.Transition
 	return m, service, store
 }
 
@@ -97,6 +98,7 @@ func TestLifecycle(t *testing.T) {
 	}
 	refresh()
 	change(session.StateStarting, "ImagePullBackOff")
+	s.Failure = session.ImagePull
 	change(session.StateFailed, "Worker startup timed out")
 	scrape(t, handler, `agenty_worker_startup_failures_total{provider="claude",reason="image_pull"} 1`)
 }
@@ -219,7 +221,7 @@ func TestRecoveryTimerSurvivesControllerChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := New(func() int { return 0 })
-	replacement := session.New(store)
+	replacement := session.NewLifecycle(store)
 	replacement.OnTransition = b.Transition
 	s, err = replacement.Get(ctx, s.ID)
 	if err != nil {
@@ -235,5 +237,18 @@ func TestRecoveryTimerSurvivesControllerChange(t *testing.T) {
 	s, err = svc.Get(ctx, s.ID)
 	if err != nil || s.RecoveryStarted != "" {
 		t.Fatal(s, err)
+	}
+}
+
+func TestRoleSpecificCollectors(t *testing.T) {
+	for _, role := range []string{"api", "controller"} {
+		m := ForRole(role, func() int { return 1 })
+		h := m.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/healthz", nil))
+		body := scrape(t, h)
+		if strings.Contains(body, "agenty_reconcile_queue_depth") != (role == "controller") ||
+			strings.Contains(body, "agenty_http_requests_total") != (role == "api") {
+			t.Fatal(role)
+		}
 	}
 }

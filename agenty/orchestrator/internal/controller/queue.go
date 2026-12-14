@@ -46,7 +46,6 @@ func (a *Queue) Rescan() {
 func (a *Queue) Close() { a.queue.ShutDown() }
 
 func (a *Queue) Run(ctx context.Context, r Reconciler, scan func(context.Context, int) ([]string, error)) {
-	r.RetryAfter = a.queue.AddAfter
 	var group sync.WaitGroup
 	defer group.Wait()
 	defer a.Close()
@@ -109,11 +108,11 @@ func (a *Queue) process(ctx context.Context, r *Reconciler, id string) {
 	defer cancel()
 	_, live := a.live.LoadAndDelete(id)
 	sess, err := r.Sessions.Get(call, id)
-	if err == nil && sess.Active() {
-		err = r.reconcile(call, sess, live)
-		// Check deadlines and asynchronous volume deletion even without worker events.
-		if err == nil && (sess.State != session.StateReady || sess.Run.Pending != "") {
-			a.queue.AddAfter(id, 2*time.Second)
+	if err == nil {
+		var delay time.Duration
+		delay, err = r.Step(call, sess, live)
+		if err == nil && delay > 0 {
+			a.queue.AddAfter(id, delay)
 		}
 	}
 	failed := err != nil && !errors.Is(err, session.ErrNotFound) && ctx.Err() == nil

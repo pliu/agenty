@@ -40,19 +40,19 @@ export async function providers() {
   return (await request("/api/providers")).json();
 }
 
-export async function create({ provider, model }) {
+export async function create({ provider, model }, chooseNew) {
   const options = { provider, model, mode: "interactive", policy: "ask" };
-  const key = await retryKey("create", JSON.stringify(options));
+  const key = await retryKey("create", JSON.stringify(options), chooseNew);
   const session = await (await post(sessionsURL, options, key)).json();
-  clearRetry("create");
+  clearRetry("create", key);
   return session;
 }
 
-export async function submit(session, text) {
+export async function submit(session, text, chooseNew) {
   const oneShot = session.mode === "one-shot";
   return sendPrompt(session.id, text, key => post(
     sessionURL(session.id) + (oneShot ? "/runs" : "/messages"),
-    { text }, key, oneShot ? undefined : session.run?.id));
+    { text }, key, oneShot ? undefined : session.run?.id), chooseNew);
 }
 
 export function answer(id, requestID, response) {

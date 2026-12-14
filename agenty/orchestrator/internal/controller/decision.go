@@ -24,12 +24,34 @@ type decision struct {
 	reason  string
 }
 
-func startupExpired(s session.Session, now time.Time, timeout time.Duration) bool {
+func startupRemaining(s session.Session, now time.Time, timeout time.Duration) time.Duration {
 	if timeout <= 0 {
 		timeout = DefaultStartupTimeout
 	}
 	started, err := time.Parse(time.RFC3339Nano, s.Run.StartedAt)
-	return err == nil && now.Sub(started) >= timeout
+	if err != nil {
+		return timeout
+	}
+	return started.Add(timeout).Sub(now)
+}
+
+func startupExpired(s session.Session, now time.Time, timeout time.Duration) bool {
+	return startupRemaining(s, now, timeout) <= 0
+}
+
+func (d decision) needsLive(s session.Session, w runtime.Worker) bool {
+	return d.action == retireWorker || d.action == recoverWorker || d.action == recordWorker ||
+		d.action == waitForReady && s.Run.Address != "" || w.ID != s.Run.WorkerID
+}
+
+func (d decision) nextCheck(s session.Session, w runtime.Worker, now time.Time, timeout time.Duration) time.Duration {
+	if d.action == waitForReady {
+		return w.UnreadySince.Add(30 * time.Second).Sub(now)
+	}
+	if w.State == runtime.Starting && d.action == noChange {
+		return startupRemaining(s, now, timeout)
+	}
+	return 0
 }
 
 // decide is pure. Reconciliation verifies destructive decisions against the

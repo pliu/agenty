@@ -7,7 +7,25 @@ import sqlite3
 DELTA_BATCH_SIZE = 64
 
 
+def guarded(operation):
+    """A failed read or deferred flush is just as fatal as a failed append."""
+    def checked(self, *args, **kwargs):
+        try:
+            return operation(self, *args, **kwargs)
+        except Exception:
+            if self.on_failure:
+                self.on_failure()
+            raise
+    return checked
+
+
 class History:
+    on_failure = None
+
+    @guarded
+    def turn(self, turn_id):
+        return self.db.execute("SELECT id, prompt, status FROM turns WHERE id = ?", (turn_id,)).fetchone()
+
     def __init__(self, path):
         path = Path(path).expanduser()
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -62,12 +80,15 @@ class History:
     def last_turn_id(self):
         return self.db.execute("SELECT COALESCE(MAX(id), 0) FROM turns").fetchone()[0]
 
+    @guarded
     def turn_for_key(self, key):
         return self.db.execute("SELECT id, prompt, status FROM turns WHERE request_key = ?", (key,)).fetchone()
 
+    @guarded
     def turn_for_run(self, run_id):
         return self.db.execute("SELECT id, prompt FROM turns WHERE run_id = ? LIMIT 1", (run_id,)).fetchone()
 
+    @guarded
     def flush(self):
         if self._flush_timer is not None:
             self._flush_timer.cancel()
@@ -80,6 +101,7 @@ class History:
             self.db.execute("UPDATE stream SET event_id = ? WHERE id = 1", (self.event_id,))
         self._chunks.clear()
 
+    @guarded
     def record(self, event_id, kind, data, *, request_key=None):
         turn_id = data.get("turn_id")
         if kind == "text.delta" and turn_id is not None:
@@ -124,6 +146,7 @@ class History:
             self.db.execute("UPDATE stream SET event_id = ? WHERE id = 1", (event_id,))
         self.event_id = event_id
 
+    @guarded
     def snapshot(self):
         self.flush()
         messages = []
@@ -146,5 +169,7 @@ class History:
         return {"messages": messages, "requests": requests, "through_event_id": self.event_id}
 
     def close(self):
-        self.flush()
-        self.db.close()
+        try:
+            self.flush()
+        finally:
+            self.db.close()

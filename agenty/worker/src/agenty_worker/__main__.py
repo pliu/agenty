@@ -7,11 +7,12 @@ from aiohttp import web
 
 from .agents import PROVIDERS
 from .history import History
+from .metrics import Reporter
 from .server import create_app
 from .worker import Worker
 
 
-def main():
+def configure():
     provider = os.environ.get("AGENT_PROVIDER")
     token = os.environ.pop("WORKER_TOKEN", "")
     if provider not in PROVIDERS:
@@ -25,21 +26,35 @@ def main():
         workspace.mkdir(mode=0o700, exist_ok=True)
         os.chdir(workspace)
         PROVIDERS[provider].prepare_state(state_dir)
+    run_id = os.getenv("WORKER_RUN_ID", "")
+    pod_uid = os.getenv("WORKER_POD_UID")
     worker = Worker(
         provider, os.environ.get("AGENT_MODEL"), History(history_path),
         state_dir=state_dir, one_shot=os.environ.get("WORKER_MODE") == "one-shot",
-        policy=os.environ.get("WORKER_POLICY"), run_id=os.environ.get("WORKER_RUN_ID", ""),
+        reporter=Reporter(os.getenv("WORKER_METRICS_URL"), run_id, pod_uid),
+        policy=os.environ.get("WORKER_POLICY"), run_id=run_id,
     )
-    web.run_app(
-        create_app(worker, token), host="0.0.0.0", port=int(os.environ.get("WORKER_PORT", "8080")),
-        shutdown_timeout=3,
-    )
-    if worker.outcome is not None:
-        termination_log = Path("/dev/termination-log")
-        if termination_log.exists():
-            # A clean exit gives the controller independent evidence of
-            # the last turn, even if its final HTTP report never arrived.
-            termination_log.write_text(f"{worker.outcome}\n{worker.reports.previous_turn_id}")
+    return worker, token, pod_uid, int(os.environ.get("WORKER_PORT", "8080"))
+
+
+def termination_message(worker):
+    if worker is None:
+        return "startup_failed"
+    # The watermark spans the PVC. Only the third field proves admission
+    # by this process, including when the HTTP acknowledgement was lost.
+    watermark = max(worker.reports.previous_turn_id, worker.last_admitted)
+    return f"{worker.outcome or 'interrupted'}\n{watermark}\n{worker.last_admitted}"
+
+
+def main():
+    worker = None
+    try:
+        worker, token, pod_uid, port = configure()
+        web.run_app(create_app(worker, token, pod_uid=pod_uid), host="0.0.0.0", port=port, shutdown_timeout=3)
+    finally:
+        log = Path("/dev/termination-log")
+        if log.exists():
+            log.write_text(termination_message(worker))
 
 
 if __name__ == "__main__":

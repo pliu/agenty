@@ -4,15 +4,16 @@ See the [quick start](../README.md#quick-start) for credentials and installation
 
 ## Helm configuration
 
-The [chart](helm/) uses [these defaults](helm/values.yaml). When installing through Make, set `COORDINATOR_TAG` (default `dev`) and `COORDINATOR_NAMESPACE` (default `agenty`) to change the coordinator image tag and release namespace.
+The [chart](helm/) uses [these defaults](helm/values.yaml). When installing through Make, set `COORDINATOR_TAG` (default `dev`) and `COORDINATOR_NAMESPACE` (default `agenty`) to change the local build tag and release namespace. Make publishes a separate build tag derived from the image ID. For upgrades from a legacy `:dev` worker release it resolves the existing registry digest.
 
 | Helm value | Purpose |
 | --- | --- |
 | `api.replicas`, `controller.replicas` | Scale HTTP traffic and [sharded reconciliation](../docs/SCALING.md) independently. |
 | `image`, `worker.image` | Coordinator and [worker](../worker/README.md) image references. Make sets both to the images it publishes. |
 | `gateway.name`, `gateway.namespace`, `gateway.listener` | Gateway and listener for the public HTTPRoute. |
-| `worker.claudeAPIKey`, `worker.codexAuthPath` | Credential file contents supplied by Make and the node path to Codex `auth.json`, respectively. |
+| `worker.claudeAPIKey`, `worker.codexAuthPath` | Optional Claude credential and the node path to Codex `auth.json`. Leave the Claude key empty to omit the Secret and hide Claude. Set `worker.codexEnabled=false` to hide Codex. |
 | `storage.size`, `storage.existingClaim` | Size of the PostgreSQL claim or name of an existing PostgreSQL claim. |
+| `postgres.poolSize`, `postgres.maxConnections` | Per-process Go connection pool and PostgreSQL server limits. Budget one additional connection per listener. |
 | `postgres.image`, `postgres.existingSecret` | PostgreSQL image and optional Secret with a `password` key. Reuse the matching password with an existing volume. |
 | `worker.storageSize` | Size of each new session claim (default `1Gi`). |
 | `worker.startupTimeout` | Time allowed for worker startup (default `3m`). |
@@ -35,6 +36,8 @@ Use the same origin as the browser UI. A session's `state` describes the observe
 | `GET /api/sessions` | List session titles, modes, and statuses. |
 | `GET /api/sessions/events` | Subscribe to server-sent events. Each connection receives a `snapshot` followed by `session` updates and `removed` IDs. |
 | `POST /api/sessions/{id}/runs` | Submit `{"text":"..."}` to an idle one-shot session with an `Idempotency-Key` header. Returns HTTP 202 and the run after durable acceptance. |
+| `POST /api/sessions/{id}/history` | Request read-only history for a stopped session with a bound PVC. HTTP 202 returns the access deadline in `until`. |
+| `GET /api/sessions/{id}/messages` | Fetch a worker snapshot. After a history request, retry HTTP 503 using `Retry-After` while the reader starts. |
 | `GET /api/sessions/{id}/runs` | List run metadata and outcomes, newest first. |
 | `GET /api/sessions/{id}` | Get the session and its latest run. Wait for `ready` before sending interactive messages. |
 | `PATCH /api/sessions/{id}` | Update the session's title. |
@@ -60,4 +63,4 @@ curl -X POST "http://127.0.0.1:8080/api/sessions/$SESSION_ID/runs" \
   -d '{"text":"Summarize the workspace"}'
 ```
 
-After HTTP 202 the client can disconnect. See [one-shot dispatch](../docs/ARCHITECTURE.md#one-shot-dispatch) for how the controller handles worker delivery and interruption.
+After HTTP 202 the client can disconnect. When the session reaches `stopped`, request history and fetch the snapshot. Match the assistant message by `run_id` to retrieve the answer. Opening history does not start another agent turn. See [one-shot dispatch](../docs/ARCHITECTURE.md#one-shot-dispatch) for how the controller handles worker delivery and interruption.

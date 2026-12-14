@@ -23,7 +23,7 @@ The [Makefile](../Makefile) accepts these overrides. Use `make kind_config` to p
 | `REGISTRY_PORT` | `5001` | Sets the local registry port. Include it in image names. |
 | `CODEX_HOST_DIR` | `~/.codex` | Use an absolute path. Mounts the entire host directory at `/mnt/codex` on the worker node. Make creates the directory if missing. Set `CODEX_HOST_DIR=` to disable the mount. |
 
-The HTTP binding and host mount are fixed when kind creates the node. To change either, create another cluster with a free port or [recreate the original](#remove-a-cluster). This example creates a second cluster with an isolated profile.
+The HTTP binding and host mount are fixed when kind creates the node. Make checks the actual Codex mount before reuse and upgrades, including when the requested profile is disabled. A mismatch stops the command to avoid using the wrong account. To change either, create another cluster with a free port or [recreate the original](#remove-a-cluster). This example creates a second cluster with an isolated profile.
 
 ```sh
 make kind_create CLUSTER_NAME=playground HTTP_PORT=8081 CODEX_HOST_DIR="$HOME/.codex-kind"

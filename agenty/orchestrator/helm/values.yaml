@@ -6,6 +6,7 @@ imagePullPolicy: Always
 image: localhost:5001/agenty-coordinator:dev
 worker:
   image: localhost:5001/agenty-worker:dev
+  codexEnabled: true
   codexAuthPath: /mnt/codex/auth.json
   claudeAPIKey: ""
   storageSize: 1Gi
@@ -26,6 +27,8 @@ gateway:
   namespace: envoy-gateway-system
   listener: http
 postgres:
+  maxConnections: 100
+  poolSize: 10
   image: postgres:17-bookworm
   # Optional existing Secret with a password key. Reuse with existingClaim.
   existingSecret: ""

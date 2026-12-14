@@ -10,6 +10,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
+const readerLabel = "agenty.local/reader"
+const resourceKey = "agenty.local/creation-id"
 const runLabel = "agenty.local/run"
 const shardLabel = "agenty.local/shard"
 
@@ -50,7 +52,8 @@ func (a *Runtime) workerPod(sess session.Session) (*core.Pod, error) {
 	pod := &core.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: podName(sess.ID), Namespace: a.config.Namespace,
-			Labels: sessionLabels(sess.ID),
+			Labels:      sessionLabels(sess.ID),
+			Annotations: map[string]string{resourceKey: sess.ResourceKey},
 		},
 		Spec: core.PodSpec{
 			NodeSelector:  map[string]string{workerNode: "true"},
@@ -65,13 +68,21 @@ func (a *Runtime) workerPod(sess session.Session) (*core.Pod, error) {
 	}
 
 	pod.Labels[runLabel] = sess.Run.ID
-	for _, provider := range providers {
-		if provider.ID == sess.Provider {
-			provider.configure(a.config, pod)
-			return pod, nil
-		}
+	if sess.Reader.ID != "" && sess.Reader.ID == sess.Run.ID {
+		pod.Labels[readerLabel] = "true"
+		pod.Spec.ActiveDeadlineSeconds = ptr(int64(90))
+		pod.Spec.Volumes[0].PersistentVolumeClaim.ReadOnly = true
+		c := &pod.Spec.Containers[0]
+		c.VolumeMounts[0].ReadOnly = true
+		c.Command = []string{"python", "-I", "-m", "agenty_worker.reader"}
+		c.Env = []core.EnvVar{{Name: "WORKER_RUN_ID", Value: sess.Run.ID}, {Name: "WORKER_POD_UID", ValueFrom: &core.EnvVarSource{FieldRef: &core.ObjectFieldSelector{FieldPath: "metadata.uid"}}}}
+		return pod, nil
 	}
-	return nil, &runtime.Rejected{Reason: "Unknown agent provider"}
+	if spec, ok := providers[sess.Provider]; ok && !a.config.Disabled[sess.Provider] {
+		spec.configure(a.config, pod)
+		return pod, nil
+	}
+	return nil, &runtime.Rejected{Failure: session.Rejected, Reason: "Unknown or disabled agent provider"}
 }
 
 func claimName(id string) string {
@@ -82,7 +93,8 @@ func (a *Runtime) workerClaim(sess session.Session) *core.PersistentVolumeClaim 
 	return &core.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: claimName(sess.ID), Namespace: a.config.Namespace,
-			Labels: sessionLabels(sess.ID),
+			Labels:      sessionLabels(sess.ID),
+			Annotations: map[string]string{resourceKey: sess.ResourceKey},
 		},
 		Spec: core.PersistentVolumeClaimSpec{
 			AccessModes: []core.PersistentVolumeAccessMode{core.ReadWriteOnce},

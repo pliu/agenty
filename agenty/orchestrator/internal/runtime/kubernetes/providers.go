@@ -4,29 +4,19 @@ import (
 	"context"
 	"strings"
 
-	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/provider"
 	core "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
 )
 
-// The registry drives both the public catalog and credential injection.
-// Only the public ID and name leave the runtime.
-var providers = []struct {
-	runtime.Provider
+// Deployment details are private to the Kubernetes adapter.
+var providers = map[string]struct {
 	configure func(Config, *core.Pod)
 	diagnose  func(context.Context, coreclient.EventInterface, *core.Pod) string
 }{
-	{runtime.Provider{ID: "claude", Name: "Claude"}, configureClaude, nil},
-	{runtime.Provider{ID: "codex", Name: "Codex"}, configureCodex, codexDiagnostic},
-}
-
-func Providers() []runtime.Provider {
-	list := make([]runtime.Provider, 0, len(providers))
-	for _, p := range providers {
-		list = append(list, p.Provider)
-	}
-	return list
+	provider.Claude: {configureClaude, nil},
+	provider.Codex:  {configureCodex, codexDiagnostic},
 }
 
 func configureClaude(config Config, pod *core.Pod) {

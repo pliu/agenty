@@ -8,11 +8,11 @@ import (
 
 // A pod from another lifetime is disposable only if we recorded its exact
 // identity and finished that run. Unknown resources require intervention.
-func (svc *Lifecycle) Obsolete(ctx context.Context, s Session, runID, uid string) (bool, error) {
+func (svc *Lifecycle) Obsolete(ctx context.Context, s Session, runID, uid string, verified bool) (bool, error) {
 	if runID == "" || uid == "" || runID == s.Run.ID {
 		return false, nil
 	}
-	return svc.store.FinishedWorker(ctx, s.ID, runID, uid)
+	return svc.store.FinishedWorker(ctx, s.ID, runID, uid, verified)
 }
 
 func (svc *Lifecycle) Observe(ctx context.Context, s Session, state, reason, uid, address string) error {
@@ -24,13 +24,18 @@ func (svc *Lifecycle) Retire(ctx context.Context, s Session, outcome RunStatus, 
 	if outcome == RunIdle && s.Run.Pending != "" {
 		outcome, reason = RunFailed, "Worker timed out before accepting the queued prompt"
 	}
-	s.Run.Finish(outcome)
-	return svc.Transition(ctx, s, StateStopping, reason, uid)
+	return svc.apply(ctx, s, StateStopping, reason, uid, outcome)
 }
 
+const maxStartupFailures = 5
+
 func (svc *Lifecycle) Interrupt(ctx context.Context, s Session, uid string) error {
-	if started, err := time.Parse(time.RFC3339Nano, s.Run.StartedAt); err == nil && time.Since(started) >= time.Minute {
+	if started, err := time.Parse(time.RFC3339Nano, s.Run.ReadyAt); err == nil && time.Since(started) >= time.Minute {
 		s.RestartCount = 0
+	}
+	s.Failure = Interrupted
+	if s.Run.ReadyAt == "" && s.RestartCount+1 >= maxStartupFailures {
+		return svc.Retire(ctx, s, RunStartupFailed, "Worker exited repeatedly before becoming ready. Check worker logs and credentials, then start again.", uid)
 	}
 	return svc.Transition(ctx, s, StateRecovering, "Worker interrupted", uid)
 }
@@ -64,8 +69,8 @@ func (svc *Lifecycle) Dispatch(ctx context.Context, s *Session, send func(contex
 	s.Run.Pending = ""
 	s.Run.TurnID = turn
 	s.Run.Status = RunRunning
-	_, err = svc.save(ctx, *s)
-	return err
+	s.Revision++ // WithDispatch committed the receipt under the admission lock.
+	return nil
 }
 
 // BindVolume persists the first claim identity before a worker can mount it.
@@ -79,4 +84,94 @@ func (svc *Lifecycle) BindVolume(ctx context.Context, s *Session, uid string) (b
 		s.Revision++
 	}
 	return ok, err
+}
+
+func (svc *Lifecycle) RecordExit(ctx context.Context, s Session) error {
+	_, err := svc.save(ctx, s)
+	return err
+}
+
+func (svc *Lifecycle) PublishReader(ctx context.Context, s Session, reader Reader) error {
+	if s.Reader == reader {
+		return nil
+	}
+	s.Reader = reader
+	_, err := svc.save(ctx, s)
+	return err
+}
+
+func (s *Lifecycle) Remove(ctx context.Context, session Session) error {
+	if session.State != StateDeleting {
+		return nil
+	}
+	_, err := s.store.Delete(ctx, session.ID, session.Revision)
+	return err
+}
+
+func (s *Lifecycle) Transition(ctx context.Context, session Session, state, reason, uid string) error {
+	return s.apply(ctx, session, state, reason, uid, "")
+}
+
+// Apply the run outcome and session transition once, in the same revision.
+// A blocked delete retains its target until ownership can be verified.
+func (s *Lifecycle) apply(ctx context.Context, session Session, state, reason, uid string, outcome RunStatus) error {
+	before := session
+	if session.DesiredState == DesiredDeleted && state != StateDeleting {
+		return nil
+	}
+	session.State, session.Reason = state, reason
+	if state != StateRecovering && state != StateStarting {
+		session.RecoveryStarted = ""
+	}
+	if uid != "" {
+		session.Run.WorkerID = uid
+	}
+	switch state {
+	case StateReady:
+		if session.Run.ReadyAt == "" {
+			session.Run.ReadyAt = now()
+		}
+		if session.Run.Pending == "" {
+			session.Run.Status = RunRunning
+		}
+	case StateFailed:
+		if outcome == "" {
+			outcome = RunFailed
+		}
+	case StateRecovering:
+		session.Run.Finish(RunInterrupted)
+		if session.RecoveryStarted == "" {
+			session.RecoveryStarted = session.Run.FinishedAt
+		}
+		session.RestartCount++
+	case StateStopping, StateStopped:
+		if outcome == "" {
+			outcome = RunInterrupted
+		}
+	}
+	if outcome != "" {
+		session.DesiredState = DesiredStopped
+		session.RestartCount = 0
+		if session.Run.FinishedAt == "" {
+			session.Run.Finish(outcome)
+		}
+	}
+	_, err := s.transition(ctx, before, session)
+	return err
+}
+
+// Restart begins a distinct worker lifetime only after the interrupted run has
+// been committed and its worker has disappeared. A racing Stop or Delete wins.
+func (s *Lifecycle) Restart(ctx context.Context, current Session) error {
+	if current.State != StateRecovering || !current.WantsRecovery() {
+		return nil
+	}
+	before := current
+	current.start()
+	_, err := s.transition(ctx, before, current)
+	return err
+}
+
+func (s Session) WantsRecovery() bool {
+	return s.Mode == ModeInteractive && s.DesiredState == DesiredRunning
 }

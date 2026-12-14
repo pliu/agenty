@@ -2,6 +2,8 @@ package kubernetes
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -101,6 +103,34 @@ func TestWorkerExitEvidence(t *testing.T) {
 		w := describe(pod)
 		if w.FinalTurnID != tc.turn || w.Outcome != session.RunCompleted {
 			t.Fatal(tc, w)
+		}
+	}
+}
+
+func TestExitReceiptContract(t *testing.T) {
+	data, err := os.ReadFile("../../../../contracts/worker.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Protocol struct {
+			Exit     string
+			Previous string `json:"previous_only"`
+			Receipt  struct {
+				Turn int64 `json:"turn_id"`
+			}
+		}
+	}
+	if err = json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	p := fixture.Protocol
+	for message, want := range map[string]int64{p.Exit: p.Receipt.Turn, p.Previous: 0, "completed\n7\n6": 0} {
+		w := describe(&core.Pod{Status: core.PodStatus{Phase: core.PodSucceeded, ContainerStatuses: []core.ContainerStatus{
+			{Name: "worker", State: core.ContainerState{Terminated: &core.ContainerStateTerminated{Message: message}}},
+		}}})
+		if w.AdmittedTurnID != want || w.FinalTurnID != p.Receipt.Turn {
+			t.Fatal(w)
 		}
 	}
 }

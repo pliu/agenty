@@ -285,3 +285,78 @@ func TestPumpCoalescesAndResyncs(t *testing.T) {
 		t.Fatal("no rescan after reconnect")
 	}
 }
+
+type workProbe struct {
+	synced chan struct{}
+	ids    chan string
+}
+
+func (p workProbe) Rescan() {
+	select {
+	case p.synced <- struct{}{}:
+	default:
+	}
+}
+func (p workProbe) Enqueue(id string) { p.ids <- id }
+func TestMultiplexShardSubscriptions(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	_, db := testSessions(t, testdb.URL(t))
+	requests := make(chan session.WorkSubscription, 4)
+	done := make(chan error, 1)
+	go func() { done <- db.ListenWork(ctx, requests, func(bool) {}) }()
+	first, second := "first", "second"
+	for session.Shard(second) == session.Shard(first) {
+		second += "x"
+	}
+	subscribe := func(id string) workProbe {
+		t.Helper()
+		probe := workProbe{make(chan struct{}, 1), make(chan string, 4)}
+		requests <- session.WorkSubscription{Shard: session.Shard(id), Target: probe}
+		select {
+		case <-probe.synced:
+		case err := <-done:
+			t.Fatal(err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		return probe
+	}
+	emit := func(id string) {
+		t.Helper()
+		if _, err := db.db.ExecContext(ctx, "SELECT pg_notify($1,$2)", work(session.Shard(id))+db.channelSuffix, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(p workProbe, id string) {
+		t.Helper()
+		select {
+		case got := <-p.ids:
+			if got != id {
+				t.Fatal(got)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	a, b := subscribe(first), subscribe(second)
+	emit(first)
+	emit(second)
+	expect(a, first)
+	expect(b, second)
+	requests <- session.WorkSubscription{Shard: session.Shard(first)}
+	replacement := subscribe(first)
+	emit(first)
+	emit(second)
+	expect(replacement, first)
+	expect(b, second)
+	if len(a.ids) != 0 {
+		t.Fatal("delivered to stale assignment")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("work listener leaked")
+	}
+}
