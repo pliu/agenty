@@ -4,7 +4,7 @@ Run Claude Code or Codex in a Kubernetes workspace. Use the browser to send prom
 
 ## Quick start
 
-Follow the [local prerequisites](../kind/README.md#prerequisites). The UI and API have no login. Anyone who can reach them can run agents with your credentials. Keep this deployment on a trusted local cluster.
+Follow the [local prerequisites](../kind/README.md#prerequisites). Configure an [OIDC provider](docs/AUTH.md#external-oidc) and set `AGENTY_VALUES` to your Helm values file. Keep the gateway on loopback and use a trusted local cluster. Signed-in users share the configured model credentials.
 
 ### Credentials
 
@@ -21,27 +21,25 @@ make coordinator_install
 
 Make [creates or reuses the cluster](../kind/README.md#create-or-reuse-a-cluster), selects its kubectl context, builds and publishes both images, and installs or upgrades PostgreSQL, API servers and controllers with Helm. Open [Agenty](http://127.0.0.1:8080/agenty/) or the URL printed by Make. Each release references content-based build tags. Existing workers pick up the new image on their next start. Worker builds still install both CLIs from `@latest`. Retain the release images in the registry for rollback.
 
+Before upgrading an installation that predates login, stop any sessions you no longer need. [Sessions with no owner](docs/AUTH.md#launch-and-access-decisions) stay private and cannot be opened after the upgrade.
+
 For coordinator-only changes on an existing installation, run `make coordinator_upgrade`. It builds and pushes the coordinator and upgrades the chart using the worker image from the installed release. It skips the kind, monitoring and logging setup. Run `make coordinator_install` when worker code changes, including the first upgrade to stopped-session history.
 
 For a smaller installation, `make coordinator_install_minimal` provisions kind, the registries, Envoy Gateway and Agenty without installing the monitoring and logging stacks. It leaves existing add-ons in place.
 
 ## Use a session
 
-Select a provider, optionally enter a model, and click **New session**. The UI always creates interactive sessions with tool approvals enabled. Create one-shot sessions through the [session API](orchestrator/README.md#session-api). You can open those sessions in the UI and send follow-ups.
+Choose **Sign in** and authenticate with the configured provider. Select **Interactive developer**, choose a provider, optionally enter a model and click **New session**. The agent asks for tool approvals. Only your own sessions appear in the sidebar.
 
-| Mode | When to use it | Default tool policy |
-| --- | --- | --- |
-| **Interactive** | Keep the worker running between prompts. Use **Stop session** to release it and **Start** to resume. | Ask me |
-| **One-shot** | Start a worker for each prompt and release it when the turn ends. Send a follow-up in the same session to reuse the workspace. | Bypass permissions |
+Use **Stop session** to release the worker and **Start** to resume. Signing out leaves the worker running.
 
-**Only run trusted tasks with Bypass permissions.** Tools can access the worker’s files, credentials and network without approval. Choose a different [tool policy](worker/README.md#tool-policies) before creating a session to restrict tools. A one-shot job with **Ask me** may pause for input. Follow-ups keep the session’s original policy.
-
-The sidebar uses the first prompt as a title until you rename the session. The [cost estimate](docs/METRICS.md#session-cost) remains available while the worker is stopped. A one-shot result stays visible on the page that received it. On a fresh page, choose **View history** on a stopped session. A credential-free reader mounts its PVC read-only for up to 90 seconds. Starting the session or sending a follow-up takes priority over the reader. **Delete** permanently removes the session, workspace and history.
+The sidebar uses the first prompt as a title until you rename the session. The [cost estimate](docs/METRICS.md#session-cost) remains available while the worker is stopped. On a fresh page, choose **View history** on a stopped session. A credential-free reader mounts its PVC read-only for up to 90 seconds. Starting the session takes priority over the reader. **Delete** permanently removes the session, workspace and history.
 
 ## Documentation
 
 | Topic | Guide |
 | --- | --- |
+| Sign-in, agent profiles and downstream permissions | [Authentication and agent profiles](docs/AUTH.md) |
 | Request flow, storage ownership and recovery | [Architecture](docs/ARCHITECTURE.md) |
 | Package map, local tests and adding providers or storage backends | [Module guide](docs/MODULES.md) |
 | Scrape discovery, PromQL, cost estimates and reporting limits | [Metrics](docs/METRICS.md) |

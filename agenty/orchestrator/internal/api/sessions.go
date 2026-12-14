@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/pliu/agenty/agenty/orchestrator/internal/auth"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 )
@@ -39,8 +40,17 @@ func requestError(w http.ResponseWriter, err error) {
 	http.Error(w, "Could not load sessions", http.StatusInternalServerError)
 }
 
+func (a *App) visible(r *http.Request) ([]session.Summary, error) {
+	user := auth.Current(r)
+	if !a.Profile.Allows(user) {
+		return []session.Summary{}, nil
+	}
+	items, err := a.Sessions.ListBound(r.Context(), a.Profile.Binding(user))
+	return slices.DeleteFunc(items, func(s session.Summary) bool { return !a.Profile.Visible(user, s) }), err
+}
+
 func (a *App) list(w http.ResponseWriter, r *http.Request) {
-	items, err := a.Sessions.List(r.Context())
+	items, err := a.visible(r)
 	if err != nil {
 		requestError(w, err)
 		return
@@ -49,12 +59,24 @@ func (a *App) list(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) create(w http.ResponseWriter, r *http.Request) {
-	var input session.Options
+	var input struct {
+		session.Options
+		Profile string `json:"profile"`
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF {
-		http.Error(w, "Expected a session with provider and optional mode, policy, model and title", http.StatusBadRequest)
+		http.Error(w, "Expected a provider and optional profile, model and title", http.StatusBadRequest)
+		return
+	}
+	user := auth.Current(r)
+	if !a.Profile.Allows(user) {
+		http.Error(w, "No permission to launch this profile", 403)
+		return
+	}
+	if !a.Profile.Apply(user, input.Profile, &input.Options) {
+		http.Error(w, "Invalid profile or incompatible launch options", 400)
 		return
 	}
 	if !slices.ContainsFunc(a.Runtime.Providers(), func(p runtime.Provider) bool { return p.ID == input.Provider }) {
@@ -62,7 +84,7 @@ func (a *App) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.Header.Get("Idempotency-Key")
-	sess, err := a.Sessions.Create(r.Context(), input, key)
+	sess, err := a.Sessions.Create(r.Context(), input.Options, key)
 	if err != nil {
 		requestError(w, err)
 		return

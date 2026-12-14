@@ -31,12 +31,20 @@ var (
 	ErrIdempotencyConflict = errors.New("idempotency key already used for different request")
 )
 
+// Binding is immutable across runs. Only the API supplies it at creation.
+type Binding struct {
+	Profile string `json:"profile,omitempty"`
+	Issuer  string `json:"-"`
+	Subject string `json:"-"`
+}
+
 type Options struct {
-	Policy   string `json:"policy"`
-	Provider string `json:"provider"`
-	Model    string `json:"model"`
-	Mode     string `json:"mode"`
-	Title    string `json:"title"`
+	Binding  Binding `json:"-"`
+	Policy   string  `json:"policy"`
+	Provider string  `json:"provider"`
+	Model    string  `json:"model"`
+	Mode     string  `json:"mode"`
+	Title    string  `json:"title"`
 }
 
 // Reader is a short-lived, credential-free mount of a stopped session.
@@ -46,6 +54,7 @@ type Reader struct {
 }
 
 type Session struct {
+	Binding
 	Reader Reader `json:"-"`
 
 	InitialTitle string      `json:"-"`
@@ -140,6 +149,7 @@ func (s Run) Summary() RunSummary {
 
 // Summary is a read-only projection. It cannot be used for lifecycle writes.
 type Summary struct {
+	Binding
 	EstimatedCostUSD *float64   `json:"estimated_cost_usd"`
 	CostPartial      bool       `json:"cost_partial"`
 	ID               string     `json:"id"`
@@ -157,6 +167,7 @@ type Summary struct {
 
 func (s Session) Summary() Summary {
 	return Summary{
+		Binding:          s.Binding,
 		EstimatedCostUSD: s.EstimatedCostUSD,
 		CostPartial:      s.CostPartial,
 		ID:               s.ID,

@@ -32,3 +32,13 @@ postgres:
   image: postgres:17-bookworm
   # Optional existing Secret with a password key. Reuse with existingClaim.
   existingSecret: ""
+
+auth:
+  publicURL: http://127.0.0.1:8080
+  clientID: agenty
+  # External OIDC uses discovery and a Secret containing client-secret.
+  issuer: ""
+  existingSecret: ""
+  requestGroups: true
+  # Any matching group grants access. An empty list allows all signed-in users.
+  interactiveGroups: [developers]

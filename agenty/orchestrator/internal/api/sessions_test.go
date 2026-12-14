@@ -41,7 +41,7 @@ func TestSessionLookupThroughStoreInterface(t *testing.T) {
 	app := &App{Sessions: session.New(sessionLookup{sess: session.Session{
 		ID: "example", Mode: session.ModeOneShot, State: session.StateReady, Run: session.Run{ID: "current-run", WorkerID: "current-pod"},
 	}})}
-	handler := app.Handler()
+	handler := app.endpoints()
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/sessions/example", nil))
 
@@ -96,9 +96,11 @@ func TestSessionEventsSnapshotUpdatesAndRemoval(t *testing.T) {
 	rec := &eventRecorder{httptest.NewRecorder(), make(chan string, 8)}
 	req := httptest.NewRequestWithContext(ctx, "GET", "/api/sessions/events", nil)
 	done := make(chan struct{})
+	issuer := testIssuer(t)
+	handler := signedIn(t, app, issuer, "test1")
 	go func() {
 		defer close(done)
-		app.Handler().ServeHTTP(rec, req)
+		handler.ServeHTTP(rec, req)
 	}()
 	check := func(kind, want string) {
 		t.Helper()
@@ -112,15 +114,22 @@ func TestSessionEventsSnapshotUpdatesAndRemoval(t *testing.T) {
 		}
 	}
 	check("snapshot", "[]")
-	sess, err := app.Sessions.Create(ctx, session.Options{Mode: session.ModeOneShot, Provider: "claude", Title: "summary"}, "")
+	other, err := app.Sessions.Create(ctx, session.Options{Binding: binding(issuer, "test2"), Provider: "claude", Title: "private prompt"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := listener.Delete(ctx, other.ID, other.Revision); err != nil || !ok {
+		t.Fatal(err)
+	}
+	sess, err := app.Sessions.Create(ctx, session.Options{Binding: binding(issuer, "test1"), Provider: "claude", Title: "summary"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	check("session", sess.ID)
-	if _, err = app.Sessions.Submit(ctx, sess.ID, "key", "private prompt"); err != nil {
+	if _, err = app.Sessions.SetTitle(ctx, sess.ID, "renamed", false); err != nil {
 		t.Fatal(err)
 	}
-	check("session", `"status":"queued"`)
+	check("session", "renamed")
 	deleting, err := app.Sessions.MarkDeleting(ctx, sess.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -146,7 +155,7 @@ func (catalog) Providers() []runtime.Provider {
 
 func TestProviderCatalogDrivesValidation(t *testing.T) {
 	app := App{Sessions: session.New(database(t, testdb.URL(t))), Runtime: catalog{}}
-	handler := app.Handler()
+	handler := signedIn(t, &app, testIssuer(t), "test1")
 	res := httptest.NewRecorder()
 	handler.ServeHTTP(res, httptest.NewRequest("GET", "/api/providers", nil))
 	if res.Code != 200 || strings.TrimSpace(res.Body.String()) != `[{"id":"fixture","name":"Fixture"}]` {
@@ -164,15 +173,15 @@ func TestProviderCatalogDrivesValidation(t *testing.T) {
 
 func TestSessionPolicy(t *testing.T) {
 	app := App{Sessions: session.New(database(t, testdb.URL(t))), Runtime: catalog{}}
-	handler := app.Handler()
+	handler := signedIn(t, &app, testIssuer(t), "test1")
 	for _, tc := range []struct {
 		mode, policy, want string
 	}{
 		{"interactive", "", "ask"},
 		{"interactive", "bypass", ""},
-		{"one-shot", "", "bypass"},
-		{"one-shot", "bypass", "bypass"},
-		{"one-shot", "ask", "ask"},
+		{"one-shot", "", ""},
+		{"one-shot", "bypass", ""},
+		{"one-shot", "ask", ""},
 		{"one-shot", "unattended", ""},
 		{"one-shot", "invalid", ""},
 	} {

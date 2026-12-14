@@ -39,10 +39,12 @@ helm_release: check_profile
 	worker="$(WORKER_REF)"; \
 	if [ -z "$$worker" ]; then worker="$$(cat "agenty/.images/$(WORKER_IMAGE)")"; fi; \
 	image="$$(cat "agenty/.images/$(COORDINATOR_IMAGE)")"; \
-	set --; \
-	if [ -s "$(CLAUDE_CREDENTIAL_FILE)" ]; then set -- --set-file "worker.claudeAPIKey=$(CLAUDE_CREDENTIAL_FILE)"; fi; \
+	address="$$(docker port "$(CLUSTER_NAME)-worker" 30000/tcp)"; \
+	set -- --set-string "auth.publicURL=http://$$address"; \
+	if [ -n "$(AGENTY_VALUES)" ]; then set -- -f "$(AGENTY_VALUES)"; fi; \
+	if [ -s "$(CLAUDE_CREDENTIAL_FILE)" ]; then set -- "$$@" --set-file "worker.claudeAPIKey=$(CLAUDE_CREDENTIAL_FILE)"; fi; \
 	if [ -z "$$CODEX_HOST_DIR" ] || [ ! -f "$$CODEX_HOST_DIR/auth.json" ]; then \
-		if [ "$$#" -eq 0 ]; then echo 'Warning: no provider credentials found. The session picker will be empty.' >&2; fi; \
+		if [ ! -s "$(CLAUDE_CREDENTIAL_FILE)" ]; then echo 'Warning: no provider credentials found. The session picker will be empty.' >&2; fi; \
 		set -- "$$@" --set worker.codexEnabled=false; \
 	fi; \
 	helm upgrade --install agenty-coordinator agenty/orchestrator/helm \

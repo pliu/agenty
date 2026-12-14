@@ -35,6 +35,10 @@ func (s *Service) List(ctx context.Context, states ...string) ([]Summary, error)
 	return s.store.List(ctx, states...)
 }
 
+func (s *Service) ListBound(ctx context.Context, binding Binding) ([]Summary, error) {
+	return s.store.ListBound(ctx, binding)
+}
+
 func (s *Service) Runs(ctx context.Context, id string) ([]RunSummary, error) {
 	return s.store.Runs(ctx, id)
 }
@@ -89,7 +93,7 @@ func (s *Service) Create(ctx context.Context, opts Options, key string) (Session
 	if len(key) > MaxKeyBytes {
 		return Session{}, fmt.Errorf("%w: idempotency key too long", ErrInvalidOptions)
 	}
-	session := Session{ID: newID(), Provider: opts.Provider, Model: opts.Model, Mode: opts.Mode,
+	session := Session{Binding: opts.Binding, ID: newID(), Provider: opts.Provider, Model: opts.Model, Mode: opts.Mode,
 		Title: opts.Title, InitialTitle: opts.Title, ResourceKey: newID(), Policy: opts.Policy, CreatedAt: now(), State: StateStopped, DesiredState: DesiredStopped}
 	if opts.Mode == ModeInteractive {
 		session.start()
@@ -98,7 +102,7 @@ func (s *Service) Create(ctx context.Context, opts Options, key string) (Session
 	if err != nil {
 		return Session{}, err
 	}
-	if result.InitialTitle != opts.Title || result.Provider != opts.Provider || result.Mode != opts.Mode || result.Model != opts.Model || result.Policy != opts.Policy {
+	if result.Binding != opts.Binding || result.InitialTitle != opts.Title || result.Provider != opts.Provider || result.Mode != opts.Mode || result.Model != opts.Model || result.Policy != opts.Policy {
 		return Session{}, ErrIdempotencyConflict
 	}
 	return result, nil

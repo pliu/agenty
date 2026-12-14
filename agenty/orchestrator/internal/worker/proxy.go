@@ -42,6 +42,18 @@ func (c *Client) Proxy(w http.ResponseWriter, r *http.Request, address, workerID
 			req.Out.Header.Del("Authorization")
 			req.Out.Header.Del("Cookie")
 		},
+		ModifyResponse: func(resp *http.Response) error {
+			if resp.Header == nil {
+				resp.Header = make(http.Header)
+			}
+			resp.Header.Del("Set-Cookie")
+			resp.Header.Del("Access-Control-Allow-Origin")
+			resp.Header.Del("Access-Control-Allow-Credentials")
+			resp.Header.Set("Cache-Control", "no-store")
+			resp.Header.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+			resp.Header.Set("X-Content-Type-Options", "nosniff")
+			return nil
+		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 			var sizeError *http.MaxBytesError
 			if errors.As(err, &sizeError) {

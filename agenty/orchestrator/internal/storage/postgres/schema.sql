@@ -2,7 +2,7 @@
 SELECT pg_advisory_xact_lock(902872684);
 CREATE TABLE IF NOT EXISTS sessions (
     id text PRIMARY KEY,
-    idempotency_key text UNIQUE,
+    idempotency_key text,
     provider text NOT NULL,
     model text NOT NULL,
     mode text NOT NULL,
@@ -76,3 +76,24 @@ ALTER TABLE sessions
     ADD COLUMN IF NOT EXISTS reader_uid text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS reader_address text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS reader_until text NOT NULL DEFAULT '';
+
+-- Unowned sessions have no matching OIDC principal.
+ALTER TABLE sessions
+    ADD COLUMN IF NOT EXISTS owner_issuer text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS owner_subject text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS profile_id text NOT NULL DEFAULT '',
+    DROP CONSTRAINT IF EXISTS sessions_idempotency_key_key;
+CREATE UNIQUE INDEX IF NOT EXISTS session_owner_key
+    ON sessions(owner_issuer, owner_subject, profile_id, idempotency_key);
+
+CREATE TABLE IF NOT EXISTS oidc_flows (
+    digest text PRIMARY KEY, verifier text NOT NULL, nonce text NOT NULL,
+    expires_at timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS flow_expiry ON oidc_flows(expires_at);
+CREATE TABLE IF NOT EXISTS browser_sessions (
+    digest text PRIMARY KEY, issuer text NOT NULL, subject text NOT NULL,
+    display_name text NOT NULL, groups text[] NOT NULL,
+    expires_at timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS browser_expiry ON browser_sessions(expires_at);

@@ -10,7 +10,11 @@ export function submissionFor(id, text) {
 }
 
 // Store a digest per unresolved request. Never persist the prompt.
-const retryPrefix = "agenty.retry.";
+let retryPrefix = "agenty.retry.";
+export function setAccount(account) {
+  submissions.clear();
+  retryPrefix = "agenty.retry." + account + ".";
+}
 function outstanding(id) {
   const stored = JSON.parse(sessionStorage.getItem(retryPrefix + id));
   // Recover a single outstanding request from older clients too.

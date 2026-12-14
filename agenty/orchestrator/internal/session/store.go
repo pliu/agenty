@@ -23,6 +23,7 @@ type LifecycleStore interface {
 }
 
 type Catalog interface {
+	ListBound(context.Context, Binding) ([]Summary, error)
 	Summary(ctx context.Context, id string) (Summary, error)
 	List(ctx context.Context, states ...string) ([]Summary, error)
 	Runs(ctx context.Context, id string) ([]RunSummary, error)

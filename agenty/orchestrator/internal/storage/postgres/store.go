@@ -59,7 +59,7 @@ func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
 func (s *Store) Close() error { return s.db.Close() }
 
-const summaryColumns = `SELECT s.id, s.provider, s.model, s.state, s.desired_state, s.reason, s.created_at,
+const summaryColumns = `SELECT s.id, s.profile_id, s.owner_issuer, s.owner_subject, s.provider, s.model, s.state, s.desired_state, s.reason, s.created_at,
 	s.mode, s.title, s.policy, s.run_id, s.cost_nano_usd::double precision / 1000000000.0, s.cost_partial,
 	COALESCE(r.status,''), COALESCE(r.started_at,''), COALESCE(r.finished_at,''),
 	COALESCE(r.turn_id,0)`
@@ -78,7 +78,7 @@ func readSession(row scanner) (session.Session, error) {
 func scanSession(row scanner, private bool) (session.Session, error) {
 	var s session.Session
 	r := &s.Run
-	dest := []any{&s.ID, &s.Provider, &s.Model, &s.State, &s.DesiredState, &s.Reason, &s.CreatedAt,
+	dest := []any{&s.ID, &s.Profile, &s.Issuer, &s.Subject, &s.Provider, &s.Model, &s.State, &s.DesiredState, &s.Reason, &s.CreatedAt,
 		&s.Mode, &s.Title, &s.Policy, &r.ID, &s.EstimatedCostUSD, &s.CostPartial,
 		&r.Status, &r.StartedAt, &r.FinishedAt, &r.TurnID}
 	if private {
@@ -112,10 +112,10 @@ func (s *Store) Insert(ctx context.Context, sess session.Session, key string) (s
 	}
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, `INSERT INTO sessions
-		(id, idempotency_key, provider, model, mode, title, state, desired_state, created_at, policy, run_id, shard_id,initial_title,resource_key)
-		VALUES ($1,NULLIF($2,''),$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$6,$13) ON CONFLICT(idempotency_key) DO NOTHING`,
+		(id, idempotency_key, provider, model, mode, title, state, desired_state, created_at, policy, run_id, shard_id,initial_title,resource_key,profile_id,owner_issuer,owner_subject)
+		VALUES ($1,NULLIF($2,''),$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$6,$13,$14,$15,$16) ON CONFLICT(owner_issuer,owner_subject,profile_id,idempotency_key) DO NOTHING`,
 		sess.ID, key, sess.Provider, sess.Model, sess.Mode, sess.Title, sess.State, sess.DesiredState,
-		sess.CreatedAt, sess.Policy, sess.Run.ID, session.Shard(sess.ID), sess.ResourceKey)
+		sess.CreatedAt, sess.Policy, sess.Run.ID, session.Shard(sess.ID), sess.ResourceKey, sess.Profile, sess.Issuer, sess.Subject)
 	if err != nil {
 		return session.Session{}, err
 	}
@@ -124,7 +124,7 @@ func (s *Store) Insert(ctx context.Context, sess session.Session, key string) (s
 		return session.Session{}, err
 	}
 	if n == 0 {
-		return readSession(tx.QueryRowContext(ctx, selectSessions+" WHERE s.idempotency_key = $1", key))
+		return readSession(tx.QueryRowContext(ctx, selectSessions+" WHERE s.idempotency_key = $1 AND s.profile_id=$2 AND s.owner_issuer=$3 AND s.owner_subject=$4", key, sess.Profile, sess.Issuer, sess.Subject))
 	}
 	if err := saveRun(ctx, tx, sess); err != nil {
 		return session.Session{}, err
@@ -149,8 +149,15 @@ func (s *Store) Summary(ctx context.Context, id string) (session.Summary, error)
 	return item.Summary(), err
 }
 func (s *Store) List(ctx context.Context, states ...string) ([]session.Summary, error) {
-	rows, err := s.db.QueryContext(ctx, selectSummaries+
-		" WHERE ($1::text[] IS NULL OR s.state = ANY($1)) ORDER BY s.created_at::timestamptz DESC, s.id", pq.Array(states))
+	return s.list(ctx, "($1::text[] IS NULL OR s.state = ANY($1))", pq.Array(states))
+}
+
+func (s *Store) ListBound(ctx context.Context, b session.Binding) ([]session.Summary, error) {
+	return s.list(ctx, "s.owner_issuer=$1 AND s.owner_subject=$2 AND s.profile_id=$3", b.Issuer, b.Subject, b.Profile)
+}
+
+func (s *Store) list(ctx context.Context, condition string, args ...any) ([]session.Summary, error) {
+	rows, err := s.db.QueryContext(ctx, selectSummaries+" WHERE "+condition+" ORDER BY s.created_at::timestamptz DESC, s.id", args...)
 	if err != nil {
 		return nil, err
 	}

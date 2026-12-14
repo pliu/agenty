@@ -10,6 +10,8 @@ For installation, see the [quick start](../README.md#quick-start). For package d
 flowchart LR
     Browser -->|HTTP and SSE| Envoy
     Envoy --> API[API replicas]
+    Browser -->|sign in| IdP[Identity provider]
+    API -->|OIDC| IdP
     API <-->|sessions and notifications| DB[(PostgreSQL)]
     Controller[Controller replicas] <-->|assigned sessions| DB
     Controller <-->|leases, pod watches and PVCs| K8s[Kubernetes API]
@@ -22,7 +24,7 @@ flowchart LR
     Worker -->|history and workspace| State[(Session PVC)]
 ```
 
-Envoy routes the embedded UI and [session API](../orchestrator/README.md#session-api) to the API Service. Any replica can proxy a chat using the worker address and UID recorded in PostgreSQL. Only ready workers with a known identity are eligible. Workers send [turn reports](METRICS.md#delivery-and-limits) to the same internal Service. They have no individual ingress routes.
+Envoy routes the embedded UI and [session API](../orchestrator/README.md#session-api) to the API Service. The API checks [sign-in and profile ownership](AUTH.md) before forwarding a request. Any replica can proxy a chat using the worker address and UID recorded in PostgreSQL. Only ready workers with a known identity are eligible. Workers send [turn reports](METRICS.md#delivery-and-limits) to the same internal Service. They have no individual ingress routes.
 
 Controllers own all Kubernetes operations. Each watches the worker pods for its assigned shards. Shard queues share four reconciliation slots per controller. A keyed queue serializes work on each session and backs off after transient errors. See [shard assignment and failover](SCALING.md#shard-assignment-and-failover) for membership, fencing and recovery.
 
@@ -30,7 +32,7 @@ Controllers own all Kubernetes operations. Each watches the worker pods for its 
 
 | Owner | Contents | Lifetime |
 | --- | --- | --- |
-| PostgreSQL database | Session settings, title, revision, worker address, worker and volume identities, run metadata, estimated session cost, report cursors, retry keys and prompt digests | PostgreSQL PVC, across pod replacements |
+| PostgreSQL database | Browser sessions, login flows, profile and owner, session settings, title, revision, worker address, worker and volume identities, run metadata, estimated session cost, report cursors, retry keys and prompt digests | PostgreSQL PVC, across pod replacements |
 | Coordinator pending run | One-shot prompt text awaiting a worker receipt | Cleared on acknowledgement or run termination |
 | Session PVC | `history.sqlite3`, workspace, provider conversation ID and provider state | Created on first start, retained on stop, removed on session deletion |
 | Worker memory | Active provider connection, pending input futures and bounded event replay | One worker process |
@@ -81,7 +83,7 @@ The browser reuses an idempotency key when retrying session creation or a prompt
 
 ### One-shot dispatch
 
-1. On [submission](../orchestrator/README.md#submitting-one-shot-work), the coordinator commits the run and pending prompt before acknowledging the client.
+1. On submission, the coordinator commits the run and pending prompt before acknowledging the client.
 2. The controller verifies or creates the session volume and records its identity before provisioning a worker. Kubernetes mounts the claim and injects the selected provider's credentials.
 3. Once the worker is ready, the controller conditionally claims dispatch and posts the prompt to `/messages`. It uses the **run ID** as the worker's idempotency key.
 4. The worker records the turn before handing it to the agent. A retry with the same key and text returns the same turn ID. The coordinator commits the receipt and clears pending text under the admission lock. A validated turn report or a run-specific receipt in the termination message can repair a lost response. The session-wide watermark alone cannot establish admission.
@@ -106,4 +108,4 @@ A history request records a temporary reader identity. The controller verifies t
 
 Only controller pods use the [Role](../orchestrator/helm/templates/role.yaml) for pods, claims and Leases in their namespace. They can also read the release Service for worker ownership and list events to diagnose credential mount failures. API and worker pods have service account token mounting disabled. The local runtime sets `WORKER_ALLOW_UNAUTHENTICATED=true` and relies on a trusted cluster network.
 
-The provider registry selects the [credential setup](../README.md#credentials) when building a worker pod. The public provider catalog exposes only IDs and display names.
+The provider registry selects the [credential setup](../README.md#credentials) when building a worker pod. The authenticated provider catalog exposes only IDs and display names.

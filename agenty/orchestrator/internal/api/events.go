@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pliu/agenty/agenty/orchestrator/internal/auth"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 )
 
@@ -112,7 +113,7 @@ func (a *App) sessionEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Session updates temporarily unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	items, err := a.Sessions.List(r.Context())
+	items, err := a.visible(r)
 	if err != nil {
 		requestError(w, err)
 		return
@@ -130,6 +131,11 @@ func (a *App) sessionEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		return controller.Flush() == nil
 	}
+	user := auth.Current(r)
+	known := make(map[string]bool, len(items))
+	for _, s := range items {
+		known[s.ID] = true
+	}
 	if !send("snapshot", items) {
 		return
 	}
@@ -144,7 +150,24 @@ func (a *App) sessionEvents(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case event, ok := <-updates:
-			if !ok || !send(event.kind, event.value) {
+			if !ok {
+				return
+			}
+			switch v := event.value.(type) {
+			case session.Summary:
+				if !a.Profile.Visible(user, v) {
+					continue
+				}
+				known[v.ID] = true
+			case string:
+				if !known[v] {
+					continue
+				}
+				delete(known, v)
+			default:
+				continue
+			}
+			if !send(event.kind, event.value) {
 				return
 			}
 		}

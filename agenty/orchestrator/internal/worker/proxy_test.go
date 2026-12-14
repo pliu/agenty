@@ -25,7 +25,7 @@ func TestProxyRoutesToResolvedWorker(t *testing.T) {
 				t.Fatal("unexpected header", field)
 			}
 		}
-		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+		return &http.Response{StatusCode: 200, Header: http.Header{"Set-Cookie": {"agenty_login=bad"}, "Access-Control-Allow-Origin": {"*"}}, Body: http.NoBody}, nil
 	}))
 	req := httptest.NewRequest("GET", "/api/sessions/session/events?after=7", nil)
 	for _, field := range []string{"Cookie", "Authorization", "Agenty-Run-ID", "Agenty-Worker-UID"} {
@@ -34,7 +34,7 @@ func TestProxyRoutesToResolvedWorker(t *testing.T) {
 	req.Header.Set("Last-Event-ID", "7")
 	rec := httptest.NewRecorder()
 	client.Proxy(rec, req, "worker:8080", "current", "/events")
-	if rec.Code != 200 {
+	if rec.Code != 200 || rec.Header().Get("Set-Cookie") != "" || rec.Header().Get("Access-Control-Allow-Origin") != "" {
 		t.Fatal(rec.Code)
 	}
 }

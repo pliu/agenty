@@ -1,4 +1,5 @@
 import * as api from "./api.js";
+import { setAccount } from "./submissions.js";
 import { conversation, watchSessions } from "./streams.js";
 import { state, currentSession, providerName, firstTitle, updateSessions } from "./state.js";
 import {
@@ -113,7 +114,7 @@ element("create").onsubmit = async event => {
   button.disabled = true;
   try {
     const session = await api.create({
-      provider: element("provider").value, model: element("model").value,
+      profile: element("profile").value, provider: element("provider").value, model: element("model").value,
     }, chooseNew);
     location.hash = session.id;
   } catch (error) {
@@ -190,12 +191,58 @@ for (const button of ["stop", "start", "interrupt", "delete"]) {
   };
 }
 
-window.addEventListener("hashchange", selectSession);
-selectSession();
-watchSessions((kind, data) => {
-  updateSessions(kind, data);
-  syncSelection();
-}, online => { element("connection-status").hidden = online; });
+async function signIn() {
+  let user;
+  try {
+    user = await api.me();
+  } catch (error) {
+    element("login-status").textContent = error.status === 401
+      ? "Sign in to start an agent or return to your sessions."
+      : "Could not check your account. Reload to try again.";
+    element("sign-in").hidden = error.status !== 401;
+    return;
+  }
+  setAccount(user.account);
+  element("login").hidden = true;
+  element("sidebar").hidden = element("workspace").hidden = false;
+  element("user").textContent = user.name;
+  element("logout").onclick = async () => {
+    try {
+      await api.logout();
+      location.replace("/agenty/");
+    } catch (error) {
+      showError(error.message);
+    }
+  };
+
+  async function checkAccount() {
+    try {
+      if ((await api.me()).account !== user.account) location.reload();
+    } catch (error) {
+      if (error.status === 401) location.replace("/agenty/");
+    }
+  }
+  window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
+  window.addEventListener("focus", checkAccount);
+  if (!user.profiles.length) {
+    element("create").hidden = true;
+    element("empty").textContent = "Your account has no agent profiles. Contact your administrator.";
+    return;
+  }
+  for (const profile of user.profiles) {
+    element("profile").add(new Option(profile.name, profile.id));
+  }
+  window.addEventListener("hashchange", selectSession);
+  selectSession();
+  watchSessions((kind, data) => {
+    updateSessions(kind, data);
+    syncSelection();
+  }, online => {
+    element("connection-status").hidden = online;
+    if (!online) checkAccount();
+  });
+  loadProviders();
+}
 
 async function loadProviders(delay = 1000) {
   try {
@@ -208,4 +255,4 @@ async function loadProviders(delay = 1000) {
     setTimeout(() => loadProviders(Math.min(15000, delay * 2)), delay);
   }
 }
-loadProviders();
+signIn();

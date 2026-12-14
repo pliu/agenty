@@ -9,6 +9,7 @@ export async function request(path, options = {}) {
     headers: { ...(options.body && { "Content-Type": "application/json" }), ...options.headers },
   });
   if (!response.ok) {
+    if (response.status === 401 && path !== "/api/me") location.replace("/agenty/");
     const message = (await response.text()).trim();
     let details;
     if (response.headers.get("content-type")?.includes("application/json")) {
@@ -36,12 +37,20 @@ function post(url, data, key, runID) {
   });
 }
 
+export async function me() {
+  return (await request("/api/me")).json();
+}
+
+export function logout() {
+  return post("/agenty/auth/logout");
+}
+
 export async function providers() {
   return (await request("/api/providers")).json();
 }
 
-export async function create({ provider, model }, chooseNew) {
-  const options = { provider, model, mode: "interactive", policy: "ask" };
+export async function create({ profile, provider, model }, chooseNew) {
+  const options = { profile, provider, model };
   const key = await retryKey("create", JSON.stringify(options), chooseNew);
   const session = await (await post(sessionsURL, options, key)).json();
   clearRetry("create", key);

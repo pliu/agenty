@@ -48,6 +48,29 @@ spec:
             - name: http
               containerPort: 8080
           env:
+            {{- if not $controller }}
+            {{- $auth := .Values.auth }}
+            - name: AGENTY_PUBLIC_URL
+              value: {{ $auth.publicURL | quote }}
+            - name: OIDC_CLIENT_ID
+              value: {{ $auth.clientID | quote }}
+            - name: OIDC_REQUEST_GROUPS
+              value: {{ $auth.requestGroups | quote }}
+            {{- range $group := $auth.interactiveGroups }}
+            {{- if or (empty $group) (contains "," $group) }}
+            {{- fail "auth.interactiveGroups must contain nonempty group names without commas" }}
+            {{- end }}
+            {{- end }}
+            - name: INTERACTIVE_GROUPS
+              value: {{ join "," $auth.interactiveGroups | quote }}
+            - name: OIDC_ISSUER
+              value: {{ required "Set auth.issuer for external OIDC" $auth.issuer | quote }}
+            - name: OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "Set auth.existingSecret for external OIDC" $auth.existingSecret | quote }}
+                  key: client-secret
+            {{- end }}
             - name: CLAUDE_ENABLED
               value: {{ (ne (trim .Values.worker.claudeAPIKey) "") | quote }}
             - name: CODEX_ENABLED

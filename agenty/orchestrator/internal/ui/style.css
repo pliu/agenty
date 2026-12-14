@@ -79,3 +79,10 @@ fieldset input[type=radio], fieldset input[type=checkbox] { width: auto; margin-
   .brand { margin-bottom: .7rem; }
   #sessions { display: flex; flex-wrap: wrap; }
 }
+
+#login { grid-column: 1 / -1; align-self: center; margin: 12vh auto; width: min(25rem, 90vw); padding: 2rem; border: 1px solid var(--line); border-radius: .75rem; background: #fff; }
+#login p { color: var(--muted); line-height: 1.5; }
+#sign-in { display: block; padding: .75rem; border-radius: .45rem; text-align: center; text-decoration: none; }
+#account { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: 1.5rem; }
+#account strong { overflow-wrap: anywhere; }
+#logout { flex-shrink: 0; font-size: .875rem; padding: .4rem .65rem; }

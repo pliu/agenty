@@ -9,9 +9,17 @@
   <script type="module" src="/agenty/app.js"></script>
 </head>
 <body>
-  <aside>
+  <section id="login" aria-labelledby="login-title">
+    <h1 id="login-title">Agenty</h1>
+    <p id="login-status" role="status">Checking your sign-in…</p>
+    <a class="primary" href="/agenty/auth/login" hidden id="sign-in">Sign in</a>
+  </section>
+  <aside hidden id="sidebar">
     <a class="brand" href="/agenty/">Agenty</a>
+    <div id="account"><strong id="user"></strong><button id="logout" type="button">Sign out</button></div>
     <form id="create">
+      <label for="profile">Agent profile</label>
+      <select id="profile" required></select>
       <label for="provider">Provider</label>
       <select id="provider" required></select>
       <label for="model">Model <span>optional</span></label>
@@ -21,7 +29,7 @@
     <h2>Sessions</h2>
     <nav id="sessions" aria-label="Sessions"></nav>
   </aside>
-  <main>
+  <main hidden id="workspace">
     <header>
       <div><h1 id="title">Choose a session</h1><p id="status" role="status"></p></div>
       <div class="actions">

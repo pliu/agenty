@@ -24,7 +24,7 @@ func TestPromptBodyLimit(t *testing.T) {
 	svc := session.New(db)
 	client := worker.New()
 	defer client.Transport.CloseIdleConnections()
-	h := (&App{Sessions: svc, Runtime: runtime.StoredDirectory{}, Worker: client}).Handler()
+	h := (&App{Sessions: svc, Runtime: runtime.StoredDirectory{}, Worker: client}).endpoints()
 	const limit = 1 << 20
 	body := `{"text":"` + strings.Repeat("x", limit-len(`{"text":""}`)) + `"}`
 	client.Transport.RegisterProtocol("http", roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -104,7 +104,7 @@ func TestQueuedRunSurvivesRestartAndLostAcknowledgment(t *testing.T) {
 	}
 	app := &App{Sessions: s, Worker: worker.New()}
 	defer app.Worker.Transport.CloseIdleConnections()
-	handler := app.Handler()
+	handler := app.endpoints()
 	url := "/api/sessions/" + sess.ID + "/runs"
 	submit := func() session.Run {
 		t.Helper()
@@ -223,7 +223,7 @@ func TestOtherReplicaProxiesByPersistedIdentity(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok"))}, nil
 	}))
-	h := api.Handler()
+	h := api.endpoints()
 	check := func(suffix string, code int) {
 		t.Helper()
 		resp := httptest.NewRecorder()
@@ -252,7 +252,7 @@ func TestOneShotOnlyUsesDurableSubmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := (&App{Sessions: svc}).Handler()
+	h := (&App{Sessions: svc}).endpoints()
 	old := httptest.NewRecorder()
 	h.ServeHTTP(old, httptest.NewRequest("DELETE", "/api/sessions/"+s.ID, nil))
 	if old.Code != http.StatusMethodNotAllowed {
@@ -294,7 +294,7 @@ func TestHistoryIsReadOnlyAndNeverReplacesRun(t *testing.T) {
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"messages":[]}`))}, nil
 	}))
-	handler := (&App{Sessions: svc, Worker: client}).Handler()
+	handler := (&App{Sessions: svc, Worker: client}).endpoints()
 	request := func(method, path string, want int) {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -327,7 +327,7 @@ func TestHistoryIsReadOnlyAndNeverReplacesRun(t *testing.T) {
 func TestStreamRequiresReadySubscription(t *testing.T) {
 	app := App{Updates: &Updates{}, Runtime: runtime.StoredDirectory{Synced: func() bool { return false }}}
 	w := httptest.NewRecorder()
-	app.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/api/sessions/events", nil))
+	app.private().ServeHTTP(w, httptest.NewRequest("GET", "/api/sessions/events", nil))
 	if w.Code != 503 {
 		t.Fatal(w.Code)
 	}

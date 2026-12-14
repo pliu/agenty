@@ -1,0 +1,62 @@
+# Authentication and agent profiles
+
+Agenty uses OpenID Connect (OIDC) for human sign-in. The API decides which profiles a person may launch and which sessions they may access. The first profile is `interactive-developer`. It records the signed-in user as the principal for delegated work. **Downstream delegation is still a design.** Workers do not receive user access tokens or automatically inherit access to Kubernetes, Git, logs or other services.
+
+## Launch and access decisions
+
+| Decision | Current rule |
+| --- | --- |
+| Who can launch? | A signed-in person in any group listed in `auth.interactiveGroups`. The default is `developers`. An empty list admits every authenticated user. |
+| What can they choose? | The profile, an enabled model provider and an optional model and title. The server enforces interactive mode and the `ask` tool policy. |
+| Who owns a session? | The verified issuer and subject (`iss`, `sub`) at creation. Names and group memberships can change. The owner and profile remain fixed when a pod is replaced or a session resumes. |
+| Who can see or control it? | The owner must still qualify for the profile. Sharing a group grants no access to colleagues' sessions. This applies to lists, updates, history, worker messages, decisions, lifecycle controls and deletion. |
+| What happens on logout? | Agenty revokes the browser session. Workers keep their current state. The user can sign in again. An external identity provider may still have its own SSO session. |
+
+The session table indexes creation keys by owner and profile. Two people can retry the same key independently. List queries are scoped in PostgreSQL. A live subscription checks each update and sends deletion IDs only for sessions it has shown. The API returns 404 for inaccessible IDs before contacting a worker. Owner identifiers stay out of session JSON.
+
+The profile catalog currently exposes only this interactive profile. The coordinator retains the one-shot lifecycle internally. No human profile grants one-shot or bypass access. Pre-auth sessions lack verified owners and remain hidden, including any workers still running. Stop or delete those sessions before upgrading if needed. Agenty never assigns them to the first account to sign in.
+
+## Login flow
+
+1. The static UI checks `GET /api/me`. A 401 displays the sign-in page. An authenticated response includes a display name, a stable account key for browser retry state and the profiles available to that user.
+2. `GET /agenty/auth/login` creates a five-minute, single-use authorization flow bound to a random browser cookie and OAuth state. The API redirects to the identity provider with a nonce and PKCE S256 challenge. See [OAuth security best practices](https://www.rfc-editor.org/rfc/rfc9700.html).
+3. The provider redirects to `/agenty/auth/callback`. Any API replica can consume the flow atomically, exchange the code and [verify the ID token](https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation), including its signature, issuer, audience, expiration and nonce.
+4. The browser gets an opaque HttpOnly, SameSite=Lax cookie. HTTPS uses a Secure cookie with a `__Host-` prefix. PostgreSQL stores the cookie digest, principal, display name, groups and expiry. Agenty discards the provider tokens. The login lasts until ID token expiry or eight hours, whichever comes first. Group changes take effect at the next login.
+5. The API requires the configured `Origin` on mutations, including `POST /agenty/auth/logout`. Open streams end at login expiry and recheck revocation every 15 seconds. Logout deletes the database entry and expires the cookie. No load balancer affinity is required.
+
+## External OIDC
+
+Register a confidential authorization-code client with the exact redirect URI `https://agenty.example.org/agenty/auth/callback`. Configure the provider to emit the `groups` claim in the ID token. For Keycloak, map group membership to a string array and use the exact group names emitted by the mapper. Disable `requestGroups` if the provider supplies the claim without a separate `groups` scope.
+
+Create a Secret named `agenty-oidc` with a `client-secret` key in the release namespace. Use a Helm values file such as the following.
+
+```yaml
+auth:
+  publicURL: https://agenty.example.org
+  issuer: https://login.example.org/realms/engineering
+  clientID: agenty
+  existingSecret: agenty-oidc
+  requestGroups: false
+  interactiveGroups: [developers]
+```
+
+Set `AGENTY_VALUES` to the file path on each Make installation or upgrade. Configure a dedicated HTTPS origin and matching gateway listener separately. The API uses discovery at the configured issuer. Only the API deployment reads the OAuth client secret from the environment.
+
+## Trust boundaries
+
+The kind chart is for trusted local development. Authorized users can spend the shared [Claude and Codex credentials](../README.md#credentials). Keep the gateway on loopback. Other applications on the same origin can make browser requests with the user's cookie. Cookies also span ports on a host. Avoid logging cookies, authorization codes or tokens.
+
+The API enforces access through Agenty. Direct pod traffic still trusts the cluster network. A worker UID guards against address reuse. It does not authenticate callers. Before admitting untrusted users, isolate workers from each other and internal services, authenticate worker traffic, restrict egress, protect model credentials and use separate origins for the UI and administrative tools. CLI approval prompts cannot enforce resource permissions.
+
+## Downstream design
+
+Keep the **launcher**, the **acting principal** and the **viewer** separate. Launch authority, permission to send follow-ups and permission to read history are distinct decisions.
+
+| Profile type | Acting principal | Downstream authorization |
+| --- | --- | --- |
+| Delegated interactive | Human owner with the session as actor | Intersect the user's current rights, the profile's maximum permissions and the session's active grants. A user can approve additional time-limited grants within both limits. |
+| Static team debugger | Dedicated principal for a team role | Centrally managed fixed role bindings for that team. An authorized human or automation may trigger it. The launcher cannot increase its rights. |
+
+A future broker can verify a [pod-bound workload identity](https://kubernetes.io/docs/reference/access-authn-authz/service-accounts-admin/#bound-service-account-tokens), match the pod UID to the current session and run, then evaluate each requested resource and action. Bind grant expiry and revocation to the run. Where services require OAuth, issue short-lived audience-specific credentials. A gateway can enforce a shared authorization model for services it fronts if workers cannot bypass it. Record the launcher, actor, resource, action and authorization result without storing bearer tokens.
+
+Team visibility remains an explicit future policy. A team relationship could grant read access to a static debugger's history while reserving control for responders. It must never expose team members' private interactive sessions.

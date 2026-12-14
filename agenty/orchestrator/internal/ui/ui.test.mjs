@@ -3,19 +3,19 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { create, submit, action } from "./api.js";
 import { state, currentSession, updateSessions, sessionCost, terminalNotice, firstTitle, failures, questionAnswers } from "./state.js";
-import { submissions, submissionFor } from "./submissions.js";
+import { submissions, submissionFor, retryKey, setAccount } from "./submissions.js";
 import { listen } from "./streams.js";
 
-test("the UI creates only interactive sessions with approvals enabled", async t => {
+test("the UI sends the selected profile without permission overrides", async t => {
   t.mock.method(globalThis, "fetch", async (path, options) => {
     assert.equal(path, "/api/sessions");
     assert.equal(options.method, "POST");
     assert.deepEqual(JSON.parse(options.body), {
-      provider: "codex", model: "example", mode: "interactive", policy: "ask",
+      profile: "interactive-developer", provider: "codex", model: "example",
     });
     return Response.json({ id: "new" });
   });
-  const session = await create({ provider: "codex", model: "example", mode: "one-shot", policy: "bypass" });
+  const session = await create({ profile: "interactive-developer", provider: "codex", model: "example", mode: "one-shot", policy: "bypass" });
   assert.equal(session.id, "new");
 });
 
@@ -258,4 +258,20 @@ test("interactive submissions target the run from the protocol fixture", async t
     return Response.json(protocol.receipt, { status: 202 });
   });
   await submit({id:"wire", mode:"interactive", run:{id:"run"}}, "hello");
+});
+
+test("a new login only recovers retries from the same account", async t => {
+  const saved = new Map();
+  const original = globalThis.sessionStorage;
+  globalThis.sessionStorage = {
+    getItem: key => saved.get(key) ?? null,
+    setItem: (key, value) => saved.set(key, value),
+  };
+  t.after(() => { globalThis.sessionStorage = original; });
+  setAccount("alice");
+  const key = await retryKey("create", "same request");
+  setAccount("bob");
+  assert.notEqual(await retryKey("create", "same request"), key);
+  setAccount("alice");
+  assert.equal(await retryKey("create", "same request"), key);
 });
