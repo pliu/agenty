@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -23,7 +22,6 @@ import (
 	"github.com/pliu/agenty/agenty/orchestrator/internal/profile"
 	profilekube "github.com/pliu/agenty/agenty/orchestrator/internal/profile/kubernetes"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/provider"
-	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime/kubernetes"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/storage/postgres"
@@ -123,8 +121,8 @@ func run(role string) error {
 				stop()
 			}
 		})
-		directory := runtime.StoredDirectory{Catalog: provider.Catalog(os.Getenv("CLAUDE_ENABLED") != "false", os.Getenv("CODEX_ENABLED") != "false"), Synced: apiReady.Load}
-		app := api.App{Auth: login, Profiles: profiles, Sessions: sessions, Runtime: directory, Worker: client, Updates: updates}
+		providers := provider.Catalog(os.Getenv("CLAUDE_ENABLED") != "false", os.Getenv("CODEX_ENABLED") != "false")
+		app := api.App{Auth: login, Profiles: profiles, Sessions: sessions, Providers: providers, Ready: apiReady.Load, Shutdown: ctx, Worker: client, Updates: updates}
 		mux := http.NewServeMux()
 		mux.HandleFunc("POST /internal/turns/{id}", turns.Handler(store, monitor.Record))
 		mux.Handle("/", app.Handler())
@@ -178,12 +176,6 @@ func run(role string) error {
 					http.Error(w, "Waiting for PostgreSQL", http.StatusServiceUnavailable)
 					return
 				}
-			}
-			if strings.HasSuffix(r.URL.Path, "/events") {
-				stream, cancel := context.WithCancel(r.Context())
-				defer cancel()
-				defer context.AfterFunc(ctx, cancel)()
-				r = r.WithContext(stream)
 			}
 			handler.ServeHTTP(w, r)
 		}),

@@ -111,5 +111,11 @@ func update(profiles profile.Set, obj *v1alpha1.AgentProfile, deleted bool) {
 	if deleted || obj.DeletionTimestamp != nil {
 		return
 	}
-	profiles[obj.Name] = obj
+	spec := obj.Spec
+	policy, ok := profile.NewPolicy(profile.Description{ID: obj.Name, Name: spec.DisplayName, Identity: spec.Identity, Mode: spec.Mode, Policy: spec.Policy}, spec.AllowedGroups)
+	if !ok {
+		log.Printf("ignoring invalid AgentProfile %q", obj.Name)
+		return
+	}
+	profiles[obj.Name] = policy
 }

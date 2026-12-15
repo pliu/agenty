@@ -3,13 +3,10 @@ package runtime
 import (
 	"context"
 	"errors"
-	"github.com/pliu/agenty/agenty/orchestrator/internal/provider"
 	"time"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 )
-
-type Provider = provider.Info
 
 type WorkerPhase string
 
@@ -56,38 +53,30 @@ type Rejected struct {
 
 func (e *Rejected) Error() string { return e.Reason }
 
+// WorkerRef identifies one expected agent or read-only history pod.
+type WorkerRef struct {
+	ID, ResourceKey, RunID, WorkerID, Provider string
+	Reader                                     bool
+}
+
+type WorkerSpec struct {
+	WorkerRef
+	Model, Mode, Policy string
+}
+
+type VolumeRef struct {
+	ID, ResourceKey, VolumeID string
+}
+
 // WorkerRuntime owns the worker and its persistent volume independently.
 // Observe returns nil on a cache miss or uncertain identity. Refresh reads live state.
 // An existing identity must match before any destructive operation.
 type WorkerRuntime interface {
-	Observe(context.Context, session.Session) (*Worker, error)
+	Observe(context.Context, WorkerRef) (*Worker, error)
 	// Refresh verifies identity and state directly before automatic teardown or rerouting.
-	Refresh(context.Context, session.Session) (*Worker, error)
-	EnsureVolume(context.Context, session.Session) (string, error)
-	Ensure(context.Context, session.Session) (*Worker, error)
-	Stop(context.Context, session.Session, string) error
-	DeleteState(context.Context, session.Session) (gone bool, err error)
-}
-
-// Directory resolves only ready workers with a matching identity.
-type Directory interface {
-	Ready() bool
-	Endpoint(session.Session) (address string, err error)
-	Providers() []Provider
-}
-
-// StoredDirectory lets API replicas route using the latest committed observation
-// without mounting a Kubernetes token or maintaining their own pod informers.
-type StoredDirectory struct {
-	Catalog []Provider
-	Synced  func() bool
-}
-
-func (d StoredDirectory) Ready() bool           { return d.Synced == nil || d.Synced() }
-func (d StoredDirectory) Providers() []Provider { return d.Catalog }
-func (d StoredDirectory) Endpoint(s session.Session) (string, error) {
-	if s.State != session.StateReady || s.Run.WorkerID == "" || s.Run.FinishedAt != "" {
-		return "", nil
-	}
-	return s.Run.Address, nil
+	Refresh(context.Context, WorkerRef) (*Worker, error)
+	EnsureVolume(context.Context, VolumeRef) (string, error)
+	Ensure(context.Context, WorkerSpec) (*Worker, error)
+	Stop(context.Context, string, string) error
+	DeleteState(context.Context, VolumeRef) (gone bool, err error)
 }

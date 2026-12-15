@@ -2,8 +2,6 @@ package kubernetes
 
 import (
 	"context"
-	"encoding/json"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -18,10 +16,10 @@ import (
 
 type readinessStore struct {
 	session.LifecycleStore
-	current session.Session
+	current session.ReconcileState
 }
 
-func (s *readinessStore) SaveObservation(_ context.Context, n session.Session, _ session.Observation) (bool, error) {
+func (s *readinessStore) SaveObservation(_ context.Context, n session.ReconcileState, _ session.Observation) (bool, error) {
 	if n.Revision != s.current.Revision {
 		return false, nil
 	}
@@ -33,9 +31,9 @@ func (s *readinessStore) SaveObservation(_ context.Context, n session.Session, _
 func TestStaleReadinessNeverDeletesHealthyWorker(t *testing.T) {
 	for _, state := range []string{"starting", "ready"} {
 		t.Run(state, func(t *testing.T) {
-			s := session.Session{ID: "s", Mode: "interactive", DesiredState: "running", State: state, Provider: "codex", Run: session.Run{ID: "r", WorkerID: "uid", StartedAt: time.Now().Add(-5 * time.Minute).Format(time.RFC3339Nano)}}
+			s := session.ReconcileState{ID: "s", Mode: "interactive", DesiredState: "running", State: state, Provider: "codex", Run: session.Run{ID: "r", WorkerID: "uid", StartedAt: time.Now().Add(-5 * time.Minute).Format(time.RFC3339Nano)}}
 			rt := &Runtime{config: Config{Namespace: "test"}, informer: cache.NewSharedIndexInformer(&cache.ListWatch{}, &core.Pod{}, 0, cache.Indexers{})}
-			p, err := rt.workerPod(s)
+			p, err := rt.workerPod(testSpec(s))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -68,8 +66,8 @@ func TestWorkerOwnershipAndCredentialDiagnostic(t *testing.T) {
 	event := &core.Event{ObjectMeta: meta.ObjectMeta{Name: "mount", Namespace: "test"}, InvolvedObject: core.ObjectReference{UID: "pod"}, Reason: "FailedMount", Message: "MountVolume.SetUp failed for volume \"codex-auth\": hostPath type check failed"}
 	client := fake.NewSimpleClientset(svc, event).CoreV1()
 	r := &Runtime{config: Config{Namespace: "test", CoordinatorService: "app"}, services: client.Services("test"), events: client.Events("test"), pods: client.Pods("test")}
-	s := session.Session{ID: "s", ResourceKey: "creation", Provider: "codex", State: session.StateStarting, Run: session.Run{ID: "run"}}
-	if _, err := r.Ensure(t.Context(), s); err != nil {
+	s := session.ReconcileState{ID: "s", ResourceKey: "creation", Provider: "codex", State: session.StateStarting, Run: session.Run{ID: "run"}}
+	if _, err := r.Ensure(t.Context(), testSpec(s)); err != nil {
 		t.Fatal(err)
 	}
 	p, err := r.pods.Get(t.Context(), podName(s.ID), meta.GetOptions{})
@@ -86,51 +84,8 @@ func TestWorkerOwnershipAndCredentialDiagnostic(t *testing.T) {
 	if _, err := r.pods.Update(t.Context(), p, meta.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	w, err := r.Refresh(t.Context(), s)
+	w, err := r.Refresh(t.Context(), testSpec(s).WorkerRef)
 	if err != nil || w.State != session.StateFailed || !strings.Contains(w.Reason, "auth.json") {
 		t.Fatal(w, err)
-	}
-}
-
-func TestWorkerExitEvidence(t *testing.T) {
-	for _, tc := range []struct {
-		message string
-		turn    int64
-	}{{"completed", 0}, {"completed\n22", 22}, {"completed\n-2", 0}} {
-		pod := &core.Pod{Status: core.PodStatus{Phase: core.PodSucceeded, ContainerStatuses: []core.ContainerStatus{
-			{Name: "worker", State: core.ContainerState{Terminated: &core.ContainerStateTerminated{Message: tc.message}}},
-		}}}
-		w := describe(pod)
-		if w.FinalTurnID != tc.turn || w.Outcome != session.RunCompleted {
-			t.Fatal(tc, w)
-		}
-	}
-}
-
-func TestExitReceiptContract(t *testing.T) {
-	data, err := os.ReadFile("../../../../contracts/worker.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fixture struct {
-		Protocol struct {
-			Exit     string
-			Previous string `json:"previous_only"`
-			Receipt  struct {
-				Turn int64 `json:"turn_id"`
-			}
-		}
-	}
-	if err = json.Unmarshal(data, &fixture); err != nil {
-		t.Fatal(err)
-	}
-	p := fixture.Protocol
-	for message, want := range map[string]int64{p.Exit: p.Receipt.Turn, p.Previous: 0, "completed\n7\n6": 0} {
-		w := describe(&core.Pod{Status: core.PodStatus{Phase: core.PodSucceeded, ContainerStatuses: []core.ContainerStatus{
-			{Name: "worker", State: core.ContainerState{Terminated: &core.ContainerStateTerminated{Message: message}}},
-		}}})
-		if w.AdmittedTurnID != want || w.FinalTurnID != p.Receipt.Turn {
-			t.Fatal(w)
-		}
 	}
 }

@@ -1,25 +1,28 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"net/http"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/auth"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/profile"
-	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/provider"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/ui"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/worker"
 )
 
 type App struct {
-	Auth     *auth.Server
-	Profiles *profile.Catalog
-	Sessions *session.Service
-	Runtime  runtime.Directory
-	Worker   *worker.Client
-	Updates  *Updates
+	Auth      *auth.Server
+	Profiles  *profile.Catalog
+	Sessions  *session.Service
+	Providers []provider.Info
+	Ready     func() bool
+	Shutdown  context.Context
+	Worker    *worker.Client
+	Updates   *Updates
 }
 
 func (a *App) Handler() http.Handler {
@@ -28,8 +31,8 @@ func (a *App) Handler() http.Handler {
 		w.WriteHeader(http.StatusOK)
 	})
 	router.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if !a.Runtime.Ready() || a.Profiles.Current() == nil {
-			http.Error(w, "Waiting for worker runtime and profiles", http.StatusServiceUnavailable)
+		if a.Ready != nil && !a.Ready() || a.Profiles.Current() == nil {
+			http.Error(w, "Waiting for session updates and profiles", http.StatusServiceUnavailable)
 			return
 		}
 		w.WriteHeader(http.StatusOK)
@@ -61,22 +64,18 @@ func (a *App) private() http.Handler {
 			http.Error(w, "Waiting for agent profiles", 503)
 			return
 		}
-		profiles := catalog.Allowed(user)
+		profiles := catalog.Allowed(principal(user))
 		jsonResponse(w, 200, map[string]any{"name": user.Name, "account": fmt.Sprintf("%x", sha256.Sum256([]byte(user.Issuer+"\x00"+user.Subject))), "profiles": profiles})
 	})
 	router.HandleFunc("GET /api/providers", func(w http.ResponseWriter, _ *http.Request) {
-		jsonResponse(w, http.StatusOK, a.Runtime.Providers())
+		jsonResponse(w, http.StatusOK, a.Providers)
 	})
 	router.HandleFunc("GET /api/sessions", a.list)
-	router.HandleFunc("GET /api/sessions/events", a.sessionEvents)
+	router.HandleFunc("GET /api/sessions/events", a.stream(a.sessionEvents))
 	router.HandleFunc("POST /api/sessions", a.create)
-	a.sessionRoutes(router, func(r *http.Request, s session.Summary) bool {
-		return profile.Visible(auth.Current(r), s)
-	})
+	a.sessionRoutes(router, allowed)
 	return router
 }
-
-type accessCheck func(*http.Request, session.Summary) bool
 
 // The binding never changes, so read-only handlers can use the authorized
 // projection directly. Mutations still reload state for revision checks.
@@ -84,7 +83,7 @@ func (a *App) sessionRoutes(router *http.ServeMux, allowed accessCheck) {
 	summary := func(next func(http.ResponseWriter, *http.Request, session.Summary)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			s, err := a.Sessions.Summary(r.Context(), r.PathValue("id"))
-			if err == nil && !allowed(r, s) {
+			if err == nil && !allowed(r, s.Access) {
 				err = session.ErrNotFound
 			}
 			if err != nil {
@@ -107,10 +106,25 @@ func (a *App) sessionRoutes(router *http.ServeMux, allowed accessCheck) {
 	register("POST /api/sessions/{id}/stop", a.stop)
 	register("POST /api/sessions/{id}/start", a.start)
 	register("PATCH /api/sessions/{id}", a.rename)
-	for _, route := range []struct{ method, path string }{
-		{"GET", "/events"}, {"GET", "/messages"}, {"POST", "/messages"},
-		{"GET", "/requests"}, {"POST", "/requests/{request}"}, {"POST", "/interrupt"},
-	} {
-		router.HandleFunc(route.method+" /api/sessions/{id}"+route.path, a.proxy(route.path, allowed))
+	const base = "/api/sessions/{id}"
+	router.HandleFunc("GET "+base+"/events", a.stream(a.proxy("/events", session.Live, allowed)))
+	router.HandleFunc("GET "+base+"/messages", a.proxy("/messages", session.History, allowed))
+	router.HandleFunc("POST "+base+"/messages", a.proxy("/messages", session.Prompt, allowed))
+	router.HandleFunc("GET "+base+"/requests", a.proxy("/requests", session.Live, allowed))
+	router.HandleFunc("POST "+base+"/requests/{request}", a.proxy("/requests", session.Live, allowed))
+	router.HandleFunc("POST "+base+"/interrupt", a.proxy("/interrupt", session.Live, allowed))
+}
+
+func (a *App) stream(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		if a.Shutdown != nil {
+			defer context.AfterFunc(a.Shutdown, cancel)()
+		}
+		if a.Auth != nil {
+			a.Auth.WatchLogin(ctx, cancel)
+		}
+		next(w, r.WithContext(ctx))
 	}
 }

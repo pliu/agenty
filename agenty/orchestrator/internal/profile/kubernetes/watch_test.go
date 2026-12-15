@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/pliu/agenty/agenty/orchestrator/api/v1alpha1"
-	"github.com/pliu/agenty/agenty/orchestrator/internal/auth"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/profile"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/watch"
@@ -51,7 +50,7 @@ func TestWatch(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	user := auth.User{Issuer: "issuer", Subject: "user"}
+	user := profile.Principal{Issuer: "issuer", Subject: "user"}
 	wait := func(exists, allowed bool) {
 		t.Helper()
 		for ctx.Err() == nil {

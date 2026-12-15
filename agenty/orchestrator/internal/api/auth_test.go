@@ -9,12 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pliu/agenty/agenty/orchestrator/api/v1alpha1"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/auth"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/profile"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/testdb"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const origin = "http://127.0.0.1:8080"
@@ -74,7 +72,7 @@ func signedIn(t *testing.T, a *App, issuer, user string) http.Handler {
 
 func TestIsolation(t *testing.T) {
 	db := database(t, testdb.URL(t))
-	app := &App{Sessions: session.New(db), Runtime: catalog{}}
+	app := &App{Sessions: session.New(db), Providers: testProviders}
 	issuer := testIssuer(t)
 	a, b := signedIn(t, app, issuer, "test1"), signedIn(t, app, issuer, "test2")
 	guest, anon := signedIn(t, app, issuer, "guest"), signedIn(t, app, issuer, "")
@@ -137,22 +135,23 @@ func TestIsolation(t *testing.T) {
 
 func testProfiles() *profile.Catalog {
 	p := testProfile("interactive-developer", "developers")
-	c := profile.NewCatalog(p.Name)
-	c.Replace(profile.Set{p.Name: p})
+	c := profile.NewCatalog(p.ID())
+	c.Replace(profile.Set{p.ID(): p})
 	return c
 }
 
-func testProfile(id string, groups ...string) *v1alpha1.AgentProfile {
-	return &v1alpha1.AgentProfile{
-		ObjectMeta: metav1.ObjectMeta{Name: id},
-		Spec:       v1alpha1.AgentProfileSpec{DisplayName: id, Identity: "delegated", Mode: session.ModeInteractive, Policy: session.PolicyAsk, AllowedGroups: groups},
+func testProfile(id string, groups ...string) profile.Policy {
+	p, ok := profile.NewPolicy(profile.Description{ID: id, Name: id, Identity: "delegated", Mode: session.ModeInteractive, Policy: session.PolicyAsk}, groups)
+	if !ok {
+		panic("invalid test profile")
 	}
+	return p
 }
 
 func TestDynamicProfiles(t *testing.T) {
 	c := profile.NewCatalog("primary")
 	db := database(t, testdb.URL(t))
-	app := &App{Profiles: c, Sessions: session.New(db), Runtime: catalog{}}
+	app := &App{Profiles: c, Sessions: session.New(db), Providers: testProviders}
 	issuer := testIssuer(t)
 	owner := signedIn(t, app, issuer, "test1")
 	other := signedIn(t, app, issuer, "test2")
@@ -163,8 +162,8 @@ func TestDynamicProfiles(t *testing.T) {
 	profileRequest(t, owner, "POST", base, create, 400)
 	primary := testProfile("primary", "developers")
 	extra := testProfile("additional", "developers")
-	publish := func(p *v1alpha1.AgentProfile) {
-		c.Replace(profile.Set{primary.Name: primary, p.Name: p})
+	publish := func(p profile.Policy) {
+		c.Replace(profile.Set{primary.ID(): primary, p.ID(): p})
 	}
 	publish(extra)
 	me := profileRequest(t, owner, "GET", "/api/me", "", 200)
@@ -189,14 +188,14 @@ func TestDynamicProfiles(t *testing.T) {
 	}
 	path := base + "/" + second.ID
 	profileRequest(t, other, "GET", path, "", 404)
-	publish(testProfile(extra.Name, "admins"))
+	publish(testProfile(extra.ID(), "admins"))
 	profileRequest(t, owner, "POST", base, create, 403)
 	profileRequest(t, owner, "GET", path+"/messages", "", 409)
 	list = profileRequest(t, owner, "GET", base, "", 200)
 	if !strings.Contains(list, first.ID) || !strings.Contains(list, second.ID) {
 		t.Fatal(list)
 	}
-	c.Replace(profile.Set{primary.Name: primary})
+	c.Replace(profile.Set{primary.ID(): primary})
 	profileRequest(t, owner, "GET", path, "", 200)
 	profileRequest(t, owner, "POST", base, create, 400)
 	profileRequest(t, other, "GET", path, "", 404)
@@ -211,7 +210,7 @@ func TestDynamicProfiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = session.NewLifecycle(testdb.Controller(db)).Transition(t.Context(), current, session.StateStopped, "", ""); err != nil {
+	if err = session.NewLifecycle(testdb.Controller(db)).Transition(t.Context(), current.ReconcileState, session.StateStopped, "", "", session.Observation{}); err != nil {
 		t.Fatal(err)
 	}
 	profileRequest(t, owner, "POST", path+"/start", "", 202)

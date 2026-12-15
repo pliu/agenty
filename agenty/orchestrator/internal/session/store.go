@@ -9,12 +9,12 @@ type Population struct {
 
 // LifecycleStore is the write path for a single controller assignment.
 type LifecycleStore interface {
-	GetForReconcile(context.Context, string) (Session, error)
-	SaveObservation(context.Context, Session, Observation) (bool, error)
+	GetForReconcile(context.Context, string) (ReconcileState, error)
+	SaveObservation(context.Context, ReconcileState, Observation) (bool, error)
 	Delete(ctx context.Context, id string, revision int64) (bool, error)
-	FinishedWorker(ctx context.Context, id, runID, uid string, verified bool) (bool, error)
-	// WithDispatch serializes bounded admission against Stop, Delete and takeover.
-	WithDispatch(ctx context.Context, expected Session, send func(context.Context) (int64, error)) (int64, error)
+	FinishedWorker(ctx context.Context, id, runID string) (uid string, found bool, err error)
+	// WithAdmission serializes bounded admission against Stop, Delete and takeover.
+	WithAdmission(ctx context.Context, id string, admit func(Admission) (Receipt, error)) error
 }
 
 type Catalog interface {
@@ -24,6 +24,7 @@ type Catalog interface {
 }
 
 type SessionStore interface {
+	Route(ctx context.Context, id string) (Route, error)
 	Get(ctx context.Context, id string) (Session, error)
 	CompareAndSwap(ctx context.Context, next Session) (bool, error)
 	UpdateTitle(ctx context.Context, id, title string, onlyIfEmpty bool) (Session, error)

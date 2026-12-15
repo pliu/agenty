@@ -6,7 +6,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/pliu/agenty/agenty/orchestrator/internal/pricing"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 )
 
@@ -30,49 +29,32 @@ func (s *Store) AdvanceReport(ctx context.Context, id, runID, workerID string, t
 	defer tx.Rollback()
 	// Lock in session-then-run order, matching lifecycle writes. A report
 	// waiting behind a worker replacement must recheck the current run.
-	var current, mode string
-	var previous int64
-	var balance pricing.Balance
-	err = tx.QueryRowContext(ctx, "SELECT run_id,last_reported_turn,mode,cost_nano_usd,last_provider_total,cost_partial FROM sessions WHERE id=$1 FOR UPDATE", id).Scan(&current, &previous, &mode, &balance.NanoUSD, &balance.LastTotal, &balance.Partial)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && current != runID) {
+	var state session.ReportState
+	err = tx.QueryRowContext(ctx, "SELECT run_id,last_reported_turn,mode,cost_nano_usd,last_provider_total,cost_partial FROM sessions WHERE id=$1 FOR UPDATE", id).Scan(&state.RunID, &state.LastReported, &state.Mode, &state.Balance.NanoUSD, &state.Balance.LastTotal, &state.Balance.Partial)
+	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE runs SET reported_turn=$1,
-        turn_id=CASE WHEN request_key IS NOT NULL AND turn_id=0 THEN $1 ELSE turn_id END
-        WHERE session_id=$2 AND id=$3 AND pod_uid=$4 AND reported_turn<$1`, turn, id, runID, workerID)
+	err = tx.QueryRowContext(ctx, `SELECT pod_uid,reported_turn,turn_id,pending<>'',finished_at<>'',status FROM runs WHERE session_id=$1 AND id=$2 FOR UPDATE`, id, state.RunID).Scan(&state.WorkerID, &state.Reported, &state.TurnID, &state.Pending, &state.Finished, &state.Status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
-	n, err := result.RowsAffected()
-	if err != nil || n == 0 {
+	pending := state.Pending
+	if !state.Accept(runID, workerID, turn, cost) {
+		return false, nil
+	}
+	repaired := pending != state.Pending
+	_, err = tx.ExecContext(ctx, `UPDATE runs SET reported_turn=$1,turn_id=$2,status=$3,pending=CASE WHEN $4 THEN pending ELSE '' END WHERE id=$5`, state.Reported, state.TurnID, state.Status, state.Pending, state.RunID)
+	if err != nil {
 		return false, err
 	}
-
-	// A report can arrive before the admission response. Close this
-	// window under the same row lock so a stale dispatch cannot reopen it.
-	repaired := false
-	if mode == session.ModeOneShot {
-		result, err := tx.ExecContext(ctx, `UPDATE runs SET pending='', status=$2 WHERE id=$1 AND pending<>'' AND finished_at=''`, runID, session.RunRunning)
-		if err != nil {
-			return false, err
-		}
-		n, err := result.RowsAffected()
-		if err != nil {
-			return false, err
-		}
-		if n > 0 {
-			repaired = true
-			if _, err = tx.ExecContext(ctx, "UPDATE sessions SET revision=revision+1 WHERE id=$1", id); err != nil {
-				return false, err
-			}
-		}
-	}
-
-	balance = balance.Advance(previous, cost)
-	_, err = tx.ExecContext(ctx, `UPDATE sessions SET cost_nano_usd=$1,last_provider_total=$2,cost_partial=$3,last_reported_turn=$4 WHERE id=$5`, balance.NanoUSD, balance.LastTotal, balance.Partial, turn, id)
+	b := state.Balance
+	_, err = tx.ExecContext(ctx, `UPDATE sessions SET cost_nano_usd=$1,last_provider_total=$2,cost_partial=$3,last_reported_turn=$4,revision=revision+($5::boolean)::int WHERE id=$6`, b.NanoUSD, b.LastTotal, b.Partial, state.LastReported, repaired, id)
 	if err != nil {
 		return false, err
 	}

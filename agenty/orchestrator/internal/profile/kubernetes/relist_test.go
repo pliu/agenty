@@ -25,7 +25,9 @@ func (b *blocked) Watch(ctx context.Context, opts metav1.ListOptions) (watch.Int
 
 func TestRelistRevokesBeforeWatchHandshake(t *testing.T) {
 	c := profile.NewCatalog("demo")
-	c.Replace(profile.Set{"demo": object([]string{})})
+	items := profile.Set{}
+	update(items, object([]string{}), false)
+	c.Replace(items)
 	old := c.Current()
 	client := &blocked{make(chan struct{})}
 	src := Source{client: client}

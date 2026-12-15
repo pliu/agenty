@@ -15,99 +15,89 @@ type Observation struct {
 
 type Lifecycle struct {
 	store        LifecycleStore
-	observation  Observation
-	OnTransition func(before, after Session, failure FailureCode)
+	OnTransition func(before, after ReconcileState, failure FailureCode)
 }
 
 func NewLifecycle(store LifecycleStore) *Lifecycle { return &Lifecycle{store: store} }
 
-// WithObservation returns a copy local to this reconciliation.
-func (s Lifecycle) WithObservation(o Observation) *Lifecycle {
-	s.observation = o
-	return &s
-}
-
-func (s *Lifecycle) GetForReconcile(ctx context.Context, id string) (Session, error) {
+func (s *Lifecycle) GetForReconcile(ctx context.Context, id string) (ReconcileState, error) {
 	return s.store.GetForReconcile(ctx, id)
 }
 
-func (s *Lifecycle) save(ctx context.Context, next Session) (bool, error) {
-	return s.store.SaveObservation(ctx, next, s.observation)
-}
-
-func (s *Lifecycle) transition(ctx context.Context, before, after Session) (bool, error) {
-	ok, err := s.save(ctx, after)
+func (s *Lifecycle) transition(ctx context.Context, before, after ReconcileState, o Observation) (bool, error) {
+	ok, err := s.store.SaveObservation(ctx, after, o)
 	if ok && err == nil && before.State != after.State && s.OnTransition != nil {
-		s.OnTransition(before, after, s.observation.Failure)
+		s.OnTransition(before, after, o.Failure)
 	}
 	return ok, err
 }
 
 // A pod from another lifetime is disposable only if we recorded its exact
 // identity and finished that run. Unknown resources require intervention.
-func (svc *Lifecycle) Obsolete(ctx context.Context, s Session, runID, uid string, verified bool) (bool, error) {
+func (svc *Lifecycle) Obsolete(ctx context.Context, s ReconcileState, runID, uid string, verified bool) (bool, error) {
 	if runID == "" || uid == "" || runID == s.Run.ID {
 		return false, nil
 	}
-	return svc.store.FinishedWorker(ctx, s.ID, runID, uid, verified)
+	stored, found, err := svc.store.FinishedWorker(ctx, s.ID, runID)
+	return found && (stored == uid || stored == "" && verified), err
 }
 
-func (svc *Lifecycle) Observe(ctx context.Context, s Session, state, reason, uid, address string) error {
+func (svc *Lifecycle) Observe(ctx context.Context, s ReconcileState, state, reason, uid, address string, o Observation) error {
 	s.Run.Address = address
-	return svc.Transition(ctx, s, state, reason, uid)
+	return svc.Transition(ctx, s, state, reason, uid, o)
 }
 
-func (svc *Lifecycle) Retire(ctx context.Context, s Session, outcome RunStatus, reason, uid string) error {
+func (svc *Lifecycle) Retire(ctx context.Context, s ReconcileState, outcome RunStatus, reason, uid string, o Observation) error {
 	if outcome == RunIdle && s.Run.Pending != "" {
 		outcome, reason = RunFailed, "Worker timed out before accepting the queued prompt"
 	}
-	return svc.apply(ctx, s, StateStopping, reason, uid, outcome)
+	return svc.apply(ctx, s, StateStopping, reason, uid, outcome, o)
 }
 
 const maxStartupFailures = 5
 
-func (svc Lifecycle) Interrupt(ctx context.Context, s Session, uid string) error {
+func (svc *Lifecycle) Interrupt(ctx context.Context, s ReconcileState, uid string, o Observation) error {
 	if started, err := time.Parse(time.RFC3339Nano, s.Run.ReadyAt); err == nil && time.Since(started) >= time.Minute {
 		s.RestartCount = 0
 	}
-	svc.observation.Failure = Interrupted
+	o.Failure = Interrupted
 	if s.Run.ReadyAt == "" {
 		s.StartupFailures++
 	}
 	if s.StartupFailures >= maxStartupFailures {
-		return svc.Retire(ctx, s, RunStartupFailed, "Worker exited repeatedly before becoming ready. Check worker logs and credentials, then start again.", uid)
+		return svc.Retire(ctx, s, RunStartupFailed, "Worker exited repeatedly before becoming ready. Check worker logs and credentials, then start again.", uid, o)
 	}
-	return svc.Transition(ctx, s, StateRecovering, "Worker interrupted", uid)
+	return svc.Transition(ctx, s, StateRecovering, "Worker interrupted", uid, o)
 }
 
 // BindVolume persists the first claim identity before a worker can mount it.
-func (svc *Lifecycle) BindVolume(ctx context.Context, s *Session, uid string) (bool, error) {
+func (svc *Lifecycle) BindVolume(ctx context.Context, s *ReconcileState, uid string) (bool, error) {
 	if s.VolumeID != "" {
 		return s.VolumeID == uid, nil
 	}
 	s.VolumeID = uid
-	ok, err := svc.save(ctx, *s)
+	ok, err := svc.store.SaveObservation(ctx, *s, Observation{})
 	if ok && err == nil {
 		s.Revision++
 	}
 	return ok, err
 }
 
-func (svc *Lifecycle) RecordExit(ctx context.Context, s Session) error {
-	_, err := svc.save(ctx, s)
+func (svc *Lifecycle) RecordExit(ctx context.Context, s ReconcileState, o Observation) error {
+	_, err := svc.store.SaveObservation(ctx, s, o)
 	return err
 }
 
-func (svc *Lifecycle) PublishReader(ctx context.Context, s Session, reader Reader) error {
+func (svc *Lifecycle) PublishReader(ctx context.Context, s ReconcileState, reader Reader) error {
 	if s.Reader == reader {
 		return nil
 	}
 	s.Reader = reader
-	_, err := svc.save(ctx, s)
+	_, err := svc.store.SaveObservation(ctx, s, Observation{})
 	return err
 }
 
-func (s *Lifecycle) Remove(ctx context.Context, session Session) error {
+func (s *Lifecycle) Remove(ctx context.Context, session ReconcileState) error {
 	if session.State != StateDeleting {
 		return nil
 	}
@@ -115,13 +105,13 @@ func (s *Lifecycle) Remove(ctx context.Context, session Session) error {
 	return err
 }
 
-func (s *Lifecycle) Transition(ctx context.Context, session Session, state, reason, uid string) error {
-	return s.apply(ctx, session, state, reason, uid, "")
+func (s *Lifecycle) Transition(ctx context.Context, session ReconcileState, state, reason, uid string, o Observation) error {
+	return s.apply(ctx, session, state, reason, uid, "", o)
 }
 
 // Apply the run outcome and session transition once, in the same revision.
 // A blocked delete retains its target until ownership can be verified.
-func (s *Lifecycle) apply(ctx context.Context, session Session, state, reason, uid string, outcome RunStatus) error {
+func (s *Lifecycle) apply(ctx context.Context, session ReconcileState, state, reason, uid string, outcome RunStatus, o Observation) error {
 	before := session
 	if session.DesiredState == DesiredDeleted && state != StateDeleting {
 		return nil
@@ -164,22 +154,22 @@ func (s *Lifecycle) apply(ctx context.Context, session Session, state, reason, u
 			session.Run.Finish(outcome)
 		}
 	}
-	_, err := s.transition(ctx, before, session)
+	_, err := s.transition(ctx, before, session, o)
 	return err
 }
 
 // Restart begins a distinct worker lifetime only after the interrupted run has
 // been committed and its worker has disappeared. A racing Stop or Delete wins.
-func (s *Lifecycle) Restart(ctx context.Context, current Session) error {
+func (s *Lifecycle) Restart(ctx context.Context, current ReconcileState) error {
 	if current.State != StateRecovering || !current.WantsRecovery() {
 		return nil
 	}
 	before := current
 	current.start()
-	_, err := s.transition(ctx, before, current)
+	_, err := s.transition(ctx, before, current, Observation{})
 	return err
 }
 
-func (s Session) WantsRecovery() bool {
+func (s ReconcileState) WantsRecovery() bool {
 	return s.Mode == ModeInteractive && s.DesiredState == DesiredRunning
 }

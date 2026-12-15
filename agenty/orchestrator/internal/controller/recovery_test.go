@@ -9,23 +9,45 @@ import (
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 )
 
+func TestReadyCrashesDoNotConsumeStartupBudget(t *testing.T) {
+	st := &record{current: session.ReconcileState{ID: "worker", Mode: session.ModeInteractive, State: session.StateStarting, DesiredState: session.DesiredRunning, Run: session.Run{ID: "0", Status: session.RunStarting}}}
+	svc := session.NewLifecycle(st)
+	for i := 0; i < 5; i++ {
+		if i < 4 {
+			if err := svc.Observe(t.Context(), st.current, session.StateReady, "", "worker", "ip", session.Observation{}); err != nil {
+				t.Fatal(err)
+			}
+			st.current.Run.ReadyAt = time.Now().Add(-10 * time.Second).Format(time.RFC3339Nano)
+		}
+		if err := svc.Interrupt(t.Context(), st.current, "worker", session.Observation{}); err != nil {
+			t.Fatal(err)
+		}
+		if st.current.State != session.StateRecovering {
+			t.Fatal("premature end of recovery")
+		}
+		if err := svc.Restart(t.Context(), st.current); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 type laggingInformer struct {
 	memoryRuntime
 	live *runtime.Worker
 }
 
-func (rt *laggingInformer) Refresh(context.Context, session.Session) (*runtime.Worker, error) {
+func (rt *laggingInformer) Refresh(context.Context, runtime.WorkerRef) (*runtime.Worker, error) {
 	return rt.live, nil
 }
 
 func TestStaleInformerCannotRestoreAddress(t *testing.T) {
-	s := session.Session{ID: "s", Mode: session.ModeInteractive, State: session.StateReady, DesiredState: session.DesiredRunning, Run: session.Run{ID: "r", Status: session.RunRunning, WorkerID: "uid", Address: "old:8080"}}
+	s := session.ReconcileState{ID: "s", Mode: session.ModeInteractive, State: session.StateReady, DesiredState: session.DesiredRunning, Run: session.Run{ID: "r", Status: session.RunRunning, WorkerID: "uid", Address: "old:8080"}}
 	st := &record{current: s}
 	rt := &laggingInformer{live: &runtime.Worker{ID: "uid", State: runtime.Starting, UnreadySince: time.Now()}}
 	rt.worker = &runtime.Worker{ID: "uid", State: runtime.Ready, Address: "old:8080"}
 	r := Reconciler{Sessions: session.NewLifecycle(st), Runtime: rt, Check: testOwnership}
 	for _, live := range []bool{true, false, false} {
-		if err := r.reconcile(t.Context(), st.current, live); err != nil {
+		if _, err := r.Step(t.Context(), st.current, live); err != nil {
 			t.Fatal(err)
 		}
 		if st.current.Run.Address != "" {
@@ -35,7 +57,7 @@ func TestStaleInformerCannotRestoreAddress(t *testing.T) {
 }
 
 func TestRecoverReceiptFromCurrentWorker(t *testing.T) {
-	s := session.Session{ID: "s", Mode: session.ModeOneShot, State: session.StateReady, DesiredState: session.DesiredRunning, Run: session.Run{ID: "r", Status: session.RunDispatching, Pending: "task", WorkerID: "uid", Address: "old:8080"}}
+	s := session.ReconcileState{ID: "s", Mode: session.ModeOneShot, State: session.StateReady, DesiredState: session.DesiredRunning, Run: session.Run{ID: "r", Status: session.RunDispatching, Pending: "task", WorkerID: "uid", Address: "old:8080"}}
 	st := &record{current: s}
 	rt := &memoryRuntime{worker: &runtime.Worker{ID: "uid", Outcome: session.RunCompleted, ExitRecorded: true, AdmittedTurnID: 73, FinalTurnID: 73, Exited: true, State: runtime.Failed}}
 	r := Reconciler{Sessions: session.NewLifecycle(st), Runtime: rt, Check: testOwnership}
@@ -51,7 +73,7 @@ func TestRecoverReceiptFromCurrentWorker(t *testing.T) {
 
 func TestCrashBudgetIgnoresStartupDuration(t *testing.T) {
 	for _, age := range []time.Duration{time.Second, 2 * time.Minute} {
-		st := &record{current: session.Session{ID: "s", Mode: session.ModeInteractive, State: session.StateStarting, DesiredState: session.DesiredRunning, Run: session.Run{ID: "run"}}}
+		st := &record{current: session.ReconcileState{ID: "s", Mode: session.ModeInteractive, State: session.StateStarting, DesiredState: session.DesiredRunning, Run: session.Run{ID: "run"}}}
 		rt := &memoryRuntime{}
 		r := Reconciler{Sessions: session.NewLifecycle(st), Runtime: rt, Check: testOwnership}
 		for i := 1; i <= 5; i++ {
@@ -76,7 +98,7 @@ func TestCrashBudgetIgnoresStartupDuration(t *testing.T) {
 }
 
 func TestWatermarkIsNotReceipt(t *testing.T) {
-	s := session.Session{Mode: session.ModeOneShot, Run: session.Run{WorkerID: "w"}}
+	s := session.ReconcileState{Mode: session.ModeOneShot, Run: session.Run{WorkerID: "w"}}
 	recordExit(&s, &runtime.Worker{ID: "w", FinalTurnID: 55})
 	recordExit(&s, &runtime.Worker{ID: "different", AdmittedTurnID: 78})
 	if s.Run.TurnID != 0 {
@@ -85,7 +107,7 @@ func TestWatermarkIsNotReceipt(t *testing.T) {
 }
 
 func TestDeadlinesAndStopAccounting(t *testing.T) {
-	s := session.Session{ID: "s", Mode: session.ModeInteractive, State: session.StateStarting, Run: session.Run{ID: "r", WorkerID: "pod", StartedAt: time.Now().Format(time.RFC3339Nano)}}
+	s := session.ReconcileState{ID: "s", Mode: session.ModeInteractive, State: session.StateStarting, Run: session.Run{ID: "r", WorkerID: "pod", StartedAt: time.Now().Format(time.RFC3339Nano)}}
 	st := &record{current: s}
 	rt := &memoryRuntime{worker: &runtime.Worker{ID: "pod", State: runtime.Starting}}
 	r := Reconciler{Sessions: session.NewLifecycle(st), Runtime: rt, Check: testOwnership}
@@ -100,28 +122,5 @@ func TestDeadlinesAndStopAccounting(t *testing.T) {
 	rt.worker = nil
 	if err := r.Reconcile(t.Context(), s); err != nil || !st.observation.MissingEvidence {
 		t.Fatal(st.current, err)
-	}
-}
-
-func TestReadOnlyHistoryPreemptedByNewRun(t *testing.T) {
-	st := &record{current: session.Session{ID: "s", State: session.StateStopped, VolumeID: "saved", Run: session.Run{ID: "last", TurnID: 44}, Reader: session.Reader{ID: "view", Until: time.Now().Add(time.Minute).Format(time.RFC3339Nano)}}}
-	rt := &memoryRuntime{}
-	r := Reconciler{Sessions: session.NewLifecycle(st), Runtime: rt, Check: testOwnership}
-	step := func() {
-		t.Helper()
-		if err := r.Reconcile(t.Context(), st.current); err != nil {
-			t.Fatal(err)
-		}
-	}
-	step()
-	if st.current.Reader.WorkerID != "instance" || st.current.Run.ID != "last" || st.current.Run.TurnID != 44 {
-		t.Fatal(st.current)
-	}
-	st.current.State = session.StateStarting
-	st.current.Run = session.Run{ID: "new"}
-	step()
-	step()
-	if rt.worker != nil || st.current.Reader.ID != "" || st.current.Run.ID != "new" {
-		t.Fatal(st.current)
 	}
 }

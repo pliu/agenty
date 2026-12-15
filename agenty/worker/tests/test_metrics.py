@@ -67,8 +67,8 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
             tasks = [asyncio.create_task(worker.ask("approval", {})) for _ in range(2)]
             await asyncio.sleep(0)
             now = 110
-            for pair in list(worker.pending.values()):
-                worker.answer_request(*pair, {"allow": True})
+            for item in worker.pending_requests():
+                worker.answer_request(item["id"], {"allow": True})
                 now += 2
             await asyncio.gather(*tasks)
             worker.emit("text.delta", {"text": "secret"})

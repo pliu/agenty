@@ -6,7 +6,7 @@ import (
 )
 
 func TestAuthenticatedRequestPattern(t *testing.T) {
-	app := &App{Runtime: catalog{}}
+	app := &App{Providers: testProviders}
 	h := signedIn(t, app, testIssuer(t), "test1")
 	for _, path := range []string{"/api/me", "/api/providers"} {
 		r := httptest.NewRequest("GET", path, nil)

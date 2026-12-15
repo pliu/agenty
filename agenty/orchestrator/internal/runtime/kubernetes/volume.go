@@ -10,7 +10,27 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-func ownsClaim(sess session.Session, claim *core.PersistentVolumeClaim) bool {
+func claimName(id string) string {
+	return "agenty-state-" + id
+}
+
+func (a *Runtime) workerClaim(sess runtime.VolumeRef) *core.PersistentVolumeClaim {
+	return &core.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: claimName(sess.ID), Namespace: a.config.Namespace,
+			Labels:      sessionLabels(sess.ID),
+			Annotations: map[string]string{resourceKey: sess.ResourceKey},
+		},
+		Spec: core.PersistentVolumeClaimSpec{
+			AccessModes: []core.PersistentVolumeAccessMode{core.ReadWriteOnce},
+			Resources: core.VolumeResourceRequirements{
+				Requests: core.ResourceList{core.ResourceStorage: a.config.WorkerStorage},
+			},
+		},
+	}
+}
+
+func ownsClaim(sess runtime.VolumeRef, claim *core.PersistentVolumeClaim) bool {
 	if claim.Labels[managedLabel] != sess.ID {
 		return false
 	}
@@ -20,7 +40,7 @@ func ownsClaim(sess session.Session, claim *core.PersistentVolumeClaim) bool {
 	return sess.ResourceKey != "" && claim.Annotations[resourceKey] == sess.ResourceKey
 }
 
-func (a *Runtime) EnsureVolume(ctx context.Context, sess session.Session) (string, error) {
+func (a *Runtime) EnsureVolume(ctx context.Context, sess runtime.VolumeRef) (string, error) {
 	claim, err := a.claims.Get(ctx, claimName(sess.ID), metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		if sess.VolumeID != "" {
@@ -40,7 +60,7 @@ func (a *Runtime) EnsureVolume(ctx context.Context, sess session.Session) (strin
 	return string(claim.UID), nil
 }
 
-func (a *Runtime) DeleteState(ctx context.Context, sess session.Session) (bool, error) {
+func (a *Runtime) DeleteState(ctx context.Context, sess runtime.VolumeRef) (bool, error) {
 	claim, err := a.claims.Get(ctx, claimName(sess.ID), metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return true, nil

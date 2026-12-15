@@ -2,9 +2,7 @@ package kubernetes
 
 import (
 	"context"
-	"net"
 	"strconv"
-	"strings"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
@@ -51,6 +49,7 @@ func NewFactory(config Config) (*Factory, error) {
 	}
 	return &Factory{config: config, client: client}, nil
 }
+
 func (f *Factory) Runtime(shard int, changed func(string)) (*Runtime, error) {
 	config, client := f.config, f.client
 	source := cache.NewFilteredListWatchFromClient(client.RESTClient(), "pods", config.Namespace,
@@ -75,9 +74,8 @@ func (f *Factory) Runtime(shard int, changed func(string)) (*Runtime, error) {
 }
 
 func (a *Runtime) Run(ctx context.Context) { a.informer.Run(ctx.Done()) }
-func (a *Runtime) Ready() bool             { return a.informer.HasSynced() }
 func (a *Runtime) WaitForSync(ctx context.Context) bool {
-	return cache.WaitForCacheSync(ctx.Done(), a.Ready)
+	return cache.WaitForCacheSync(ctx.Done(), a.informer.HasSynced)
 }
 
 func (a *Runtime) podChanged(obj any) {
@@ -99,18 +97,18 @@ func (a *Runtime) cached(id string) (*core.Pod, error) {
 	return object.(*core.Pod), nil
 }
 
-func (a *Runtime) Observe(ctx context.Context, sess session.Session) (*runtime.Worker, error) {
+func (a *Runtime) Observe(ctx context.Context, sess runtime.WorkerRef) (*runtime.Worker, error) {
 	pod, err := a.cached(sess.ID)
 	if err != nil {
 		return nil, err
 	}
-	if pod == nil || !matchingPod(pod, sess) {
+	if pod == nil || sess.WorkerID == "" || verifyPod(pod, sess) != nil {
 		return nil, nil
 	}
 	return a.describeWorker(ctx, sess, pod), nil
 }
 
-func (a *Runtime) Refresh(ctx context.Context, sess session.Session) (*runtime.Worker, error) {
+func (a *Runtime) Refresh(ctx context.Context, sess runtime.WorkerRef) (*runtime.Worker, error) {
 	pod, err := a.pods.Get(ctx, podName(sess.ID), metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil, nil
@@ -118,27 +116,13 @@ func (a *Runtime) Refresh(ctx context.Context, sess session.Session) (*runtime.W
 	if err != nil {
 		return nil, err
 	}
-	if pod.Labels[managedLabel] != sess.ID {
-		return nil, runtime.ErrForeignWorker
-	}
-	verified := sess.ResourceKey != "" && pod.Annotations[resourceKey] == sess.ResourceKey
-	run := podRun(pod)
-	if run == "" {
-		return nil, runtime.ErrIdentity
-	}
-	if run != sess.Run.ID {
-		return nil, &runtime.OtherRun{RunID: run, UID: string(pod.UID), Verified: verified, Reader: pod.Labels[readerLabel] == "true"}
-	}
-	if (sess.Reader.ID != "" && sess.Reader.ID == sess.Run.ID) != (pod.Labels[readerLabel] == "true") {
-		return nil, runtime.ErrIdentity
-	}
-	if sess.Run.WorkerID == "" && !verified || sess.Run.WorkerID != "" && string(pod.UID) != sess.Run.WorkerID {
-		return nil, runtime.ErrIdentity
+	if err := verifyPod(pod, sess); err != nil {
+		return nil, err
 	}
 	return a.describeWorker(ctx, sess, pod), nil
 }
 
-func (a *Runtime) describeWorker(ctx context.Context, s session.Session, pod *core.Pod) *runtime.Worker {
+func (a *Runtime) describeWorker(ctx context.Context, s runtime.WorkerRef, pod *core.Pod) *runtime.Worker {
 	w := describe(pod)
 	if diagnose := providers[s.Provider].diagnose; diagnose != nil {
 		if reason := diagnose(ctx, a.events, pod); reason != "" {
@@ -148,7 +132,7 @@ func (a *Runtime) describeWorker(ctx context.Context, s session.Session, pod *co
 	return w
 }
 
-func (a *Runtime) Ensure(ctx context.Context, sess session.Session) (*runtime.Worker, error) {
+func (a *Runtime) Ensure(ctx context.Context, sess runtime.WorkerSpec) (*runtime.Worker, error) {
 	spec, err := a.workerPod(sess)
 	if err != nil {
 		return nil, err
@@ -178,127 +162,13 @@ func (a *Runtime) Ensure(ctx context.Context, sess session.Session) (*runtime.Wo
 	return describe(pod), nil
 }
 
-func (a *Runtime) Stop(ctx context.Context, sess session.Session, workerID string) error {
+func (a *Runtime) Stop(ctx context.Context, id, workerID string) error {
 	uid := types.UID(workerID)
-	err := a.pods.Delete(ctx, podName(sess.ID), metav1.DeleteOptions{
+	err := a.pods.Delete(ctx, podName(id), metav1.DeleteOptions{
 		Preconditions: &metav1.Preconditions{UID: &uid},
 	})
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
 	return err
-}
-
-func describe(pod *core.Pod) *runtime.Worker {
-	state, reason := podState(pod)
-	worker := &runtime.Worker{ID: string(pod.UID), State: state, Reason: reason, Deleting: pod.DeletionTimestamp != nil}
-	// Permanent setup failures need operator action. A previously running
-	// worker can also be evicted without an exit code.
-	worker.Exited = pod.Status.Phase == core.PodSucceeded || pod.Status.Phase == core.PodFailed && !setupFailed(pod)
-	switch {
-	case setupFailed(pod):
-		worker.Failure = session.Credentials
-	case worker.Exited:
-		worker.Failure = session.Exited
-	case reason == "ImagePullBackOff" || reason == "ErrImagePull":
-		worker.Failure = session.ImagePull
-	case reason == "Unschedulable":
-		worker.Failure = session.Scheduling
-	}
-	if state == runtime.Ready {
-		worker.Address = net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(workerPort))
-	}
-	for _, condition := range pod.Status.Conditions {
-		if condition.Type == core.PodReady {
-			worker.UnreadySince = condition.LastTransitionTime.Time
-		}
-	}
-	for _, status := range pod.Status.ContainerStatuses {
-		if exit := status.State.Terminated; status.Name == "worker" && exit != nil {
-			worker.Outcome = session.RunInterrupted
-			outcome, fields, hasWatermark := strings.Cut(exit.Message, "\n")
-			watermark, admitted, _ := strings.Cut(fields, "\n")
-			if id, err := strconv.ParseInt(watermark, 10, 64); hasWatermark && err == nil && id >= 0 {
-				worker.ExitRecorded = true
-				worker.FinalTurnID = id
-				if turn, err := strconv.ParseInt(admitted, 10, 64); err == nil && turn > 0 && turn == id {
-					worker.AdmittedTurnID = turn
-				}
-			}
-			if exit.ExitCode == 0 || outcome == string(session.RunStartupFailed) {
-				switch session.RunStatus(outcome) {
-				case session.RunCompleted, session.RunFailed, session.RunIdle, session.RunStartupFailed:
-					worker.Outcome = session.RunStatus(outcome)
-				}
-			}
-		}
-	}
-	return worker
-}
-
-func podName(id string) string {
-	return "agenty-worker-" + id
-}
-
-func setupFailed(pod *core.Pod) bool {
-	for _, status := range pod.Status.InitContainerStatuses {
-		if exit := status.State.Terminated; exit != nil && exit.ExitCode != 0 {
-			return true
-		}
-	}
-	return false
-}
-
-func podState(pod *core.Pod) (runtime.WorkerPhase, string) {
-	if pod.DeletionTimestamp != nil {
-		return runtime.Failed, "Worker pod is being deleted"
-	}
-	if setupFailed(pod) {
-		return runtime.Failed, "Worker credential setup failed"
-	}
-	for _, status := range pod.Status.InitContainerStatuses {
-		if waiting := status.State.Waiting; waiting != nil && (waiting.Reason == "ImagePullBackOff" || waiting.Reason == "ErrImagePull") {
-			return runtime.Starting, waiting.Reason
-		}
-	}
-	if pod.Status.Phase == core.PodFailed || pod.Status.Phase == core.PodSucceeded {
-		return runtime.Failed, "Worker pod exited"
-	}
-	for _, status := range pod.Status.ContainerStatuses {
-		if status.State.Terminated != nil {
-			return runtime.Failed, "Worker process exited"
-		}
-		if waiting := status.State.Waiting; waiting != nil {
-			return runtime.Starting, waiting.Reason
-		}
-	}
-	for _, condition := range pod.Status.Conditions {
-		if condition.Type == core.PodScheduled && condition.Status == core.ConditionFalse && condition.Reason == "Unschedulable" {
-			return runtime.Starting, condition.Reason
-		}
-		if condition.Type == core.PodReady && condition.Status == core.ConditionTrue && pod.Status.PodIP != "" {
-			return runtime.Ready, ""
-		}
-	}
-	return runtime.Starting, ""
-}
-
-// The run label must agree with the identity passed to the worker.
-func podRun(pod *core.Pod) string {
-	run := pod.Labels[runLabel]
-	for _, c := range pod.Spec.Containers {
-		if c.Name != "worker" {
-			continue
-		}
-		for _, env := range c.Env {
-			if env.Name == "WORKER_RUN_ID" && env.Value == run {
-				return run
-			}
-		}
-	}
-	return ""
-}
-
-func matchingPod(pod *core.Pod, sess session.Session) bool {
-	return sess.Run.ID != "" && podRun(pod) == sess.Run.ID && pod.UID == types.UID(sess.Run.WorkerID) && pod.Labels[managedLabel] == sess.ID
 }

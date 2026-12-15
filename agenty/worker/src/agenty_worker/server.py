@@ -8,6 +8,7 @@ import signal
 from aiohttp import web
 
 from .events import CursorExpired
+from .inputs import UnknownRequest
 from .worker import AgentRejected, TurnConflict, WorkerUnavailable
 
 
@@ -25,15 +26,18 @@ def create_app(worker, token, *, pod_uid=None):
             raise web.HTTPUnauthorized()
         target_uid = request.headers.get("Agenty-Worker-UID")
         if pod_uid and target_uid is not None and target_uid != pod_uid:
-            raise web.HTTPConflict(text="Worker pod has changed", headers={"Agenty-Identity-Mismatch": "true"})
+            return web.json_response(
+                {"code": "identity_mismatch", "message": "Worker pod has changed"},
+                status=409, headers={"Agenty-Identity-Mismatch": "true"},
+            )
         return await handler(request)
 
     routes = web.RouteTableDef()
 
     @routes.get("/healthz")
     async def health(_request):
-        available = worker.supervisor.online or worker.outcome in {"completed", "failed", "idle"}
-        return web.json_response({"state": worker.state}, status=200 if available else 503)
+        state, available = worker.health()
+        return web.json_response({"state": state}, status=200 if available else 503)
 
     @routes.get("/session")
     async def session(_request):
@@ -42,7 +46,7 @@ def create_app(worker, token, *, pod_uid=None):
     @routes.get("/events")
     async def events(request):
         try:
-            replay, queue = worker.stream.subscribe(request.headers.get("Last-Event-ID", request.query.get("after")))
+            replay, queue = worker.subscribe(request.headers.get("Last-Event-ID", request.query.get("after")))
         except ValueError:
             raise web.HTTPBadRequest(text="Invalid Last-Event-ID")
         except CursorExpired:
@@ -65,16 +69,16 @@ def create_app(worker, token, *, pod_uid=None):
         except ConnectionResetError:
             pass
         finally:
-            worker.stream.disconnect(queue)
+            worker.disconnect(queue)
         return response
 
     @routes.get("/requests")
     async def pending_requests(_request):
-        return web.json_response([item for item, future in worker.pending.values() if not future.done()])
+        return web.json_response(worker.pending_requests())
 
     @routes.get("/messages")
     async def messages(_request):
-        return web.json_response(worker.history.snapshot(), headers={"Cache-Control": "no-store"})
+        return web.json_response(worker.snapshot(), headers={"Cache-Control": "no-store"})
 
     async def read_object(request):
         try:
@@ -95,10 +99,9 @@ def create_app(worker, token, *, pod_uid=None):
             raise web.HTTPBadRequest(text="Expected nonempty text")
         try:
             turn_id = await worker.submit(text, key, expected_run=request.headers.get("Agenty-Run-ID"))
-        except WorkerUnavailable as error:
-            raise web.HTTPConflict(text=str(error), headers={"Retry-After": "1"})
         except TurnConflict as error:
-            raise web.HTTPConflict(text=str(error))
+            headers = {"Retry-After": "1"} if isinstance(error, WorkerUnavailable) else None
+            return web.json_response({"code": error.code, "message": str(error)}, status=409, headers=headers)
         except AgentRejected as error:
             return web.json_response({
                 "code": "turn_ended", "turn_id": error.turn_id, "status": error.status,
@@ -120,26 +123,12 @@ def create_app(worker, token, *, pod_uid=None):
     @routes.post("/requests/{request_id}")
     async def answer(request):
         body = await read_object(request.clone(client_max_size=64 * 1024))
-        pending = worker.pending.get(request.match_info["request_id"])
-        if not pending or pending[1].done():
-            raise web.HTTPNotFound(text="No pending request with that ID")
-        item, future = pending
-        if item["kind"] == "approval":
-            if not isinstance(body.get("allow"), bool):
-                raise web.HTTPBadRequest(text="Expected boolean allow")
-            worker.answer_request(item, future, {"allow": body["allow"]})
-        else:
-            answers = body.get("answers")
-            if not isinstance(answers, dict):
-                raise web.HTTPBadRequest(text="Expected answers by question ID")
-            selected = {}
-            for question in item["questions"]:
-                key = question["id"]
-                values = answers.get(key)
-                if not isinstance(values, list) or not values or not all(isinstance(value, str) for value in values):
-                    raise web.HTTPBadRequest(text="Expected an array of strings for each question ID")
-                selected[key] = values
-            worker.answer_request(item, future, {"answers": selected})
+        try:
+            worker.answer_request(request.match_info["request_id"], body)
+        except UnknownRequest as error:
+            raise web.HTTPNotFound(text=str(error)) from error
+        except ValueError as error:
+            raise web.HTTPBadRequest(text=str(error)) from error
         return web.Response(status=202)
 
     async def run_agent(_app):
@@ -150,11 +139,11 @@ def create_app(worker, token, *, pod_uid=None):
             await worker.shutdown(task)
 
     async def disconnect_clients(_app):
-        worker.stream.close()
+        worker.disconnect_all()
 
     async def stop_on_finish(_app):
         async def shutdown():
-            await worker.finished.wait()
+            await worker.wait_finished()
             # Give the stream time to deliver the saved terminal event and any snapshot fetch.
             await asyncio.sleep(2)
             os.kill(os.getpid(), signal.SIGTERM)

@@ -23,7 +23,7 @@
     "previous_only": "idle\n7\n0",
     "oversized": {"status": "completed", "turn_id": 7}
   },
-  "terminal_code": "turn_ended",
+  "admission_codes": ["identity_mismatch", "run_changed", "turn_conflict", "turn_ended", "worker_unavailable"],
   "outcomes": ["completed", "failed", "interrupted", "cancelled"],
   "report": {
     "run_id": "run",

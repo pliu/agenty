@@ -1,0 +1,129 @@
+from unittest.mock import MagicMock, patch
+
+from claude_agent_sdk import ResultMessage
+
+from agenty_worker.worker import AgentRejected, TurnConflict, Worker
+from tests.worker_case import WorkerCase
+
+
+class AgentTests(WorkerCase):
+    async def test_codex_turn_notification_survives_late_rpc_timeout(self):
+        worker = Worker("codex", None, self.history)
+        agent = worker.agent
+        agent.thread_id = "thread"
+        worker.ready()
+        worker.start_turn("test")
+
+        async def delayed_response(method, params):
+            agent.notification("turn/started", {"turn": {"id": "provider-turn"}})
+            raise TimeoutError
+
+        with patch.object(agent.rpc, "call", delayed_response):
+            await agent.send("test")
+        self.assertEqual(worker.state, "running")
+        self.assertEqual(agent.turn_id, "provider-turn")
+
+    async def test_provider_crash_retires_interactive_worker(self):
+        self.worker.ready()
+        with self.assertLogs(level="ERROR"), patch.object(self.worker.agent, "run", side_effect=RuntimeError):
+            await self.worker.run()
+        self.assertTrue(self.worker.finished.is_set())
+        self.assertEqual(self.worker.outcome, "interrupted")
+
+    async def test_ambiguous_timeout_does_not_admit_a_second_turn(self):
+        worker = Worker("codex", None, self.history)
+        worker.ready()
+        with self.assertLogs(level="ERROR"), patch.object(worker.agent.rpc, "call", side_effect=TimeoutError):
+            with self.assertRaises(AgentRejected):
+                await worker.submit("first")
+        worker.agent.notification("turn/started", {"turn": {"id": "old"}})
+        with self.assertRaises(TurnConflict):
+            await worker.submit("second")
+        self.assertTrue(worker.finished.is_set())
+
+    async def test_stale_codex_completion_is_ignored(self):
+        worker = Worker("codex", None, self.history)
+        worker.ready()
+        worker.start_turn("new turn")
+        agent = worker.agent
+        agent.notification("turn/started", {"turn": {"id": "new"}})
+        agent.notification("item/completed", {"turnId": "old", "item": {
+            "type": "agentMessage", "id": "m", "phase": "final_answer", "text": "wrong"}})
+        agent.notification("turn/completed", {"turn": {"id": "old", "status": "completed"}})
+        self.assertEqual(worker.state, "running")
+        self.assertIsNone(agent.final_answer)
+        self.assertEqual(agent.turn_id, "new")
+
+    async def test_claude_interrupt_during_streaming_or_tool_use(self):
+        for reason in ("aborted_streaming", "aborted_tools"):
+            with self.subTest(reason=reason):
+                async def messages():
+                    self.worker.start_turn("test")
+                    yield ResultMessage(
+                        subtype="success", duration_ms=0, duration_api_ms=0, is_error=False,
+                        num_turns=1, session_id="fixture", terminal_reason=reason,
+                    )
+
+                with patch("claude_agent_sdk.ClaudeSDKClient") as sdk:
+                    client = sdk.return_value.__aenter__.return_value
+                    client.receive_messages = messages
+                    await self.worker.agent.run()
+                self.assertEqual(self.history.snapshot()["messages"][-1]["status"], "interrupted")
+
+    async def test_codex_permissions_on_start_and_resume(self):
+        for one_shot, policy, sandbox, approval in [
+            (True, None, "danger-full-access", "never"),
+            (True, "ask", "workspace-write", "on-request"),
+            (False, None, "workspace-write", "on-request"),
+        ]:
+            for previous in (None, "saved"):
+                with self.subTest(one_shot=one_shot, policy=policy, previous=previous):
+                    worker = Worker("codex", None, self.history, one_shot=one_shot, policy=policy)
+                    agent = worker.agent
+                    with (
+                        patch("asyncio.create_subprocess_exec"),
+                        patch.object(agent.rpc, "read_events"),
+                        patch.object(agent.rpc, "write"),
+                        patch.object(agent.rpc, "call", return_value={"thread": {"id": "test"}}) as rpc,
+                        patch.object(worker, "provider_session", return_value=previous),
+                    ):
+                        await agent.run()
+                    worker.supervisor.finish("idle")
+                    method, params = rpc.await_args.args
+                    self.assertEqual(method, "thread/resume" if previous else "thread/start")
+                    self.assertEqual(params["sandbox"], sandbox)
+                    self.assertEqual(params["approvalPolicy"], approval)
+
+    async def test_claude_permissions(self):
+        for one_shot, policy, mode in [
+            (True, None, "bypassPermissions"),
+            (True, "ask", "default"),
+            (False, None, "default"),
+        ]:
+            with self.subTest(one_shot=one_shot, policy=policy):
+                worker = Worker("claude", None, self.history, one_shot=one_shot, policy=policy)
+                with patch("claude_agent_sdk.ClaudeSDKClient") as sdk:
+                    sdk.return_value.__aenter__.return_value = MagicMock()
+                    await worker.agent.run()
+                worker.supervisor.finish("idle")
+                options = sdk.call_args.args[0]
+                self.assertEqual(options.permission_mode, mode)
+                self.assertEqual(options.can_use_tool is None, mode == "bypassPermissions")
+
+    async def test_codex_partial_and_failure_are_distinct_from_final_answer(self):
+        worker = Worker("codex", None, self.history)
+        worker.ready()
+        for status in ("failed", "interrupted", "completed"):
+            worker.start_turn("prompt")
+            notify = worker.agent.notification
+            notify("turn/started", {"turn": {"id": status}})
+            notify("item/agentMessage/delta", {"turnId": status, "itemId": "i", "delta": "progress"})
+            notify("turn/completed", {"turn": {"id": status, "status": status, "error": {
+                "message": "private", "codexErrorInfo": "rateLimitExceeded"}}})
+            message = self.history.snapshot()["messages"][-1]
+            self.assertEqual(message["text"], "")
+            self.assertEqual(message["partial_text"], "progress")
+            self.assertEqual(message["status"], status)
+            self.assertNotIn("private", str(message))
+            if status == "failed":
+                self.assertEqual(message["failure"], "rate_limit")

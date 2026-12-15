@@ -19,7 +19,7 @@ func sessionLabels(id string) map[string]string {
 	return map[string]string{managedLabel: id, shardLabel: strconv.Itoa(session.Shard(id))}
 }
 
-func (a *Runtime) workerPod(sess session.Session) (*core.Pod, error) {
+func (a *Runtime) workerPod(sess runtime.WorkerSpec) (*core.Pod, error) {
 	worker := core.Container{
 		Name:            "worker",
 		Image:           a.config.WorkerImage,
@@ -30,7 +30,7 @@ func (a *Runtime) workerPod(sess session.Session) (*core.Pod, error) {
 			{Name: "WORKER_MODE", Value: sess.Mode},
 			{Name: "WORKER_POLICY", Value: sess.Policy},
 			{Name: "WORKER_METRICS_URL", Value: "http://" + a.config.CoordinatorService + "/internal/turns/" + sess.ID},
-			{Name: "WORKER_RUN_ID", Value: sess.Run.ID},
+			{Name: "WORKER_RUN_ID", Value: sess.RunID},
 			{Name: "WORKER_POD_UID", ValueFrom: &core.EnvVarSource{
 				FieldRef: &core.ObjectFieldSelector{FieldPath: "metadata.uid"},
 			}},
@@ -67,15 +67,15 @@ func (a *Runtime) workerPod(sess session.Session) (*core.Pod, error) {
 		},
 	}
 
-	pod.Labels[runLabel] = sess.Run.ID
-	if sess.Reader.ID != "" && sess.Reader.ID == sess.Run.ID {
+	pod.Labels[runLabel] = sess.RunID
+	if sess.Reader {
 		pod.Labels[readerLabel] = "true"
 		pod.Spec.ActiveDeadlineSeconds = ptr(int64(90))
 		pod.Spec.Volumes[0].PersistentVolumeClaim.ReadOnly = true
 		c := &pod.Spec.Containers[0]
 		c.VolumeMounts[0].ReadOnly = true
 		c.Command = []string{"python", "-I", "-m", "agenty_worker.reader"}
-		c.Env = []core.EnvVar{{Name: "WORKER_RUN_ID", Value: sess.Run.ID}, {Name: "WORKER_POD_UID", ValueFrom: &core.EnvVarSource{FieldRef: &core.ObjectFieldSelector{FieldPath: "metadata.uid"}}}}
+		c.Env = []core.EnvVar{{Name: "WORKER_RUN_ID", Value: sess.RunID}, {Name: "WORKER_POD_UID", ValueFrom: &core.EnvVarSource{FieldRef: &core.ObjectFieldSelector{FieldPath: "metadata.uid"}}}}
 		return pod, nil
 	}
 	if spec, ok := providers[sess.Provider]; ok && !a.config.Disabled[sess.Provider] {
@@ -85,26 +85,10 @@ func (a *Runtime) workerPod(sess session.Session) (*core.Pod, error) {
 	return nil, &runtime.Rejected{Failure: session.Rejected, Reason: "Unknown or disabled agent provider"}
 }
 
-func claimName(id string) string {
-	return "agenty-state-" + id
-}
-
-func (a *Runtime) workerClaim(sess session.Session) *core.PersistentVolumeClaim {
-	return &core.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: claimName(sess.ID), Namespace: a.config.Namespace,
-			Labels:      sessionLabels(sess.ID),
-			Annotations: map[string]string{resourceKey: sess.ResourceKey},
-		},
-		Spec: core.PersistentVolumeClaimSpec{
-			AccessModes: []core.PersistentVolumeAccessMode{core.ReadWriteOnce},
-			Resources: core.VolumeResourceRequirements{
-				Requests: core.ResourceList{core.ResourceStorage: a.config.WorkerStorage},
-			},
-		},
-	}
-}
-
 func ptr[T any](value T) *T {
 	return &value
+}
+
+func podName(id string) string {
+	return "agenty-worker-" + id
 }

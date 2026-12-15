@@ -25,7 +25,7 @@ func TestWorkerContract(t *testing.T) {
 		Policies       []struct{ Mode, Policy, Expected string }
 		Providers      []string
 		Tools, Errors  []string
-		TerminalCode   string `json:"terminal_code"`
+		AdmissionCodes []string `json:"admission_codes"`
 		Outcomes       []session.RunStatus
 		Report         Report
 	}
@@ -47,7 +47,7 @@ func TestWorkerContract(t *testing.T) {
 			t.Fatal(tc, opt, err)
 		}
 	}
-	if !slices.Equal(wire.Tools, Tools) || !slices.Equal(wire.Errors, Errors) || wire.TerminalCode != "turn_ended" {
+	if !slices.Equal(wire.Tools, Tools) || !slices.Equal(wire.Errors, Errors) || !slices.Equal(wire.AdmissionCodes, worker.AdmissionCodes()) {
 		t.Fatal("worker vocabulary drift")
 	}
 	var providers []string

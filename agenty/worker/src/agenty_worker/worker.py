@@ -3,21 +3,25 @@
 import asyncio
 from contextlib import suppress
 import logging
-from uuid import uuid4
 
 from .agents import PROVIDERS
 from .agents.base import TurnStatus
-from .supervisor import Supervisor
 from .events import EventStream
+from .inputs import Inputs
 from .metrics import Reporter, TurnMetrics, TurnReports
+from .supervisor import Supervisor
 
 
 class TurnConflict(Exception):
-    pass
+    code = "turn_conflict"
+
+
+class RunChanged(TurnConflict):
+    code = "run_changed"
 
 
 class WorkerUnavailable(TurnConflict):
-    pass
+    code = "worker_unavailable"
 
 
 class AgentRejected(Exception):
@@ -52,7 +56,31 @@ class Worker:
         self.last_admitted = 0
         self.turn_id = None
         self.stream = EventStream(history)
-        self.pending = {}
+        self._inputs = Inputs(self.emit, lambda pending: self.metrics.waiting(pending))
+
+    def health(self):
+        return self.state, self.supervisor.online or self.outcome in {"completed", "failed", "idle"}
+
+    def snapshot(self):
+        return self.history.snapshot()
+
+    def subscribe(self, cursor):
+        return self.stream.subscribe(cursor)
+
+    def disconnect(self, queue):
+        self.stream.disconnect(queue)
+
+    def disconnect_all(self):
+        self.stream.close()
+
+    async def wait_finished(self):
+        await self.finished.wait()
+
+    def pending_requests(self):
+        return self._inputs.requests()
+
+    def answer_request(self, request_id, body):
+        self._inputs.answer(request_id, body)
 
     @property
     def outcome(self):
@@ -118,13 +146,7 @@ class Worker:
 
     def complete(self, status: TurnStatus, *, answer: str | None = None, usage_grace: float = 0):
         if self.state == "running":
-            for item, future in tuple(self.pending.values()):
-                if item["turn_id"] == self.turn_id:
-                    self.pending.pop(item["id"])
-                    future.cancel()
-                    self.emit("input.resolved", {
-                        "id": item["id"], "turn_id": self.turn_id, "status": "cancelled",
-                    })
+            self._inputs.cancel_turn(self.turn_id)
             # Only a successful answer is public. Error payloads may include
             # provider details and must never replace a streamed partial reply.
             result = {"status": status, "result": answer if status == "completed" else None}
@@ -141,26 +163,7 @@ class Worker:
     async def ask(self, kind, details):
         if self.policy == "bypass":
             return {"allow": False} if kind == "approval" else {"answers": {}}
-        request_id = str(uuid4())
-        item = {"id": request_id, "kind": kind, "turn_id": self.turn_id, **details}
-        future = asyncio.get_running_loop().create_future()
-        self.emit("input.requested", item)
-        self.pending[request_id] = (item, future)
-        self.metrics.waiting(True)
-        try:
-            return await future
-        finally:
-            if self.pending.pop(request_id, None) is not None:
-                self.metrics.waiting(bool(self.pending))
-                self.emit("input.resolved", {"id": request_id, "turn_id": item["turn_id"], "status": "cancelled"})
-
-    def answer_request(self, item, future, response):
-        self.emit("input.resolved", {
-            "id": item["id"], "turn_id": item["turn_id"], "status": "answered", "response": response,
-        })
-        self.pending.pop(item["id"])
-        self.metrics.waiting(bool(self.pending))
-        future.set_result(response)
+        return await self._inputs.ask(self.turn_id, kind, details)
 
     def fail_provider(self):
         """Retire this process when the provider connection cannot be reused."""
@@ -193,10 +196,10 @@ class Worker:
                     raise AgentRejected(previous["id"], previous["status"])
                 return previous["id"]
         if expected_run is not None and expected_run != self.run_id:
-            raise TurnConflict("Run has changed")
+            raise RunChanged("Run has changed")
         if self.one_shot and self.run_id:
             if key and key != self.run_id:
-                raise TurnConflict("Run has changed")
+                raise RunChanged("Run has changed")
             previous = self.history.turn_for_run(self.run_id)
             if previous:
                 if key == self.run_id and text == previous["prompt"]:

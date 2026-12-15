@@ -40,15 +40,15 @@ func (c *controller) scope(ctx context.Context, id string) (session.ScopedStore,
 	return c.scopes[shard], nil
 }
 
-func (c *controller) GetForReconcile(ctx context.Context, id string) (session.Session, error) {
+func (c *controller) GetForReconcile(ctx context.Context, id string) (session.ReconcileState, error) {
 	s, err := c.scope(ctx, id)
 	if err != nil {
-		return session.Session{}, err
+		return session.ReconcileState{}, err
 	}
 	return s.GetForReconcile(ctx, id)
 }
 
-func (c *controller) SaveObservation(ctx context.Context, next session.Session, o session.Observation) (bool, error) {
+func (c *controller) SaveObservation(ctx context.Context, next session.ReconcileState, o session.Observation) (bool, error) {
 	s, err := c.scope(ctx, next.ID)
 	if err != nil {
 		return false, err
@@ -64,18 +64,18 @@ func (c *controller) Delete(ctx context.Context, id string, revision int64) (boo
 	return s.Delete(ctx, id, revision)
 }
 
-func (c *controller) WithDispatch(ctx context.Context, next session.Session, send func(context.Context) (int64, error)) (int64, error) {
-	s, err := c.scope(ctx, next.ID)
-	if err != nil {
-		return 0, err
-	}
-	return s.WithDispatch(ctx, next, send)
-}
-
-func (c *controller) FinishedWorker(ctx context.Context, id, run, uid string, verified bool) (bool, error) {
+func (c *controller) WithAdmission(ctx context.Context, id string, admit func(session.Admission) (session.Receipt, error)) error {
 	s, err := c.scope(ctx, id)
 	if err != nil {
-		return false, err
+		return err
 	}
-	return s.FinishedWorker(ctx, id, run, uid, verified)
+	return s.WithAdmission(ctx, id, admit)
+}
+
+func (c *controller) FinishedWorker(ctx context.Context, id, run string) (string, bool, error) {
+	s, err := c.scope(ctx, id)
+	if err != nil {
+		return "", false, err
+	}
+	return s.FinishedWorker(ctx, id, run)
 }

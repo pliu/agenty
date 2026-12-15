@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 type Service struct {
@@ -38,41 +37,6 @@ func newID() string {
 
 func now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
-const (
-	MaxTitleRunes = 80
-	MaxKeyBytes   = 128
-)
-
-var ErrInvalidOptions = errors.New("invalid session options")
-
-func validTitle(title string) bool {
-	return utf8.RuneCountInString(title) <= MaxTitleRunes && !strings.ContainsRune(title, 0)
-}
-
-func (opts *Options) Normalize() error {
-	if opts.Mode == "" {
-		opts.Mode = ModeInteractive
-	}
-	if opts.Mode != ModeInteractive && opts.Mode != ModeOneShot {
-		return fmt.Errorf("%w: expected interactive or one-shot", ErrInvalidOptions)
-	}
-	if opts.Policy == "" {
-		opts.Policy = PolicyAsk
-		if opts.Mode == ModeOneShot {
-			opts.Policy = PolicyBypass
-		}
-	}
-	if opts.Policy != PolicyAsk && !(opts.Mode == ModeOneShot && opts.Policy == PolicyBypass) {
-		return fmt.Errorf("%w: expected ask, or bypass for one-shot only", ErrInvalidOptions)
-	}
-	opts.Model = strings.TrimSpace(opts.Model)
-	opts.Title = strings.TrimSpace(opts.Title)
-	if len(opts.Model) > 128 || !validTitle(opts.Title) || strings.ContainsRune(opts.Model, 0) {
-		return fmt.Errorf("%w: invalid model or title", ErrInvalidOptions)
-	}
-	return nil
-}
-
 func (s *Service) Create(ctx context.Context, opts Options, key string) (Session, error) {
 	if err := opts.Normalize(); err != nil {
 		return Session{}, err
@@ -80,8 +44,13 @@ func (s *Service) Create(ctx context.Context, opts Options, key string) (Session
 	if len(key) > MaxKeyBytes {
 		return Session{}, fmt.Errorf("%w: idempotency key too long", ErrInvalidOptions)
 	}
-	session := Session{Binding: opts.Binding, ID: newID(), Provider: opts.Provider, Model: opts.Model, Mode: opts.Mode,
-		Title: opts.Title, InitialTitle: opts.Title, ResourceKey: newID(), Policy: opts.Policy, CreatedAt: now(), State: StateStopped, DesiredState: DesiredStopped}
+	session := Session{
+		Binding: opts.Binding, Title: opts.Title, InitialTitle: opts.Title, CreatedAt: now(),
+		ReconcileState: ReconcileState{
+			ID: newID(), ResourceKey: newID(), Provider: opts.Provider, Model: opts.Model,
+			Mode: opts.Mode, Policy: opts.Policy, State: StateStopped, DesiredState: DesiredStopped,
+		},
+	}
 	if opts.Mode == ModeInteractive {
 		session.start()
 	}
@@ -96,19 +65,6 @@ func (s *Service) Create(ctx context.Context, opts Options, key string) (Session
 		s.OnCreated(result.Provider, result.Mode)
 	}
 	return result, nil
-}
-
-func (session *Session) start() {
-	session.DesiredState = DesiredRunning
-	session.State, session.Reason = StateStarting, ""
-	session.Run = Run{ID: newID(), StartedAt: now(), Status: RunStarting}
-}
-
-func (r *Run) Finish(outcome RunStatus) {
-	r.Address = ""
-	if r.ID != "" && r.FinishedAt == "" {
-		r.FinishedAt, r.Status, r.Pending = now(), outcome, ""
-	}
 }
 
 // Retry user edits against the latest revision. Runtime observations use
@@ -135,9 +91,19 @@ func (s *Service) update(ctx context.Context, id string, edit func(*Session)) (S
 	}
 }
 
+func (s ReconcileState) StartResult() error {
+	if s.Mode == ModeOneShot {
+		return ErrUseRuns
+	}
+	if s.State != StateStarting && s.State != StateReady {
+		return fmt.Errorf("Worker is %s", s.State)
+	}
+	return nil
+}
+
 func (s *Service) Start(ctx context.Context, id string) (Session, error) {
 	return s.update(ctx, id, func(session *Session) {
-		if session.Mode == ModeInteractive && (session.State == StateStopped || session.State == StateFailed) {
+		if session.Mode == ModeInteractive && session.canBeginRun() {
 			session.StartupFailures = 0
 			session.RestartCount = 0
 			session.start()

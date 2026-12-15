@@ -78,7 +78,7 @@ func (m *Metrics) Reconciled(elapsed time.Duration, retry, failed bool) {
 }
 
 // Transition is called only after a successful conditional write.
-func (m *Metrics) Transition(before, after session.Session, code session.FailureCode) {
+func (m *Metrics) Transition(before, after session.ReconcileState, code session.FailureCode) {
 	if before.State == session.StateRecovering && after.State == session.StateStarting {
 		m.restarts.WithLabelValues(after.Provider, "interrupted").Inc()
 	}

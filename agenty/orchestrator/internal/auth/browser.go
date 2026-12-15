@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"net/http"
-	"strings"
 	"time"
 )
 
@@ -30,10 +29,14 @@ type Store interface {
 }
 
 type userKey struct{}
+type login struct {
+	user User
+	key  string
+}
 
 func Current(r *http.Request) User {
-	user, _ := r.Context().Value(userKey{}).(User)
-	return user
+	current, _ := r.Context().Value(userKey{}).(login)
+	return current.user
 }
 
 func random() string {
@@ -91,17 +94,24 @@ func (s *Server) Require(next http.Handler) http.Handler {
 			http.Error(w, "Sign in required", 401)
 			return
 		}
-		ctx, cancel := context.WithDeadline(context.WithValue(r.Context(), userKey{}, u), u.Expires)
+		ctx, cancel := context.WithDeadline(context.WithValue(r.Context(), userKey{}, login{u, key}), u.Expires)
 		defer cancel()
-		if strings.HasSuffix(r.URL.Path, "/events") {
-			// Revocation must reach long-lived subscriptions on other replicas too.
-			go s.watch(ctx, cancel, key)
-		}
 		authenticated := r.WithContext(ctx)
 		next.ServeHTTP(w, authenticated)
 		// The outer HTTP metrics middleware records the matched route pattern.
 		r.Pattern = authenticated.Pattern
 	})
+}
+
+// WatchLogin ends an authenticated stream when a logout on any replica
+// revokes its login. The caller cancels ctx when the stream closes.
+func (s *Server) WatchLogin(ctx context.Context, cancel context.CancelFunc) {
+	current, ok := ctx.Value(userKey{}).(login)
+	if !ok {
+		cancel()
+		return
+	}
+	go s.watch(ctx, cancel, current.key)
 }
 
 func (s *Server) watch(ctx context.Context, cancel context.CancelFunc, key string) {

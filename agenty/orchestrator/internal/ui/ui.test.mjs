@@ -249,7 +249,7 @@ test("known failure categories and terminal receipts follow the worker contract"
   const fixture = new URL("../../../contracts/worker.json", import.meta.url);
   const contract = JSON.parse(readFileSync(fixture, "utf8"));
   assert.deepEqual([...Object.keys(failures), "other"].sort(), contract.errors);
-  assert.equal(contract.terminal_code, "turn_ended");
+  assert.ok(contract.admission_codes.includes("turn_ended"));
 });
 
 test("interactive submissions target the run from the protocol fixture", async t => {

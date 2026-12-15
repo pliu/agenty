@@ -1,10 +1,6 @@
-package pricing
+package session
 
-import (
-	"testing"
-
-	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
-)
+import "testing"
 
 func TestCumulativeGapsAndResets(t *testing.T) {
 	b := Balance{}
@@ -12,7 +8,7 @@ func TestCumulativeGapsAndResets(t *testing.T) {
 		reading, want int64
 		partial       bool
 	}{{100, 100, false}, {-1, 100, true}, {130, 130, false}, {130, 130, false}, {10, 130, true}, {15, 135, true}} {
-		cost := session.CostUpdate{Cumulative: true}
+		cost := CostUpdate{Cumulative: true}
 		if tc.reading >= 0 {
 			cost.NanoUSD = &tc.reading
 		}

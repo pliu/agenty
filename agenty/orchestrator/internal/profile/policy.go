@@ -6,8 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/pliu/agenty/agenty/orchestrator/api/v1alpha1"
-	"github.com/pliu/agenty/agenty/orchestrator/internal/auth"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 )
 
@@ -26,21 +24,24 @@ type Policy struct {
 	groups      []string
 }
 
-// valid rejects unsupported policies even if the installed CRD is newer
-// than this API replica. Only an explicit empty list grants universal access.
-func valid(p *v1alpha1.AgentProfile) bool {
-	if p == nil || p.Name == "" || p.DeletionTimestamp != nil {
-		return false
-	}
-	spec := p.Spec
-	if strings.TrimSpace(spec.DisplayName) == "" || spec.Identity != "delegated" ||
-		spec.Mode != session.ModeInteractive || spec.Policy != session.PolicyAsk || spec.AllowedGroups == nil {
-		return false
-	}
-	return !slices.ContainsFunc(spec.AllowedGroups, func(g string) bool { return strings.TrimSpace(g) == "" })
+type Principal struct {
+	Issuer, Subject string
+	Groups          []string
 }
 
-func (p Policy) Allows(u auth.User) bool {
+// NewPolicy accepts only supported launch rules. Only an explicit empty
+// group list grants access to every authenticated principal.
+func NewPolicy(d Description, groups []string) (Policy, bool) {
+	if d.ID == "" || strings.TrimSpace(d.Name) == "" || d.Identity != "delegated" || d.Mode != session.ModeInteractive || d.Policy != session.PolicyAsk ||
+		groups == nil || slices.ContainsFunc(groups, func(g string) bool { return strings.TrimSpace(g) == "" }) {
+		return Policy{}, false
+	}
+	return Policy{description: d, groups: slices.Clone(groups)}, true
+}
+
+func (p Policy) ID() string { return p.description.ID }
+
+func (p Policy) Allows(u Principal) bool {
 	if p.groups == nil || u.Issuer == "" || u.Subject == "" {
 		return false
 	}
@@ -52,7 +53,7 @@ func (p Policy) Allows(u auth.User) bool {
 
 // Visible checks the immutable grant recorded at launch. Group rules only
 // authorize new grants. Neither a profile update nor name reuse changes one.
-func Visible(u auth.User, item session.Summary) bool {
+func Visible(u Principal, item session.Access) bool {
 	return u.Issuer != "" && u.Subject != "" && item.Issuer == u.Issuer && item.Subject == u.Subject &&
 		item.Profile != "" && item.Identity == "delegated" && item.Mode == session.ModeInteractive && item.Policy == session.PolicyAsk
 }
@@ -60,7 +61,7 @@ func Visible(u auth.User, item session.Summary) bool {
 var ErrForbidden = errors.New("no permission to launch this profile")
 
 // Apply authorizes a launch and copies its immutable settings into the session.
-func (p Policy) Apply(u auth.User, options *session.Options) error {
+func (p Policy) Apply(u Principal, options *session.Options) error {
 	if !p.Allows(u) {
 		return ErrForbidden
 	}

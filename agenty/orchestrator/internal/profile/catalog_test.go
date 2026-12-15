@@ -1,44 +1,37 @@
 package profile
 
-import (
-	"testing"
-
-	"github.com/pliu/agenty/agenty/orchestrator/api/v1alpha1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-)
+import "testing"
 
 func TestSnapshotLifetime(t *testing.T) {
 	c := NewCatalog("main")
-	p := &v1alpha1.AgentProfile{
-		ObjectMeta: metav1.ObjectMeta{Name: "main"},
-		Spec:       v1alpha1.AgentProfileSpec{DisplayName: "Developer", Identity: "delegated", Mode: "interactive", Policy: "ask", AllowedGroups: []string{}},
+	groups := []string{"dev"}
+	p, ok := NewPolicy(Description{ID: "main", Name: "Developer", Identity: "delegated", Mode: "interactive", Policy: "ask"}, groups)
+	if !ok {
+		t.Fatal("invalid policy")
 	}
-	profiles := Set{p.Name: p}
+	profiles := Set{p.ID(): p}
 	c.Replace(profiles)
 	first := c.Current()
 	got, ok := first.Lookup("")
-	if !ok || got.description.ID != p.Name {
+	if !ok || got.description.ID != p.ID() {
 		t.Fatal("lookup should return the published policy")
 	}
-	updated := p.DeepCopy()
-	p.Spec.AllowedGroups = append(p.Spec.AllowedGroups, "admin")
-	if len(got.groups) != 0 {
-		t.Fatal("watch object mutated policy")
+	groups[0] = "admin"
+	if got.groups[0] != "dev" {
+		t.Fatal("source mutation changed policy")
 	}
-	updated.ResourceVersion = "9"
-	profiles[p.Name] = updated
 	c.Replace(profiles)
 	if c.Current() != first {
-		t.Fatal("metadata change interrupted active streams")
+		t.Fatal("unchanged policy interrupted active streams")
 	}
-	delete(profiles, p.Name)
+	delete(profiles, p.ID())
 	c.Replace(profiles)
 	select {
 	case <-first.Changed():
 	default:
 		t.Fatal("profile removal should notify subscribers")
 	}
-	if got, ok := first.Lookup(""); !ok || got.description.ID != p.Name {
+	if got, ok := first.Lookup(""); !ok || got.description.ID != p.ID() {
 		t.Fatal("earlier snapshot was mutated")
 	}
 	if _, ok := c.Current().Lookup(""); ok {

@@ -1,18 +1,14 @@
 package profile
 
 import (
-	"log"
 	"maps"
 	"reflect"
 	"slices"
 	"sync/atomic"
-
-	"github.com/pliu/agenty/agenty/orchestrator/api/v1alpha1"
-	"github.com/pliu/agenty/agenty/orchestrator/internal/auth"
 )
 
-// Set holds read-only objects from a Kubernetes list or watch, keyed by name.
-type Set map[string]*v1alpha1.AgentProfile
+// Set holds immutable launch policies, keyed by name.
+type Set map[string]Policy
 
 // Catalog has one writer (the namespace watch) and many concurrent readers.
 type Catalog struct {
@@ -23,7 +19,7 @@ type Catalog struct {
 // A snapshot is immutable. Its lifetime ends on a policy change or loss of sync.
 type Snapshot struct {
 	defaultID string
-	byID      map[string]Policy
+	byID      Set
 	order     []string
 	changed   chan struct{}
 }
@@ -35,18 +31,10 @@ func (c *Catalog) Current() *Snapshot { return c.current.Load() }
 // Replace publishes the whole set atomically. A nil map means unavailable,
 // while an empty map is a successful sync with no eligible profiles.
 func (c *Catalog) Replace(profiles Set) {
-	var policies map[string]Policy
-	if profiles != nil {
-		policies = make(map[string]Policy, len(profiles))
-		for id, p := range profiles {
-			if !valid(p) || p.Name != id {
-				log.Printf("ignoring invalid AgentProfile %q", id)
-				continue
-			}
-			policies[id] = Policy{
-				description: Description{ID: id, Name: p.Spec.DisplayName, Identity: p.Spec.Identity, Mode: p.Spec.Mode, Policy: p.Spec.Policy},
-				groups:      slices.Clone(p.Spec.AllowedGroups),
-			}
+	policies := maps.Clone(profiles)
+	for id, p := range policies {
+		if id == "" || p.ID() != id {
+			delete(policies, id)
 		}
 	}
 	old := c.Current()
@@ -76,7 +64,7 @@ func (s *Snapshot) Lookup(id string) (Policy, bool) {
 	return p, ok
 }
 
-func (s *Snapshot) Allowed(u auth.User) []Description {
+func (s *Snapshot) Allowed(u Principal) []Description {
 	out := []Description{}
 	for _, id := range s.order {
 		if p := s.byID[id]; p.Allows(u) {

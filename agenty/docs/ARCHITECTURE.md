@@ -27,7 +27,15 @@ flowchart LR
 
 Envoy routes the embedded UI and [session API](../orchestrator/README.md#session-api) to the API Service. The API checks [sign-in and session ownership](AUTH.md) before forwarding a request. Any replica can proxy a chat using the worker address and UID recorded in PostgreSQL. Only ready workers with a known identity are eligible. Workers send [turn reports](METRICS.md#delivery-and-limits) to the same internal Service. They have no individual ingress routes.
 
-Controllers own all Kubernetes operations. Each watches the worker pods for its assigned shards. Shard queues share four reconciliation slots per controller. A keyed queue serializes work on each session and backs off after transient errors. See [shard assignment and failover](SCALING.md#shard-assignment-and-failover) for membership, fencing and recovery.
+The API watches AgentProfiles and converts them to immutable launch policies. Controllers manage worker pods and volumes. Each watches the worker pods for its assigned shards. Shard queues share four reconciliation slots per controller. A keyed queue serializes work on each session and backs off after transient errors. See [shard assignment and failover](SCALING.md#shard-assignment-and-failover) for membership, fencing and recovery.
+
+## Data flow inside the coordinator
+
+The API reads a summary for lists and session events. A proxy request reads the launch grant and worker or reader endpoint in one query. The session package checks whether the requested operation is allowed for that endpoint. A stopped session can serve a history snapshot only during its reader lease.
+
+A controller reads the session’s reconciliation state, classifies the observed pod and chooses an action using the observation time. The decision includes the next check delay. The executor verifies shard ownership before external writes and passes exit evidence to the lifecycle update. The runtime receives only the identity and configuration needed for that operation.
+
+PostgreSQL locks and loads the current rows before the session package checks dispatch eligibility or accepts a turn report. The transaction commits any receipt repair, report cursor and balance changes together. Notifications become visible after commit.
 
 ## What survives a restart
 
