@@ -27,16 +27,11 @@ Use estimates to compare workloads. Actual subscription charges, special service
 
 ## Turns
 
-The worker starts timing each [turn](ARCHITECTURE.md#session-lifecycle) after provisioning. The worker pauses its clock while any question or approval is pending. Overlapping waits count once. This also pauses any parallel tool measurements.
-
 | Metric | Meaning |
 | --- | --- |
 | `agenty_turns_total` | Terminal turns by provider, model, mode and outcome. The provider determines the outcome. |
-| `agenty_turn_duration_seconds` | Active duration by provider, model and mode, including failed and interrupted turns. |
-| `agenty_time_to_first_response_seconds` | Active time to first assistant text. A final reply counts if no text streamed. Turns without text have no observation. |
 | `agenty_tokens_total` | Tokens by provider, model and type. Input and output exclude separately counted cache reads, cache writes and reasoning where the provider reports them. |
 | `agenty_tool_calls_total` | Calls by provider, tool category and outcome. Unfinished calls count as interrupted. |
-| `agenty_tool_duration_seconds` | Observed time between tool start and result, grouped by provider and tool category. |
 | `agenty_provider_errors_total` | Affected turns counted once per provider and error category. Filter with `agenty_provider_errors_total{reason="rate_limit"}` for rate limits. |
 
 Claude reports cumulative usage by model. The first turn after resuming uses deduplicated assistant messages or turn totals so restored usage is excluded. Codex reports thread totals and last-request counts separately from model selection. Malformed totals leave the previous baseline intact. After a turn with no usable usage update, the next turn starts from its last-request counts. The worker allows up to 250 ms for late usage before sending its report. The next completion or shutdown ends the wait early. A late update tagged for the previous turn can still correct its counts and the next turn’s baseline. If the previous report was already sent or the new turn has observed usage, the worker flags uncertain attribution as partial. The worker uses the thread's resolved model and follows reroute events. Attribution is approximate when multiple models contribute between usage updates. Unavailable usage is omitted. Model labels are limited to 64 distinct names per coordinator process, with `unknown` for missing or invalid names and `other` for overflow.

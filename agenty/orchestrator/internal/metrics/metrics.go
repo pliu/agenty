@@ -29,7 +29,6 @@ type API struct {
 	latency                              *prometheus.HistogramVec
 	streams                              prometheus.Gauge
 	turns, tokens, tools, providerErrors *prometheus.CounterVec
-	duration, first, toolDuration        *prometheus.HistogramVec
 
 	mu     sync.Mutex
 	models map[string]bool
@@ -77,9 +76,6 @@ func NewAPI() *API {
 	m.turns = m.counter("turns_total", "Reported terminal turns.", "provider", "model", "mode", "outcome")
 	m.tokens = m.counter("tokens_total", "Reported tokens in mutually exclusive categories.", "provider", "model", "type")
 	m.tools = m.counter("tool_calls_total", "Reported tool calls by normalized tool category.", "provider", "tool", "outcome")
-	m.duration = m.hist("turn_duration", "Turn wall time excluding pending user input.", seconds, "provider", "model", "mode")
-	m.first = m.hist("time_to_first_response", "Active time to first assistant text for turns with text.", seconds, "provider", "model", "mode")
-	m.toolDuration = m.hist("tool_duration", "Observed active tool duration.", seconds, "provider", "tool")
 	m.providerErrors = m.counter("provider_errors_total", "Turns affected by a provider error, once per reason.", "provider", "reason")
 	return m
 }

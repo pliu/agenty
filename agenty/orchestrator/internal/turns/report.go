@@ -20,25 +20,24 @@ type Report struct {
 	TurnID         int64                       `json:"turn_id"`
 	Outcome        session.RunStatus           `json:"outcome"`
 	Model          string                      `json:"model"`
-	Duration       *float64                    `json:"duration"`
-	First          *float64                    `json:"first"`
 	Tokens         map[string]map[string]int64 `json:"tokens"`
 	Tools          []struct {
-		Tool     string   `json:"tool"`
-		Outcome  string   `json:"outcome"`
-		Duration *float64 `json:"duration"`
+		Tool           string   `json:"tool"`
+		Outcome        string   `json:"outcome"`
+		LegacyDuration *float64 `json:"duration,omitempty"`
 	} `json:"tools"`
 	Errors []string `json:"errors"`
-}
 
-func validTime(v *float64) bool { return v == nil || *v >= 0 && *v <= 365*86400 }
+	// Accept timing fields from older workers during a rolling upgrade.
+	LegacyDuration *float64 `json:"duration,omitempty"`
+	LegacyFirst    *float64 `json:"first,omitempty"`
+}
 
 func (r Report) valid() bool {
 	if r.PreviousTurnID != nil && (*r.PreviousTurnID < 0 || *r.PreviousTurnID >= r.TurnID) {
 		return false
 	}
 	if r.RunID == "" || r.WorkerID == "" || r.TurnID <= 0 || !slices.Contains([]session.RunStatus{session.RunCompleted, session.RunFailed, session.RunInterrupted, session.RunCancelled}, r.Outcome) ||
-		r.Duration == nil || !validTime(r.Duration) || !validTime(r.First) || (r.First != nil && *r.First > *r.Duration) ||
 		len(r.Tokens) > 32 || len(r.Tools) > 2048 || len(r.Errors) > 16 {
 		return false
 	}
@@ -55,7 +54,7 @@ func (r Report) valid() bool {
 		}
 	}
 	for _, call := range r.Tools {
-		if !validTime(call.Duration) || !slices.Contains([]string{"completed", "failed", "interrupted"}, call.Outcome) {
+		if !slices.Contains([]string{"completed", "failed", "interrupted"}, call.Outcome) {
 			return false
 		}
 	}

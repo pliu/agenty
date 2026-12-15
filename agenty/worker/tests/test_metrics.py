@@ -33,52 +33,40 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sorted(set(_TOOLS.values()) | {"other"}), contract["tools"])
         self.assertEqual(sorted(set(ERRORS) | {"other"}), contract["errors"])
         worker = self.worker(model="gpt-6.2-sol")
-        with patch("agenty_worker.metrics.time") as clock:
-            clock.monotonic.return_value = 0
-            worker.start_turn("private")
-            agent = worker.agent
-            agent.notification("turn/started", {"turn": {"id": "t"}})
-            counts = {"inputTokens": 11, "cachedInputTokens": 2, "cacheWriteInputTokens": 1,
-                      "outputTokens": 4, "reasoningOutputTokens": 1}
-            agent.notification("thread/tokenUsage/updated", {
-                "turnId": "t", "tokenUsage": {"total": counts, "last": counts}})
-            worker.metrics.tool_start("tool", "commandExecution")
-            clock.monotonic.return_value = 1
-            worker.metrics.text()
-            worker.metrics.tool_end("tool", "completed")
-            agent.notification("error", {"error": {"codexErrorInfo": "rateLimitExceeded"}})
-            clock.monotonic.return_value = 2
-            for outcome in contract["outcomes"]:
-                reports = []
-                worker.reports.previous_turn_id = 2
-                worker.reporter.submit = reports.append
-                worker.reports.finish(worker.metrics, 7, outcome)
-                report = dict(reports[0], run_id="run", worker_id="pod")
-                self.assertEqual(report, dict(contract["report"], outcome=outcome))
-
-    async def test_overlapping_input_wait_is_subtracted_once(self):
+        worker.start_turn("private")
+        agent = worker.agent
+        agent.notification("turn/started", {"turn": {"id": "t"}})
+        counts = {"inputTokens": 11, "cachedInputTokens": 2, "cacheWriteInputTokens": 1,
+                  "outputTokens": 4, "reasoningOutputTokens": 1}
+        agent.notification("thread/tokenUsage/updated", {
+            "turnId": "t", "tokenUsage": {"total": counts, "last": counts}})
+        worker.metrics.tool_start("tool", "commandExecution")
+        worker.metrics.tool_end("tool", "completed")
+        agent.notification("error", {"error": {"codexErrorInfo": "rateLimitExceeded"}})
+        for outcome in contract["outcomes"]:
+            reports = []
+            worker.reports.previous_turn_id = 2
+            worker.reporter.submit = reports.append
+            worker.reports.finish(worker.metrics, 7, outcome)
+            report = dict(reports[0], run_id="run", worker_id="pod")
+            self.assertEqual(report, dict(contract["report"], outcome=outcome))
+    async def test_parallel_approvals_report_tool_outcome_without_content(self):
         worker = self.worker()
-        now = 100
-        with patch("agenty_worker.metrics.time") as clock:
-            clock.monotonic.side_effect = lambda: now
-            worker.start_turn("private")
-            worker.metrics.tool_start("id", "Bash")
-            now = 102
-            tasks = [asyncio.create_task(worker.ask("approval", {})) for _ in range(2)]
-            await asyncio.sleep(0)
-            now = 110
-            for item in worker.pending_requests():
-                worker.answer_request(item["id"], {"allow": True})
-                now += 2
-            await asyncio.gather(*tasks)
-            worker.emit("text.delta", {"text": "secret"})
-            now = 115
-            worker.metrics.tool_end("id", "completed")
-            worker.complete("completed")
-            report = worker.metrics.report(1, "completed")
-            self.assertEqual((report["duration"], report["first"]), (5, 4))
-            self.assertEqual(report["tools"], [{"tool": "shell", "outcome": "completed", "duration": 5}])
-            self.assertNotIn("secret", json.dumps(report))
+        worker.start_turn("private")
+        worker.metrics.tool_start("id", "Bash")
+        tasks = [asyncio.create_task(worker.ask("approval", {})) for _ in range(2)]
+        await asyncio.sleep(0)
+        for item in worker.pending_requests():
+            worker.answer_request(item["id"], {"allow": True})
+        self.assertEqual(await asyncio.gather(*tasks), [{"allow": True}] * 2)
+        worker.emit("text.delta", {"text": "secret"})
+        worker.metrics.tool_end("id", "completed")
+        reports = []
+        worker.reporter.submit = reports.append
+        worker.complete("completed", answer="secret")
+        report, = reports
+        self.assertEqual(report["tools"], [{"tool": "shell", "outcome": "completed"}])
+        self.assertNotIn("secret", json.dumps(report))
 
     async def test_codex_resumed_thread_usage_and_rerouting(self):
         worker = self.worker(model="gpt-test")

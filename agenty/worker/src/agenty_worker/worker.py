@@ -56,7 +56,7 @@ class Worker:
         self.last_admitted = 0
         self.turn_id = None
         self.stream = EventStream(history)
-        self._inputs = Inputs(self.emit, lambda pending: self.metrics.waiting(pending))
+        self._inputs = Inputs(self.emit)
 
     def health(self):
         return self.state, self.supervisor.online or self.outcome in {"completed", "failed", "idle"}
@@ -111,8 +111,6 @@ class Worker:
     def emit(self, kind, data):
         if self.turn_id is not None and "turn_id" not in data:
             data = {**data, "turn_id": self.turn_id}
-        if kind == "text.delta" and data.get("text"):
-            self.metrics.text()
         self.stream.publish(kind, data)
 
     def start_turn(self, text, key=None):
@@ -153,8 +151,6 @@ class Worker:
             if status == "failed":
                 result["failure"] = self.metrics.failure_category()
             self.emit("turn.completed", result)
-            if result["result"]:
-                self.metrics.text()
             self.reports.finish(self.metrics, self.turn_id, status, usage_grace)
             self.turn_id = None
             if self.one_shot:

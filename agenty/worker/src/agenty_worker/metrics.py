@@ -3,7 +3,6 @@
 import asyncio
 from collections import Counter, defaultdict
 import logging
-import time
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
@@ -23,9 +22,6 @@ ERRORS = ("authentication", "billing", "rate_limit", "timeout", "transport", "se
 class TurnMetrics:
     def __init__(self, model=None):
         self.model = model or "unknown"
-        self.started = time.monotonic()
-        self.paused = None
-        self.first = None
         self.total_cost_usd = None
         self.usage_partial = False
         self.finalized = False
@@ -34,31 +30,14 @@ class TurnMetrics:
         self.tools = []
         self.open_tools = {}
 
-    def elapsed(self):
-        now = self.paused if self.paused is not None else time.monotonic()
-        return max(0.0, now - self.started)
-
-    def waiting(self, pending):
-        # Parallel approval requests share a single interval.
-        if pending and self.paused is None:
-            self.paused = time.monotonic()
-        elif not pending and self.paused is not None:
-            self.started += time.monotonic() - self.paused
-            self.paused = None
-
-    def text(self):
-        if self.first is None:
-            self.first = self.elapsed()
-
     def tool_start(self, key, name):
         tool = "mcp" if name.startswith("mcp__") else _TOOLS.get(name, "other")
-        self.open_tools.setdefault(key, (tool, self.elapsed()))
+        self.open_tools.setdefault(key, tool)
 
     def tool_end(self, key, outcome):
-        opened = self.open_tools.pop(key, None)
-        if opened and len(self.tools) < 2048:
-            tool, start = opened
-            self.tools.append({"tool": tool, "outcome": outcome, "duration": max(0.0, self.elapsed() - start)})
+        tool = self.open_tools.pop(key, None)
+        if tool is not None and len(self.tools) < 2048:
+            self.tools.append({"tool": tool, "outcome": outcome})
 
     def failure_category(self):
         for category in ERRORS:
@@ -73,7 +52,6 @@ class TurnMetrics:
             self.errors.add("other")
         return {
             "turn_id": turn_id, "model": self.model, "outcome": outcome,
-            "duration": max(self.elapsed(), self.first or 0), "first": self.first,
             "total_cost_usd": self.total_cost_usd,
             **({"usage_partial": True} if self.usage_partial else {}),
             "tokens": {model: dict(counts) for model, counts in self.tokens.items()}, "tools": self.tools, "errors": sorted(self.errors),
@@ -81,7 +59,7 @@ class TurnMetrics:
 
 
 class TurnReports:
-    """Freeze timing at completion, but accept late usage for the previous turn."""
+    """Allow late usage for the previous turn while preserving report order."""
 
     def __init__(self, submit, previous_turn_id):
         self.submit = submit

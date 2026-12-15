@@ -40,7 +40,7 @@ The [worker package](../worker/src/agenty_worker) and [tests](../worker/tests) h
 | [server.py](../worker/src/agenty_worker/server.py) | aiohttp routes, request validation, optional bearer authentication, streaming responses and server shutdown. |
 | [worker.py](../worker/src/agenty_worker/worker.py) | Turn admission, duplicate delivery, provider host callbacks and the interface used by the HTTP server. |
 | [inputs.py](../worker/src/agenty_worker/inputs.py) | Pending approval and question futures, answer validation, cancellation and resolution events. |
-| [metrics.py](../worker/src/agenty_worker/metrics.py) | Active turn and tool timing, late usage, report ordering and bounded delivery. [agents/usage.py](../worker/src/agenty_worker/agents/usage.py) normalizes provider token usage and errors. |
+| [metrics.py](../worker/src/agenty_worker/metrics.py) | Turn and tool outcomes, late usage, report ordering and bounded delivery. [agents/usage.py](../worker/src/agenty_worker/agents/usage.py) normalizes provider token usage and errors. |
 | [events.py](../worker/src/agenty_worker/events.py) | Record events, encode SSE frames, manage bounded replay and disconnect slow subscribers. |
 | [seed_codex.py](../worker/src/agenty_worker/seed_codex.py) | Initialize a private Codex home with access credentials in the worker init container. |
 | [history.py](../worker/src/agenty_worker/history.py) | SQLite transcript, snapshots, run receipts and recovery of interrupted turns. |

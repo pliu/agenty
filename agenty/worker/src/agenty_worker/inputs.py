@@ -27,10 +27,9 @@ def validate_answer(item, body):
 
 
 class Inputs:
-    def __init__(self, emit, waiting):
+    def __init__(self, emit):
         self._pending = {}
         self._emit = emit
-        self._waiting = waiting
 
     def requests(self):
         return [item for item, future in self._pending.values() if not future.done()]
@@ -41,7 +40,6 @@ class Inputs:
         future = asyncio.get_running_loop().create_future()
         self._emit("input.requested", item)
         self._pending[request_id] = (item, future)
-        self._waiting(True)
         try:
             return await future
         finally:
@@ -51,7 +49,6 @@ class Inputs:
     def _cancel(self, request_id):
         item, future = self._pending.pop(request_id)
         future.cancel()
-        self._waiting(bool(self._pending))
         self._emit("input.resolved", {"id": request_id, "turn_id": item["turn_id"], "status": "cancelled"})
 
     def cancel_turn(self, turn_id):
@@ -70,5 +67,4 @@ class Inputs:
             "id": request_id, "turn_id": item["turn_id"], "status": "answered", "response": response,
         })
         del self._pending[request_id]
-        self._waiting(bool(self._pending))
         future.set_result(response)

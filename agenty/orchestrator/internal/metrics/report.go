@@ -28,10 +28,6 @@ func (m *API) model(name string) string {
 func (m *API) Record(s session.ReportSource, r turns.Report) {
 	provider, model := s.Provider, m.model(r.Model)
 	m.turns.WithLabelValues(provider, model, s.Mode, string(r.Outcome)).Inc()
-	m.duration.WithLabelValues(provider, model, s.Mode).Observe(*r.Duration)
-	if r.First != nil {
-		m.first.WithLabelValues(provider, model, s.Mode).Observe(*r.First)
-	}
 	for name, counts := range r.Tokens {
 		label := m.model(name)
 		for kind, n := range counts {
@@ -44,9 +40,6 @@ func (m *API) Record(s session.ReportSource, r turns.Report) {
 			tool = "other"
 		}
 		m.tools.WithLabelValues(provider, tool, call.Outcome).Inc()
-		if call.Duration != nil {
-			m.toolDuration.WithLabelValues(provider, tool).Observe(*call.Duration)
-		}
 	}
 	seen := map[string]bool{}
 	for _, reason := range r.Errors {

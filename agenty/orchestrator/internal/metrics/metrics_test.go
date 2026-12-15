@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -140,7 +141,7 @@ func TestOrderedReports(t *testing.T) {
 			if err := svc.Transition(ctx, s.ReconcileState, session.StateReady, "", "pod-uid", session.Observation{}); err != nil {
 				t.Fatal(err)
 			}
-			body := fmt.Sprintf(`{"run_id":%q,"turn_id":7,"worker_id":"pod-uid","outcome":"completed","model":"gpt-6.2-sol","duration":5,"first":0.25,"tokens":{"gpt-6.2-sol":{"input":123,"output":17}},"tools":[{"tool":"secret","outcome":"completed","duration":1}],"errors":["rate_limit","rate_limit"]}`, s.Run.ID)
+			body := fmt.Sprintf(`{"run_id":%q,"turn_id":7,"worker_id":"pod-uid","outcome":"completed","model":"gpt-6.2-sol","tokens":{"gpt-6.2-sol":{"input":123,"output":17}},"tools":[{"tool":"secret","outcome":"completed"}],"errors":["rate_limit","rate_limit"]}`, s.Run.ID)
 			send := func(data string, want int) {
 				w := httptest.NewRecorder()
 				h.ServeHTTP(w, httptest.NewRequest("POST", "/internal/turns/"+s.ID, strings.NewReader(data)))
@@ -150,7 +151,6 @@ func TestOrderedReports(t *testing.T) {
 			}
 			send(strings.Replace(body, "pod-uid", "wrong", 1), 409)
 			send(strings.Replace(body, `"input":123`, `"input":-123`, 1), 400)
-			send(strings.Replace(body, `"duration":5`, `"duration":0`, 1), 400)
 			var group sync.WaitGroup
 			for range 5 {
 				group.Go(func() { send(body, 204) })
@@ -171,12 +171,9 @@ func TestOrderedReports(t *testing.T) {
 			}
 			text := scrape(t, h,
 				fmt.Sprintf(`agenty_turns_total{mode="%s",model="gpt-6.2-sol",outcome="completed",provider="codex"} 1`, mode),
-				fmt.Sprintf(`agenty_turn_duration_seconds_sum{mode="%s",model="gpt-6.2-sol",provider="codex"} 5`, mode),
-				fmt.Sprintf(`agenty_time_to_first_response_seconds_sum{mode="%s",model="gpt-6.2-sol",provider="codex"} 0.25`, mode),
 				`agenty_tokens_total{model="gpt-6.2-sol",provider="codex",type="input"} 123`,
 				`agenty_provider_errors_total{provider="codex",reason="rate_limit"} 1`,
-				`agenty_tool_calls_total{outcome="completed",provider="codex",tool="other"} 1`,
-				`agenty_tool_duration_seconds_sum{provider="codex",tool="other"} 1`)
+				`agenty_tool_calls_total{outcome="completed",provider="codex",tool="other"} 1`)
 			for _, bad := range []string{s.ID, s.Run.ID, "pod-uid", "secret"} {
 				if strings.Contains(text, bad) {
 					t.Error("unbounded metric label", bad)
@@ -186,6 +183,29 @@ func TestOrderedReports(t *testing.T) {
 				t.Fatal("duplicate report", err)
 			}
 		})
+	}
+}
+
+func TestLegacyTimingFieldsIgnored(t *testing.T) {
+	m := NewAPI()
+	var report turns.Report
+	// Old workers can still send timing fields alongside tool outcomes.
+	decoder := json.NewDecoder(strings.NewReader(`{"duration":5,"first":0.25,"tools":[
+		{"tool":"shell","outcome":"completed","duration":2},
+		{"tool":"shell","outcome":"failed"}
+	]}`))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&report); err != nil {
+		t.Fatal(err)
+	}
+	m.Record(session.ReportSource{Provider: "codex"}, report)
+	body := scrape(t, m.Handler(http.NotFoundHandler()),
+		`agenty_tool_calls_total{outcome="completed",provider="codex",tool="shell"} 1`,
+		`agenty_tool_calls_total{outcome="failed",provider="codex",tool="shell"} 1`)
+	for _, name := range []string{"agenty_tool_duration_seconds", "agenty_turn_duration_seconds", "agenty_time_to_first_response_seconds"} {
+		if strings.Contains(body, name) {
+			t.Errorf("unexpected histogram %s", name)
+		}
 	}
 }
 

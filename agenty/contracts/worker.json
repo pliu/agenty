@@ -32,11 +32,9 @@
     "previous_turn_id": 2,
     "model": "gpt-6.2-sol",
     "outcome": "completed",
-    "duration": 2,
-    "first": 1,
     "total_cost_usd": null,
     "tokens": {"gpt-6.2-sol": {"input": 8, "cache_read": 2, "cache_write": 1, "output": 3, "reasoning": 1}},
-    "tools": [{"tool": "shell", "outcome": "completed", "duration": 1}],
+    "tools": [{"tool": "shell", "outcome": "completed"}],
     "errors": ["rate_limit"]
   }
 }
