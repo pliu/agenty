@@ -65,15 +65,15 @@ class History:
             );
         """)
         with self.db:
-            self.db.execute("UPDATE turns SET status = 'interrupted', partial = NULLIF(reply, ''), reply = '' WHERE status = 'running'")
+            recovered = self.db.execute(
+                "UPDATE turns SET status = 'interrupted', partial = NULLIF(reply, ''), reply = '' WHERE status = 'running'"
+            )
+            self.recovered_turn = recovered.rowcount > 0
             self.db.execute("UPDATE requests SET status = 'cancelled' WHERE status = 'pending'")
             # At most one batch minus one delta has reached clients without
             # being committed. Skip the entire range, including the replay gap.
             self.db.execute("UPDATE stream SET event_id = event_id + ? WHERE event_id > 0", (DELTA_BATCH_SIZE,))
         self.event_id = self.db.execute("SELECT event_id FROM stream WHERE id = 1").fetchone()[0]
-
-    def last_turn_id(self):
-        return self.db.execute("SELECT COALESCE(MAX(id), 0) FROM turns").fetchone()[0]
 
     @guarded
     def turn_for_key(self, key):

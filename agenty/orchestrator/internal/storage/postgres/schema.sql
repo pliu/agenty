@@ -29,8 +29,6 @@ CREATE TABLE IF NOT EXISTS sessions (
     reader_uid text NOT NULL DEFAULT '',
     reader_address text NOT NULL DEFAULT '',
     reader_until text NOT NULL DEFAULT '',
-    -- Turn IDs are positions in the worker event stream.
-    last_reported_turn bigint NOT NULL DEFAULT 0,
     last_provider_total bigint,
     cost_nano_usd bigint,
     cost_partial boolean NOT NULL DEFAULT false
@@ -47,7 +45,6 @@ CREATE TABLE IF NOT EXISTS runs (
     started_at text NOT NULL,
     ready_at text NOT NULL,
     finished_at text NOT NULL,
-    exit_recorded boolean NOT NULL,
     address text NOT NULL,
     pod_uid text NOT NULL,
     turn_id bigint NOT NULL,

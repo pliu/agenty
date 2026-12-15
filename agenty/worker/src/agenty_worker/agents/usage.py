@@ -98,8 +98,7 @@ class CodexUsage:
     def update(self, snapshot, metrics):
         def reject():
             self.uncertain = True
-            if metrics is not None:
-                metrics.usage_partial = True
+            metrics.usage_partial = True
 
         raw = snapshot.get("total") if isinstance(snapshot, dict) else None
         if not _valid_snapshot(raw):
@@ -122,8 +121,6 @@ class CodexUsage:
             return reject()
         self.observed = True
         self.previous = total
-        if metrics is None:
-            return
         if not delta and isinstance(last, dict) and all(
             type(last.get(k)) is int and last[k] == 0 for k in ("inputTokens", "outputTokens")
         ) and not _counts(last, _CODEX):
@@ -145,45 +142,3 @@ def _valid_snapshot(raw):
     return (isinstance(raw, dict) and ("inputTokens" in raw or "outputTokens" in raw)
             and all(type(raw[k]) is int and raw[k] >= 0 for k in _CODEX.values() if k in raw)
             and _consistent(_counts(raw, _CODEX)))
-
-
-class TurnUsage:
-    """Keep late usage attributable until the previous report is frozen."""
-
-    def __init__(self):
-        self.active = False
-        self.completed_turn = self.completed_metrics = self.completed_usage = None
-
-    def start(self, metrics):
-        self.active = True
-        self.current = CodexUsage(self.completed_usage)
-        metrics.usage_partial = bool(self.completed_usage and self.completed_usage.uncertain)
-
-    def complete(self, turn, metrics):
-        self.active = False
-        self.completed_turn, self.completed_metrics, self.completed_usage = turn, metrics, self.current
-
-    def update(self, turn, snapshot, metrics):
-        if turn == self.completed_turn:
-            self.late_usage(snapshot, metrics)
-        elif self.active:
-            self.current.update(snapshot, metrics)
-
-    def late_usage(self, snapshot, metrics):
-        # Each thread total belongs to its tagged turn. A late update may
-        # move the next baseline only before that turn has observed usage.
-        old = self.completed_usage
-        before = old.previous
-        pending = not self.completed_metrics.finalized
-        overlap = self.active and self.current.observed
-        old.update(snapshot, self.completed_metrics if pending and not overlap else None)
-        if old.previous == before:
-            return
-        if self.active and not self.current.observed:
-            self.current.previous = old.previous
-        if not pending or overlap:
-            # An earlier report has already left, or the delta may overlap.
-            # Carry the uncertainty to the next report.
-            old.uncertain = True
-            if self.active:
-                metrics.usage_partial = True

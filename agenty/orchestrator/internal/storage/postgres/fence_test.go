@@ -44,13 +44,13 @@ func TestFenceBlocksEvenFreshReadsByPreviousOwner(t *testing.T) {
 	if err := old.Check(ctx, s.ID); !errors.Is(err, ErrFenced) {
 		t.Fatal(err)
 	}
-	if ok, err := old.SaveObservation(ctx, fresh, session.Observation{}); ok || !errors.Is(err, ErrFenced) {
+	if ok, err := old.SaveObservation(ctx, fresh); ok || !errors.Is(err, ErrFenced) {
 		t.Fatal(ok, err)
 	}
 	if ok, err := old.Delete(ctx, s.ID, fresh.Revision); ok || !errors.Is(err, ErrFenced) {
 		t.Fatal(ok, err)
 	}
-	if ok, err := current.SaveObservation(ctx, fresh, session.Observation{}); !ok || err != nil {
+	if ok, err := current.SaveObservation(ctx, fresh); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
 	if ok, err := current.Delete(ctx, s.ID, fresh.Revision+1); !ok || err != nil {

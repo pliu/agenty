@@ -48,12 +48,12 @@ func (c *controller) GetForReconcile(ctx context.Context, id string) (session.Re
 	return s.GetForReconcile(ctx, id)
 }
 
-func (c *controller) SaveObservation(ctx context.Context, next session.ReconcileState, o session.Observation) (bool, error) {
+func (c *controller) SaveObservation(ctx context.Context, next session.ReconcileState) (bool, error) {
 	s, err := c.scope(ctx, next.ID)
 	if err != nil {
 		return false, err
 	}
-	return s.SaveObservation(ctx, next, o)
+	return s.SaveObservation(ctx, next)
 }
 
 func (c *controller) Delete(ctx context.Context, id string, revision int64) (bool, error) {

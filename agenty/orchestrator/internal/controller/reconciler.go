@@ -36,13 +36,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, s session.ReconcileState) er
 	return err
 }
 
-func recordExit(s *session.ReconcileState, w *runtime.Worker) {
-	s.Run.ExitRecorded = w.ExitRecorded
-	if s.Mode == session.ModeOneShot && s.Run.WorkerID != "" && s.Run.WorkerID == w.ID && s.Run.TurnID == 0 && w.AdmittedTurnID > 0 {
-		s.Run.TurnID = w.AdmittedTurnID
-	}
-}
-
 // Only stable observations and initial dispatch can use a cached pod.
 // Adoption, teardown, recovery and dispatch retries require a live read.
 func (r *Reconciler) Step(ctx context.Context, s session.ReconcileState, live bool) (time.Duration, error) {
@@ -69,25 +62,25 @@ func (r *Reconciler) Step(ctx context.Context, s session.ReconcileState, live bo
 
 func (r *Reconciler) execute(ctx context.Context, s session.ReconcileState, obs observation, d decision) (time.Duration, error) {
 	w := obs.worker
-	if obs.identity == current && s.Reader.ID == "" {
-		recordExit(&s, &w)
+	if obs.identity == current && s.Reader.ID == "" && hasNewReceipt(s, w) {
+		s.Run.TurnID = w.AdmittedTurnID
 	}
 	svc := r.Sessions
 	switch d.action {
 	case noChange:
 		return d.recheck, nil
 	case transition:
-		return 0, svc.Transition(ctx, s, d.state, d.reason, "", d.evidence)
+		return 0, svc.Transition(ctx, s, d.state, d.reason, "", d.failure)
 	case recordWorker:
-		return 0, svc.Observe(ctx, s, string(w.State), w.Reason, w.ID, w.Address, d.evidence)
+		return 0, svc.Observe(ctx, s, string(w.State), w.Reason, w.ID, w.Address, d.failure)
 	case waitForReady:
-		return d.recheck, svc.Observe(ctx, s, s.State, s.Reason, w.ID, "", d.evidence)
+		return d.recheck, svc.Observe(ctx, s, s.State, s.Reason, w.ID, "", d.failure)
 	case recoverWorker:
-		return 0, svc.Interrupt(ctx, s, w.ID, d.evidence, d.observedAt)
+		return 0, svc.Interrupt(ctx, s, w.ID, d.observedAt)
 	case retireWorker:
-		return 0, svc.Retire(ctx, s, d.outcome, d.reason, w.ID, d.evidence)
-	case saveExit:
-		return 0, svc.RecordExit(ctx, s, d.evidence)
+		return 0, svc.Retire(ctx, s, d.outcome, d.reason, w.ID, d.failure)
+	case saveReceipt:
+		return 0, svc.RecordReceipt(ctx, s)
 	case restart:
 		return 0, svc.Restart(ctx, s)
 	case publishReader:
@@ -112,7 +105,7 @@ func (r *Reconciler) execute(ctx context.Context, s session.ReconcileState, obs 
 		var rejected *runtime.Rejected
 		if errors.As(err, &rejected) {
 			if s.Reason != rejected.Reason {
-				err = svc.Transition(ctx, s, session.StateDeleting, rejected.Reason, "", session.Observation{Failure: rejected.Failure})
+				err = svc.Transition(ctx, s, session.StateDeleting, rejected.Reason, "", rejected.Failure)
 				if err != nil {
 					return 0, err
 				}

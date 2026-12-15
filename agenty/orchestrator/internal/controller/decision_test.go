@@ -51,7 +51,7 @@ func TestDecisionsUseObservationTime(t *testing.T) {
 	if d := decide(s, observation{}, now, time.Minute); d.action != provision {
 		t.Fatal(d)
 	}
-	if d := decide(s, observation{}, now.Add(time.Minute), time.Minute); d.action != transition || d.evidence.Failure != session.Timeout {
+	if d := decide(s, observation{}, now.Add(time.Minute), time.Minute); d.action != transition || d.failure != session.Timeout {
 		t.Fatal(d)
 	}
 	s.State = session.StateRecovering

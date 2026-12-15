@@ -22,7 +22,7 @@ const (
 	stopPod
 	deleteVolume
 	restart
-	saveExit
+	saveReceipt
 	transition
 	publishReader
 	blockedReader
@@ -36,7 +36,7 @@ type decision struct {
 	state      string
 	uid        string
 	reader     session.Reader
-	evidence   session.Observation
+	failure    session.FailureCode
 	recheck    time.Duration
 }
 
@@ -123,8 +123,8 @@ func decide(s session.ReconcileState, obs observation, now time.Time, timeout ti
 	switch s.State {
 	case session.StateRecovering, session.StateStopping, session.StateDeleting:
 		if obs.identity == current {
-			if w.ExitRecorded && !s.Run.ExitRecorded {
-				return decision{action: saveExit, evidence: session.Observation{FinalTurnID: w.FinalTurnID}}
+			if hasNewReceipt(s, w) {
+				return decision{action: saveReceipt}
 			}
 			return stop(w)
 		}
@@ -137,14 +137,13 @@ func decide(s session.ReconcileState, obs observation, now time.Time, timeout ti
 			}
 			return decision{action: restart}
 		}
-		missing := s.Run.Status == session.RunCancelled && !s.Run.ExitRecorded && s.Run.ReadyAt != ""
-		return decision{action: transition, state: session.StateStopped, reason: s.Reason, evidence: session.Observation{MissingEvidence: missing}}
+		return decision{action: transition, state: session.StateStopped, reason: s.Reason}
 	case session.StateStarting, session.StateReady:
 		if obs.identity == absent {
 			return decideMissing(s, now, timeout)
 		}
 		d := decideActive(s, w, now, timeout)
-		d.evidence = session.Observation{Failure: w.Failure, FinalTurnID: w.FinalTurnID}
+		d.failure = w.Failure
 		switch {
 		case d.action == waitForReady:
 			d.recheck = w.UnreadySince.Add(readinessGrace).Sub(now)
@@ -154,11 +153,16 @@ func decide(s session.ReconcileState, obs observation, now time.Time, timeout ti
 		case d.action == noChange && w.State == runtime.Starting:
 			d.recheck = startupRemaining(s, now, timeout)
 		case d.action == retireWorker && w.State == runtime.Starting && w.Failure == "":
-			d.evidence.Failure = session.Timeout
+			d.failure = session.Timeout
 		}
 		return d
 	}
 	return decision{}
+}
+
+func hasNewReceipt(s session.ReconcileState, w runtime.Worker) bool {
+	return s.Mode == session.ModeOneShot && s.Run.WorkerID != "" && s.Run.WorkerID == w.ID &&
+		s.Run.TurnID == 0 && w.AdmittedTurnID > 0
 }
 
 func stop(w runtime.Worker) decision {
@@ -179,7 +183,7 @@ func decideMissing(s session.ReconcileState, now time.Time, timeout time.Duratio
 		return decision{action: transition, state: session.StateFailed, reason: "Worker pod was removed"}
 	}
 	if startupExpired(s, now, timeout) {
-		return decision{action: transition, state: session.StateFailed, reason: "Worker could not be created in time", evidence: session.Observation{Failure: session.Timeout}}
+		return decision{action: transition, state: session.StateFailed, reason: "Worker could not be created in time", failure: session.Timeout}
 	}
 	return decision{action: provision}
 }

@@ -12,31 +12,28 @@ import (
 )
 
 type Report struct {
-	PreviousTurnID *int64                      `json:"previous_turn_id,omitempty"`
-	UsagePartial   bool                        `json:"usage_partial,omitempty"`
-	TotalCostUSD   *float64                    `json:"total_cost_usd"`
-	RunID          string                      `json:"run_id"`
-	WorkerID       string                      `json:"worker_id"`
-	TurnID         int64                       `json:"turn_id"`
-	Outcome        session.RunStatus           `json:"outcome"`
-	Model          string                      `json:"model"`
-	Tokens         map[string]map[string]int64 `json:"tokens"`
-	Tools          []struct {
+	UsagePartial bool                        `json:"usage_partial,omitempty"`
+	TotalCostUSD *float64                    `json:"total_cost_usd"`
+	RunID        string                      `json:"run_id"`
+	WorkerID     string                      `json:"worker_id"`
+	TurnID       int64                       `json:"turn_id"`
+	Outcome      session.RunStatus           `json:"outcome"`
+	Model        string                      `json:"model"`
+	Tokens       map[string]map[string]int64 `json:"tokens"`
+	Tools        []struct {
 		Tool           string   `json:"tool"`
 		Outcome        string   `json:"outcome"`
 		LegacyDuration *float64 `json:"duration,omitempty"`
 	} `json:"tools"`
 	Errors []string `json:"errors"`
 
-	// Accept timing fields from older workers during a rolling upgrade.
+	// Accept obsolete fields from older workers during a rolling upgrade.
+	LegacyPrevious *int64   `json:"previous_turn_id,omitempty"`
 	LegacyDuration *float64 `json:"duration,omitempty"`
 	LegacyFirst    *float64 `json:"first,omitempty"`
 }
 
 func (r Report) valid() bool {
-	if r.PreviousTurnID != nil && (*r.PreviousTurnID < 0 || *r.PreviousTurnID >= r.TurnID) {
-		return false
-	}
 	if r.RunID == "" || r.WorkerID == "" || r.TurnID <= 0 || !slices.Contains([]session.RunStatus{session.RunCompleted, session.RunFailed, session.RunInterrupted, session.RunCancelled}, r.Outcome) ||
 		len(r.Tokens) > 32 || len(r.Tools) > 2048 || len(r.Errors) > 16 {
 		return false
@@ -82,7 +79,6 @@ func Handler(store session.ReportStore, observe Observer) http.HandlerFunc {
 			return
 		}
 		cost := pricing.EstimateCost(s.Provider, data.TotalCostUSD, data.Tokens)
-		cost.PreviousTurnID = data.PreviousTurnID
 		cost.Partial = cost.Partial || data.UsagePartial
 		fresh, err := store.AdvanceReport(r.Context(), s.ID, data.RunID, data.WorkerID, data.TurnID, cost)
 		if err != nil {

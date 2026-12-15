@@ -75,7 +75,7 @@ A one-shot worker waits up to 90 seconds for its first prompt. The coordinator r
 
 ## Worker termination
 
-A provider transport timeout or persistent history failure retires the worker. Codex RPCs have a single 30-second deadline covering the write and reply. The worker never automatically repeats an uncertain provider request. The termination message records the outcome, the session-wide turn watermark and the last turn admitted by this process on separate lines. Only the third line proves admission in this run.
+A provider transport timeout or persistent history failure retires the worker. Codex RPCs have a single 30-second deadline covering the write and reply. The worker never automatically repeats an uncertain provider request. The termination message records the outcome. A one-shot worker that accepted a prompt adds a second line, `admitted=<turn_id>`, so the controller can recover the receipt if the HTTP response was lost.
 
 ## Transcript storage
 

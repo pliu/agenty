@@ -11,16 +11,14 @@ import (
 
 type record struct {
 	session.LifecycleStore
-	observation session.Observation
-	current     session.ReconcileState
+	current session.ReconcileState
 }
 
-func (m *record) SaveObservation(_ context.Context, next session.ReconcileState, o session.Observation) (bool, error) {
+func (m *record) SaveObservation(_ context.Context, next session.ReconcileState) (bool, error) {
 	if next.Revision != m.current.Revision {
 		return false, nil
 	}
 	next.Revision++
-	m.observation = o
 	m.current = next
 	return true, nil
 }

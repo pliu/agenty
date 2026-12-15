@@ -77,8 +77,7 @@ type ReconcileState struct {
 
 // A run owns one worker lifetime. Its turns and responses live on the worker volume.
 type Run struct {
-	ReadyAt      string `json:"-"`
-	ExitRecorded bool   `json:"-"`
+	ReadyAt string `json:"-"`
 
 	ID         string    `json:"id"`
 	Status     RunStatus `json:"status"`

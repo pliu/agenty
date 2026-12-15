@@ -25,15 +25,15 @@ func (s *scopedStore) GetForReconcile(ctx context.Context, id string) (_ session
 
 func (s *Store) CompareAndSwap(ctx context.Context, next session.Session) (_ bool, opErr error) {
 	defer s.measure("compare_and_swap", time.Now(), &opErr)
-	return s.write(ctx, next.ReconcileState, next.Title, session.Observation{}, nil)
+	return s.write(ctx, next.ReconcileState, next.Title, nil)
 }
 
-func (s *scopedStore) SaveObservation(ctx context.Context, next session.ReconcileState, o session.Observation) (_ bool, opErr error) {
+func (s *scopedStore) SaveObservation(ctx context.Context, next session.ReconcileState) (_ bool, opErr error) {
 	defer s.measure("save_observation", time.Now(), &opErr)
-	return s.write(ctx, next, "", o, s.checkFence)
+	return s.write(ctx, next, "", s.checkFence)
 }
 
-func (s *Store) write(ctx context.Context, next session.ReconcileState, title string, o session.Observation, check func(context.Context, *sql.Tx, string) error) (bool, error) {
+func (s *Store) write(ctx context.Context, next session.ReconcileState, title string, check func(context.Context, *sql.Tx, string) error) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -44,28 +44,18 @@ func (s *Store) write(ctx context.Context, next session.ReconcileState, title st
 			return false, err
 		}
 	}
-	var reported int64
-	if o.FinalTurnID > 0 {
-		err = tx.QueryRowContext(ctx, "SELECT last_reported_turn FROM sessions WHERE id=$1 AND revision=$2 FOR UPDATE", next.ID, next.Revision).Scan(&reported)
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-	}
 	// The revision owns lifecycle and reader fields. Titles and accounting
-	// advance independently. Only fill an empty title and merge exit evidence.
+	// advance independently. Only fill an empty title.
 	result, err := tx.ExecContext(ctx, `UPDATE sessions SET
         state=$1, desired_state=$2, reason=$3, claim_uid=$4, run_id=$5,
         restart_count=$6, startup_failures=$7, recovery_started=$8,
         reader_id=$9, reader_uid=$10, reader_address=$11, reader_until=$12,
-        title=CASE WHEN title='' THEN $13 ELSE title END, cost_partial=cost_partial OR $14,
-        revision=revision+1 WHERE id=$15 AND revision=$16`,
+        title=CASE WHEN title='' THEN $13 ELSE title END,
+        revision=revision+1 WHERE id=$14 AND revision=$15`,
 		next.State, next.DesiredState, next.Reason, next.VolumeID, next.Run.ID,
 		next.RestartCount, next.StartupFailures, next.RecoveryStarted,
 		next.Reader.ID, next.Reader.WorkerID, next.Reader.Address, next.Reader.Until,
-		title, o.Incomplete(reported), next.ID, next.Revision)
+		title, next.ID, next.Revision)
 	if err != nil {
 		return false, err
 	}

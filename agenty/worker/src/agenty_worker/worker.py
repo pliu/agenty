@@ -39,6 +39,7 @@ class Worker:
         self.run_id = run_id
         self.metrics = TurnMetrics()
         self.reporter = reporter or Reporter(None, run_id, None)
+        self.reporter.delivery_gap = history.recovered_turn
         if policy is None:
             policy = "bypass" if one_shot else "ask"
         if policy not in {"ask", "bypass"}:
@@ -49,7 +50,7 @@ class Worker:
         self.supervisor = Supervisor()
         self.finished = self.supervisor.finished
         self.dispatch = None
-        self.reports = TurnReports(lambda report: self.reporter.submit(report), history.last_turn_id())
+        self.reports = TurnReports(lambda report: self.reporter.submit(report))
         self.agent = PROVIDERS[provider](self, model)
         self.history = history
         history.on_failure = self.supervisor.storage_failed
@@ -114,6 +115,7 @@ class Worker:
         self.stream.publish(kind, data)
 
     def start_turn(self, text, key=None):
+        self.reports.flush()
         turn_id = self.history.event_id + 1
         self.stream.publish("turn.started", {"turn_id": turn_id, "run_id": self.run_id, "text": text},
                             request_key=key)

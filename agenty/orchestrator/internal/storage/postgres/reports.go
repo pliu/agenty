@@ -30,7 +30,7 @@ func (s *Store) AdvanceReport(ctx context.Context, id, runID, workerID string, t
 	// Lock in session-then-run order, matching lifecycle writes. A report
 	// waiting behind a worker replacement must recheck the current run.
 	var state session.ReportState
-	err = tx.QueryRowContext(ctx, "SELECT run_id,last_reported_turn,mode,cost_nano_usd,last_provider_total,cost_partial FROM sessions WHERE id=$1 FOR UPDATE", id).Scan(&state.RunID, &state.LastReported, &state.Mode, &state.Balance.NanoUSD, &state.Balance.LastTotal, &state.Balance.Partial)
+	err = tx.QueryRowContext(ctx, "SELECT run_id,mode,cost_nano_usd,last_provider_total,cost_partial FROM sessions WHERE id=$1 FOR UPDATE", id).Scan(&state.RunID, &state.Mode, &state.Balance.NanoUSD, &state.Balance.LastTotal, &state.Balance.Partial)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -54,7 +54,7 @@ func (s *Store) AdvanceReport(ctx context.Context, id, runID, workerID string, t
 		return false, err
 	}
 	b := state.Balance
-	_, err = tx.ExecContext(ctx, `UPDATE sessions SET cost_nano_usd=$1,last_provider_total=$2,cost_partial=$3,last_reported_turn=$4,revision=revision+($5::boolean)::int WHERE id=$6`, b.NanoUSD, b.LastTotal, b.Partial, state.LastReported, repaired, id)
+	_, err = tx.ExecContext(ctx, `UPDATE sessions SET cost_nano_usd=$1,last_provider_total=$2,cost_partial=$3,revision=revision+($4::boolean)::int WHERE id=$5`, b.NanoUSD, b.LastTotal, b.Partial, repaired, id)
 	if err != nil {
 		return false, err
 	}

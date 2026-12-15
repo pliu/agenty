@@ -19,8 +19,8 @@
     "run_header": "Agenty-Run-ID",
     "receipt": {"turn_id": 7},
     "interrupt": {"run_id": "run", "turn_id": 7},
-    "exit": "completed\n7\n7",
-    "previous_only": "idle\n7\n0",
+    "exit": "completed\nadmitted=7",
+    "idle": "idle",
     "oversized": {"status": "completed", "turn_id": 7}
   },
   "admission_codes": ["identity_mismatch", "run_changed", "turn_conflict", "turn_ended", "worker_unavailable"],
@@ -29,7 +29,6 @@
     "run_id": "run",
     "worker_id": "pod",
     "turn_id": 7,
-    "previous_turn_id": 2,
     "model": "gpt-6.2-sol",
     "outcome": "completed",
     "total_cost_usd": null,

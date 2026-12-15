@@ -45,7 +45,7 @@ func (svc *Lifecycle) Dispatch(ctx context.Context, s *ReconcileState, send func
 	}
 	if s.Run.Status == RunQueued {
 		s.Run.Status = RunDispatching
-		ok, err := svc.store.SaveObservation(ctx, *s, Observation{})
+		ok, err := svc.store.SaveObservation(ctx, *s)
 		if !ok || err != nil {
 			return err
 		}

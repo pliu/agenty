@@ -74,10 +74,10 @@ class FaultTests(unittest.IsolatedAsyncioTestCase):
             await rpc.respond(3, "request", {})
         self.assertEqual(rpc.write.await_args.args[0]["error"]["code"], -32603)
 
-    async def test_read_only_snapshot_and_shutdown_evidence(self):
+    async def test_read_only_snapshot_and_interactive_shutdown(self):
         worker = self.worker()
         worker.ready()
-        turn = worker.start_turn("prompt")
+        worker.start_turn("prompt")
         worker.complete("completed", answer="answer")
         before = worker.history.snapshot()
         reader = create_reader(self.source, "uid")
@@ -92,7 +92,7 @@ class FaultTests(unittest.IsolatedAsyncioTestCase):
                 response = await reader._handle(req)
                 self.assertIn("answer", response.text)
         self.assertEqual(worker.history.snapshot(), before)
-        self.assertEqual(termination_message(worker).splitlines(), ["interrupted", str(turn), str(turn)])
+        self.assertEqual(termination_message(worker), "interrupted")
         self.assertEqual(termination_message(None), "startup_failed")
         worker.save_provider_session("first")
         worker.save_provider_session(None)
@@ -130,9 +130,8 @@ class FaultTests(unittest.IsolatedAsyncioTestCase):
         protocol = json.loads(fixture.read_text())["protocol"]
         worker = self.worker(one_shot=True, run_id=protocol["interrupt"]["run_id"])
         worker.reporter.submit = lambda report: None
-        worker.reports.previous_turn_id = protocol["receipt"]["turn_id"]
         worker.supervisor.finish("idle")
-        self.assertEqual(termination_message(worker), protocol["previous_only"])
+        self.assertEqual(termination_message(worker), protocol["idle"])
         worker = self.worker(one_shot=True, run_id="run")
         worker.ready()
         while worker.history.event_id < protocol["receipt"]["turn_id"] - 1:

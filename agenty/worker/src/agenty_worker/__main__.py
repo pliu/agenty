@@ -40,10 +40,10 @@ def configure():
 def termination_message(worker):
     if worker is None:
         return "startup_failed"
-    # The watermark spans the PVC. Only the third field proves admission
-    # by this process, including when the HTTP acknowledgement was lost.
-    watermark = max(worker.reports.previous_turn_id, worker.last_admitted)
-    return f"{worker.outcome or 'interrupted'}\n{watermark}\n{worker.last_admitted}"
+    outcome = worker.outcome or "interrupted"
+    if worker.one_shot and worker.last_admitted:
+        return f"{outcome}\nadmitted={worker.last_admitted}"
+    return outcome
 
 
 def main():

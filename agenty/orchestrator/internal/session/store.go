@@ -10,7 +10,7 @@ type Population struct {
 // LifecycleStore is the write path for a single controller assignment.
 type LifecycleStore interface {
 	GetForReconcile(context.Context, string) (ReconcileState, error)
-	SaveObservation(context.Context, ReconcileState, Observation) (bool, error)
+	SaveObservation(context.Context, ReconcileState) (bool, error)
 	Delete(ctx context.Context, id string, revision int64) (bool, error)
 	FinishedWorker(ctx context.Context, id, runID string) (uid string, found bool, err error)
 	// WithAdmission serializes bounded admission against Stop, Delete and takeover.

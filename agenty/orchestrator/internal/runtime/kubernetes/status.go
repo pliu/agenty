@@ -37,12 +37,9 @@ func describe(pod *core.Pod) *runtime.Worker {
 	for _, status := range pod.Status.ContainerStatuses {
 		if exit := status.State.Terminated; status.Name == "worker" && exit != nil {
 			worker.Outcome = session.RunInterrupted
-			outcome, fields, hasWatermark := strings.Cut(exit.Message, "\n")
-			watermark, admitted, _ := strings.Cut(fields, "\n")
-			if id, err := strconv.ParseInt(watermark, 10, 64); hasWatermark && err == nil && id >= 0 {
-				worker.ExitRecorded = true
-				worker.FinalTurnID = id
-				if turn, err := strconv.ParseInt(admitted, 10, 64); err == nil && turn > 0 && turn == id {
+			outcome, receipt, _ := strings.Cut(exit.Message, "\n")
+			if admitted, ok := strings.CutPrefix(receipt, "admitted="); ok {
+				if turn, err := strconv.ParseInt(admitted, 10, 64); err == nil && turn > 0 {
 					worker.AdmittedTurnID = turn
 				}
 			}

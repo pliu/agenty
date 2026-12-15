@@ -70,20 +70,20 @@ func TestLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var evidence session.Observation
+	var failure session.FailureCode
 	change := func(state, reason string) {
 		t.Helper()
-		if err := svc.Transition(ctx, s.ReconcileState, state, reason, "worker", evidence); err != nil {
+		if err := svc.Transition(ctx, s.ReconcileState, state, reason, "worker", failure); err != nil {
 			t.Fatal(err)
 		}
 		refresh()
 	}
 	stale := s
 	change(session.StateReady, "")
-	if err := svc.Transition(ctx, stale.ReconcileState, session.StateReady, "", "worker", session.Observation{}); err != nil {
+	if err := svc.Transition(ctx, stale.ReconcileState, session.StateReady, "", "worker", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Interrupt(ctx, s.ReconcileState, "worker", evidence, time.Now()); err != nil {
+	if err := svc.Interrupt(ctx, s.ReconcileState, "worker", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	refresh()
@@ -102,7 +102,7 @@ func TestLifecycle(t *testing.T) {
 		`agenty_worker_startup_duration_seconds_count{mode="interactive",provider="claude"} 2`,
 		`agenty_worker_recovery_duration_seconds_count{provider="claude"} 1`,
 		"agenty_reconcile_queue_depth 3", "agenty_reconcile_errors_total 1", "agenty_reconcile_retries_total 1")
-	if err := svc.Interrupt(ctx, s.ReconcileState, "worker", evidence, time.Now()); err != nil {
+	if err := svc.Interrupt(ctx, s.ReconcileState, "worker", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	refresh()
@@ -111,7 +111,7 @@ func TestLifecycle(t *testing.T) {
 	}
 	refresh()
 	change(session.StateStarting, "ImagePullBackOff")
-	evidence.Failure = session.ImagePull
+	failure = session.ImagePull
 	change(session.StateFailed, "Worker startup timed out")
 	scrape(t, handler, `agenty_worker_startup_failures_total{provider="claude",reason="image_pull"} 1`)
 }
@@ -138,7 +138,7 @@ func TestOrderedReports(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := svc.Transition(ctx, s.ReconcileState, session.StateReady, "", "pod-uid", session.Observation{}); err != nil {
+			if err := svc.Transition(ctx, s.ReconcileState, session.StateReady, "", "pod-uid", ""); err != nil {
 				t.Fatal(err)
 			}
 			body := fmt.Sprintf(`{"run_id":%q,"turn_id":7,"worker_id":"pod-uid","outcome":"completed","model":"gpt-6.2-sol","tokens":{"gpt-6.2-sol":{"input":123,"output":17}},"tools":[{"tool":"secret","outcome":"completed"}],"errors":["rate_limit","rate_limit"]}`, s.Run.ID)
@@ -244,7 +244,7 @@ func TestRecoveryTimerSurvivesControllerChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = svc.Interrupt(ctx, s.ReconcileState, "worker", session.Observation{}, time.Now()); err != nil {
+	if err = svc.Interrupt(ctx, s.ReconcileState, "worker", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	s, err = svc.Get(ctx, s.ID)
@@ -261,7 +261,7 @@ func TestRecoveryTimerSurvivesControllerChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = replacement.Transition(ctx, latest, session.StateReady, "", "new", session.Observation{}); err != nil {
+	if err = replacement.Transition(ctx, latest, session.StateReady, "", "new", ""); err != nil {
 		t.Fatal(err)
 	}
 	scrape(t, b.Handler(http.NotFoundHandler()), `agenty_worker_recovery_duration_seconds_count{provider="codex"} 1`)

@@ -19,7 +19,7 @@ type readinessStore struct {
 	current session.ReconcileState
 }
 
-func (s *readinessStore) SaveObservation(_ context.Context, n session.ReconcileState, _ session.Observation) (bool, error) {
+func (s *readinessStore) SaveObservation(_ context.Context, n session.ReconcileState) (bool, error) {
 	if n.Revision != s.current.Revision {
 		return false, nil
 	}

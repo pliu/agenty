@@ -74,16 +74,16 @@ func TestInitImagePullFailure(t *testing.T) {
 	}
 }
 
-func TestWorkerExitEvidence(t *testing.T) {
+func TestWorkerExitReceipt(t *testing.T) {
 	for _, tc := range []struct {
 		message string
 		turn    int64
-	}{{"completed", 0}, {"completed\n22", 22}, {"completed\n-2", 0}} {
+	}{{"completed", 0}, {"completed\n22", 0}, {"completed\nadmitted=22", 22}, {"completed\nadmitted=-2", 0}} {
 		pod := &core.Pod{Status: core.PodStatus{Phase: core.PodSucceeded, ContainerStatuses: []core.ContainerStatus{
 			{Name: "worker", State: core.ContainerState{Terminated: &core.ContainerStateTerminated{Message: tc.message}}},
 		}}}
 		w := describe(pod)
-		if w.FinalTurnID != tc.turn || w.Outcome != session.RunCompleted {
+		if w.AdmittedTurnID != tc.turn || w.Outcome != session.RunCompleted {
 			t.Fatal(tc, w)
 		}
 	}
@@ -96,9 +96,9 @@ func TestExitReceiptContract(t *testing.T) {
 	}
 	var fixture struct {
 		Protocol struct {
-			Exit     string
-			Previous string `json:"previous_only"`
-			Receipt  struct {
+			Exit    string
+			Idle    string
+			Receipt struct {
 				Turn int64 `json:"turn_id"`
 			}
 		}
@@ -107,11 +107,11 @@ func TestExitReceiptContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := fixture.Protocol
-	for message, want := range map[string]int64{p.Exit: p.Receipt.Turn, p.Previous: 0, "completed\n7\n6": 0} {
+	for message, want := range map[string]int64{p.Exit: p.Receipt.Turn, p.Idle: 0, "completed\n7\n6": 0} {
 		w := describe(&core.Pod{Status: core.PodStatus{Phase: core.PodSucceeded, ContainerStatuses: []core.ContainerStatus{
 			{Name: "worker", State: core.ContainerState{Terminated: &core.ContainerStateTerminated{Message: message}}},
 		}}})
-		if w.AdmittedTurnID != want || w.FinalTurnID != p.Receipt.Turn {
+		if w.AdmittedTurnID != want {
 			t.Fatal(w)
 		}
 	}

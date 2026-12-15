@@ -21,7 +21,7 @@ func (r *Reconciler) provision(ctx context.Context, s session.ReconcileState) (t
 		if ref.Reader {
 			return 0, r.Sessions.PublishReader(ctx, s, session.Reader{})
 		}
-		return 0, r.Sessions.Transition(ctx, s, session.StateFailed, rejection.Reason, "", session.Observation{Failure: rejection.Failure})
+		return 0, r.Sessions.Transition(ctx, s, session.StateFailed, rejection.Reason, "", rejection.Failure)
 	}
 	if err := r.check(ctx, s.ID); err != nil {
 		return 0, err

@@ -24,7 +24,7 @@ func TestRenamePreservesAdmissionAndOriginalOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = svc.Observe(ctx, s.ReconcileState, session.StateReady, "", "uid", "addr", session.Observation{}); err != nil {
+	if err = svc.Observe(ctx, s.ReconcileState, session.StateReady, "", "uid", "addr", ""); err != nil {
 		t.Fatal(err)
 	}
 	s, err = svc.Get(ctx, s.ID)
@@ -86,7 +86,7 @@ func TestCancelledDispatch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = svc.Observe(ctx, s.ReconcileState, session.StateReady, "", "pod", "addr", session.Observation{}); err != nil {
+		if err = svc.Observe(ctx, s.ReconcileState, session.StateReady, "", "pod", "addr", ""); err != nil {
 			t.Fatal(err)
 		}
 		s, err = svc.Get(ctx, s.ID)

@@ -3,7 +3,7 @@ package session
 import "testing"
 
 func TestReportAuthorizationAndRepair(t *testing.T) {
-	original := ReportState{RunID: "run", WorkerID: "pod", Mode: ModeOneShot, Pending: true, Status: RunDispatching, Reported: 2, LastReported: 2}
+	original := ReportState{RunID: "run", WorkerID: "pod", Mode: ModeOneShot, Pending: true, Status: RunDispatching, Reported: 2}
 	amount := int64(7)
 	cost := CostUpdate{NanoUSD: &amount}
 	for _, tc := range []struct {
@@ -18,7 +18,7 @@ func TestReportAuthorizationAndRepair(t *testing.T) {
 		}
 	}
 	s := original
-	if !s.Accept("run", "pod", 3, cost) || s.Pending || s.TurnID != 3 || s.Status != RunRunning || s.Reported != 3 || s.LastReported != 3 || *s.Balance.NanoUSD != 7 {
+	if !s.Accept("run", "pod", 3, cost) || s.Pending || s.TurnID != 3 || s.Status != RunRunning || s.Reported != 3 || *s.Balance.NanoUSD != 7 {
 		t.Fatal(s)
 	}
 	if s.Accept("run", "pod", 3, cost) || *s.Balance.NanoUSD != 7 {

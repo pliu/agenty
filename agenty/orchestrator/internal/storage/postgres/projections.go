@@ -21,13 +21,13 @@ func stateFields(s *session.ReconcileState) []any {
 
 const lifecycleColumns = `,s.restart_count,s.startup_failures,s.recovery_started,s.revision,s.resource_key,
  s.reader_id,s.reader_uid,s.reader_address,s.reader_until,
- COALESCE(r.ready_at,''),COALESCE(r.exit_recorded,false),COALESCE(r.pod_uid,''),COALESCE(r.address,''),
+ COALESCE(r.ready_at,''),COALESCE(r.pod_uid,''),COALESCE(r.address,''),
  COALESCE(r.pending,'')`
 
 func reconcileFields(s *session.ReconcileState) []any {
 	return append(stateFields(s), &s.RestartCount, &s.StartupFailures, &s.RecoveryStarted, &s.Revision, &s.ResourceKey,
 		&s.Reader.ID, &s.Reader.WorkerID, &s.Reader.Address, &s.Reader.Until,
-		&s.Run.ReadyAt, &s.Run.ExitRecorded, &s.Run.WorkerID, &s.Run.Address, &s.Run.Pending)
+		&s.Run.ReadyAt, &s.Run.WorkerID, &s.Run.Address, &s.Run.Pending)
 }
 
 const metadataColumns = `,s.profile_id,s.profile_identity,s.owner_issuer,s.owner_subject,s.created_at,s.title,

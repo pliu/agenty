@@ -22,9 +22,7 @@ type Worker struct {
 	Reason         string
 	Address        string // host:port, only valid when ready
 	Failure        session.FailureCode
-	ExitRecorded   bool
 	AdmittedTurnID int64
-	FinalTurnID    int64             // worker-reported watermark on exit
 	Outcome        session.RunStatus // terminal result, if reported
 	UnreadySince   time.Time
 	Deleting       bool

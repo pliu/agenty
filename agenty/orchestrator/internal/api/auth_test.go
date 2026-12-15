@@ -210,7 +210,7 @@ func TestDynamicProfiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = session.NewLifecycle(testdb.Controller(db)).Transition(t.Context(), current.ReconcileState, session.StateStopped, "", "", session.Observation{}); err != nil {
+	if err = session.NewLifecycle(testdb.Controller(db)).Transition(t.Context(), current.ReconcileState, session.StateStopped, "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	profileRequest(t, owner, "POST", path+"/start", "", 202)

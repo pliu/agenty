@@ -5,10 +5,9 @@ import "math"
 // CostUpdate carries either a provider session total or an incremental turn
 // estimate. A missing price is different from a known zero-cost turn.
 type CostUpdate struct {
-	PreviousTurnID *int64 // previous generated report, independent of event ID gaps
-	NanoUSD        *int64
-	Cumulative     bool
-	Partial        bool
+	NanoUSD    *int64
+	Cumulative bool
+	Partial    bool
 }
 
 // Balance retains an independent baseline for providers reporting cumulative
@@ -18,7 +17,7 @@ type Balance struct {
 	Partial            bool
 }
 
-func (b Balance) Advance(previous int64, cost CostUpdate) Balance {
+func (b Balance) Advance(cost CostUpdate) Balance {
 	if cost.NanoUSD == nil || *cost.NanoUSD < 0 {
 		b.Partial = true
 		return b
@@ -38,7 +37,7 @@ func (b Balance) Advance(previous int64, cost CostUpdate) Balance {
 		b.Partial = cost.Partial || amount > baseline || delta < baseline
 		delta = max(0, delta-baseline)
 	} else {
-		b.Partial = b.Partial || cost.Partial || cost.PreviousTurnID != nil && *cost.PreviousTurnID != previous
+		b.Partial = b.Partial || cost.Partial
 	}
 	if delta > math.MaxInt64-amount {
 		b.Partial = true

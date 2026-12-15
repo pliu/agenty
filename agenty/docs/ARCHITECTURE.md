@@ -33,7 +33,7 @@ The API watches AgentProfiles and converts them to immutable launch policies. Co
 
 The API reads a summary for lists and session events. A proxy request reads the launch grant and worker or reader endpoint in one query. The session package checks whether the requested operation is allowed for that endpoint. A stopped session can serve a history snapshot only during its reader lease.
 
-A controller reads the session’s reconciliation state, classifies the observed pod and chooses an action using the observation time. The decision includes the next check delay. The executor verifies shard ownership before external writes and passes exit evidence to the lifecycle update. The runtime receives only the identity and configuration needed for that operation.
+A controller reads the session’s reconciliation state, classifies the observed pod and chooses an action using the observation time. The decision includes the next check delay. The executor verifies shard ownership before external writes and preserves any one-shot receipt from the current worker. The runtime receives only the identity and configuration needed for that operation.
 
 PostgreSQL locks and loads the current rows before the session package checks dispatch eligibility or accepts a turn report. The transaction commits any receipt repair, report cursor and balance changes together. Notifications become visible after commit.
 
@@ -95,7 +95,7 @@ The browser reuses an idempotency key when retrying session creation or a prompt
 1. On submission, the coordinator commits the run and pending prompt before acknowledging the client.
 2. The controller verifies or creates the session volume and records its identity before provisioning a worker. Kubernetes mounts the claim and injects the selected provider's credentials.
 3. Once the worker is ready, the controller conditionally claims dispatch and posts the prompt to `/messages`. It uses the **run ID** as the worker's idempotency key.
-4. The worker records the turn before handing it to the agent. A retry with the same key and text returns the same turn ID. The coordinator commits the receipt and clears pending text under the admission lock. A validated turn report or a run-specific receipt in the termination message can repair a lost response. The session-wide watermark alone cannot establish admission.
+4. The worker records the turn before handing it to the agent. A retry with the same key and text returns the same turn ID. The coordinator commits the receipt and clears pending text under the admission lock. A validated turn report or a run-specific receipt in the termination message can repair a lost response.
 5. The worker records the result and reports its outcome through the container termination message. The controller records the outcome, removes the pod and returns the session to `stopped`.
 
 Every delivery attempt checks the current revision, run, worker UID, address and controller fence under a session row lock. Stop or Delete committed first prevents delivery. An in-flight admission holds the lock for up to three seconds. After admission, Stop terminates the worker and cannot undo external effects. A pending prompt that reaches the worker idle timeout ends the run as failed.

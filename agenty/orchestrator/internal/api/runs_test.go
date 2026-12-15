@@ -46,7 +46,7 @@ func TestPromptBodyLimit(t *testing.T) {
 			}
 			path := "/api/sessions/" + s.ID
 			if mode == session.ModeInteractive {
-				if err := session.NewLifecycle(testdb.Controller(db)).Observe(ctx, s.ReconcileState, session.StateReady, "", "pod", "127.0.0.1:8080", session.Observation{}); err != nil {
+				if err := session.NewLifecycle(testdb.Controller(db)).Observe(ctx, s.ReconcileState, session.StateReady, "", "pod", "127.0.0.1:8080", ""); err != nil {
 					t.Fatal(err)
 				}
 				path += "/messages"
@@ -175,7 +175,7 @@ func TestQueuedRunSurvivesRestartAndLostAcknowledgment(t *testing.T) {
 		t.Fatal("missing worker acknowledgment")
 	}
 	current.Run.Finish("completed")
-	if err := session.NewLifecycle(testdb.Controller(database(t, dsn))).Transition(ctx, current.ReconcileState, session.StateStopped, "", "", session.Observation{}); err != nil {
+	if err := session.NewLifecycle(testdb.Controller(database(t, dsn))).Transition(ctx, current.ReconcileState, session.StateStopped, "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if retry := submit(); retry.ID != run.ID || retry.Status != "completed" {

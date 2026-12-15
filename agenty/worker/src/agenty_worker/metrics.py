@@ -59,37 +59,29 @@ class TurnMetrics:
 
 
 class TurnReports:
-    """Allow late usage for the previous turn while preserving report order."""
+    """Freeze a report on timeout, next admission or shutdown, whichever comes first."""
 
-    def __init__(self, submit, previous_turn_id):
+    def __init__(self, submit):
         self.submit = submit
-        self.previous_turn_id = previous_turn_id
         self.pending = None
         self.timer = None
 
     def finish(self, metrics, turn_id, outcome, grace=0):
-        self.flush()
-        report = metrics.report(turn_id, outcome)
-        report["previous_turn_id"] = self.previous_turn_id
-        self.previous_turn_id = turn_id
-        if not grace:
-            metrics.finalized = True
-            self.submit(report)
-            return
-        self.pending = (metrics, report)
-        self.timer = asyncio.get_running_loop().call_later(grace, self.flush)
+        self.pending = (metrics, turn_id, outcome)
+        if grace:
+            self.timer = asyncio.get_running_loop().call_later(grace, self.flush)
+        else:
+            self.flush()
 
     def flush(self):
-        if self.pending is None:
-            return
-        self.timer.cancel()
-        metrics, report = self.pending
-        self.timer = self.pending = None
-        metrics.finalized = True
-        report["tokens"] = {model: dict(counts) for model, counts in metrics.tokens.items()}
-        if metrics.usage_partial:
-            report["usage_partial"] = True
-        self.submit(report)
+        if self.timer:
+            self.timer.cancel()
+            self.timer = None
+        if self.pending:
+            metrics, turn_id, outcome = self.pending
+            self.pending = None
+            metrics.finalized = True
+            self.submit(metrics.report(turn_id, outcome))
 
 
 class Reporter:
@@ -101,6 +93,7 @@ class Reporter:
         self.worker_id = worker_id
         self.queue = asyncio.Queue(maxsize=64)
         self.task = None
+        self.delivery_gap = False
 
     def submit(self, report):
         if not self.url:
@@ -108,6 +101,7 @@ class Reporter:
         try:
             self.queue.put_nowait(dict(report, run_id=self.run_id, worker_id=self.worker_id))
         except asyncio.QueueFull:
+            self.delivery_gap = True
             logging.warning("Turn metrics queue full, dropping report")
             return
         if self.task is None or self.task.done():
@@ -117,6 +111,9 @@ class Reporter:
         async with ClientSession(timeout=ClientTimeout(total=1)) as client:
             while True:
                 data = await self.queue.get()
+                if self.delivery_gap:
+                    data["usage_partial"] = True
+                    self.delivery_gap = False
                 for delay in (0, .15, .4):
                     await asyncio.sleep(delay)
                     try:
@@ -126,6 +123,7 @@ class Reporter:
                     except (ClientError, TimeoutError):
                         pass
                 else:
+                    self.delivery_gap = True
                     logging.warning("Could not deliver turn metrics")
                 self.queue.task_done()
 

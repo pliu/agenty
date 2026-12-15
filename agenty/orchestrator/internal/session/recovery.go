@@ -32,7 +32,7 @@ func (s ReconcileState) interrupted(at time.Time) ReconcileState {
 	return s
 }
 
-func (svc *Lifecycle) Interrupt(ctx context.Context, s ReconcileState, uid string, o Observation, at time.Time) error {
+func (svc *Lifecycle) Interrupt(ctx context.Context, s ReconcileState, uid string, at time.Time) error {
 	if !s.WantsRecovery() {
 		return nil
 	}
@@ -40,8 +40,7 @@ func (svc *Lifecycle) Interrupt(ctx context.Context, s ReconcileState, uid strin
 	if uid != "" {
 		next.Run.WorkerID = uid
 	}
-	o.Failure = Interrupted
-	_, err := svc.transition(ctx, s, next, o)
+	_, err := svc.transition(ctx, s, next, Interrupted)
 	return err
 }
 
@@ -67,7 +66,7 @@ func (s *Lifecycle) Restart(ctx context.Context, current ReconcileState) error {
 	}
 	before := current
 	current.start()
-	_, err := s.transition(ctx, before, current, Observation{})
+	_, err := s.transition(ctx, before, current, "")
 	return err
 }
 

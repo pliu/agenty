@@ -20,7 +20,7 @@ func TestStopWinsOverStalePodUpdate(t *testing.T) {
 	if _, err := s.Stop(ctx, sess.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Transition(ctx, sess.ReconcileState, session.StateReady, "", "pod-uid", session.Observation{}); err != nil {
+	if err := s.Transition(ctx, sess.ReconcileState, session.StateReady, "", "pod-uid", ""); err != nil {
 		t.Fatal(err)
 	}
 	actual, err := s.Get(ctx, sess.ID)
@@ -40,7 +40,7 @@ func TestRecoverySurvivesCoordinatorRestartAndHonorsUserIntent(t *testing.T) {
 				t.Fatal(err)
 			}
 			s.VolumeID = "workspace"
-			if err := svc.Interrupt(ctx, s.ReconcileState, "old-pod", session.Observation{}, time.Now()); err != nil {
+			if err := svc.Interrupt(ctx, s.ReconcileState, "old-pod", time.Now()); err != nil {
 				t.Fatal(err)
 			}
 			if err := db.Close(); err != nil {
@@ -95,7 +95,7 @@ func TestDeletedSessionRetainsFinishedWorkerProofs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = svc.Transition(ctx, first.ReconcileState, session.StateStopped, "", "first-uid", session.Observation{}); err != nil {
+	if err = svc.Transition(ctx, first.ReconcileState, session.StateStopped, "", "first-uid", ""); err != nil {
 		t.Fatal(err)
 	}
 	second, err := svc.Start(ctx, first.ID)
@@ -153,7 +153,6 @@ func TestLifecycleProjectionPreservesIndependentWrites(t *testing.T) {
 		t.Fatal(ok, err)
 	}
 	state.Run.Finish(session.RunInterrupted)
-	state.Run.ExitRecorded = true
 	state.State, state.DesiredState = session.StateStopped, session.DesiredStopped
 	state.Reason = "stopped"
 	state.RestartCount, state.StartupFailures = 3, 2

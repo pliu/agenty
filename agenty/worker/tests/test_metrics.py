@@ -45,7 +45,6 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         agent.notification("error", {"error": {"codexErrorInfo": "rateLimitExceeded"}})
         for outcome in contract["outcomes"]:
             reports = []
-            worker.reports.previous_turn_id = 2
             worker.reporter.submit = reports.append
             worker.reports.finish(worker.metrics, 7, outcome)
             report = dict(reports[0], run_id="run", worker_id="pod")
@@ -159,6 +158,49 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requests[0]["turn_id"], turn)
         self.assertNotIn("private", json.dumps(requests))
 
+    async def test_delivery_gap_marks_next_queued_report(self):
+        requests = []
+
+        async def receive(request):
+            data = await request.json()
+            requests.append(data)
+            return web.Response(status=503 if data["turn_id"] == 1 else 204)
+
+        app = web.Application()
+        app.router.add_post("/reports", receive)
+        async with TestServer(app) as server:
+            reporter = Reporter(str(server.make_url("/reports")), "run", "pod")
+            with self.assertLogs(level="WARNING"):
+                for turn in (1, 45, 90):
+                    reporter.submit({"turn_id": turn})
+                await reporter.close()
+        self.assertEqual([r["turn_id"] for r in requests], [1, 1, 1, 45, 90])
+        self.assertTrue(requests[3]["usage_partial"])
+        self.assertNotIn("usage_partial", requests[4])
+
+    async def test_queue_overflow_flags_gap(self):
+        reporter = Reporter("unused", "run", "pod")
+        reporter.queue = asyncio.Queue(maxsize=1)
+        reporter.submit({"turn_id": 1})
+        with self.assertLogs(level="WARNING"):
+            reporter.submit({"turn_id": 2})
+        self.assertTrue(reporter.delivery_gap)
+        reporter.task.cancel()
+        await asyncio.gather(reporter.task, return_exceptions=True)
+
+    async def test_recovered_turn_flags_gap_on_restart(self):
+        with TemporaryDirectory() as root:
+            path = Path(root) / "history.db"
+            worker = Worker("codex", None, History(path))
+            worker.start_turn("unfinished")
+            worker.history.close()
+            recovered = Worker("codex", None, History(path))
+            self.assertTrue(recovered.reporter.delivery_gap)
+            recovered.history.close()
+            clean = Worker("codex", None, History(path))
+            self.assertFalse(clean.reporter.delivery_gap)
+            clean.history.close()
+
     async def test_codex_malformed_observations_preserve_baseline(self):
         from agenty_worker.agents.usage import CodexUsage
         from agenty_worker.metrics import TurnMetrics
@@ -188,6 +230,9 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         late = {"turnId": "first", "tokenUsage": {"total": counts, "last": counts}}
         notify("thread/tokenUsage/updated", late)
         worker.start_turn("second")
+        self.assertEqual(len(reports), 1)
+        notify("thread/tokenUsage/updated", late)
+        self.assertEqual(worker.metrics.tokens, {})
         notify("turn/started", {"turn": {"id": "second"}})
         notify("thread/tokenUsage/updated", late)
         worker.reports.flush()
@@ -219,7 +264,7 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
                 "total": {"inputTokens": total}, "last": {"inputTokens": last},
             }})
 
-        first = worker.start_turn("first")
+        worker.start_turn("first")
         notify("turn/started", {"turn": {"id": "a"}})
         usage("a", 100, 100)
         notify("turn/completed", {"turn": {"id": "a", "status": "completed"}})
@@ -230,8 +275,8 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         usage("b", 130, 10)
         notify("turn/completed", {"turn": {"id": "b", "status": "completed"}})
         worker.reports.flush()
-        self.assertEqual([r["previous_turn_id"] for r in reports], [0, first])
-        self.assertEqual([r["tokens"] for r in reports], [{"sol": {"input": 120}}, {"astra": {"input": 10}}])
+        self.assertTrue(reports[1]["usage_partial"])
+        self.assertEqual([r["tokens"] for r in reports], [{"sol": {"input": 100}}, {"astra": {"input": 10}}])
 
     async def test_late_usage_after_report_marks_next_partial_without_repricing(self):
         worker = self.worker(model="sol")
@@ -243,7 +288,8 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         notify("thread/tokenUsage/updated", {"turnId": "a", "tokenUsage": {
             "total": {"inputTokens": 100}, "last": {"inputTokens": 100}}})
         notify("turn/completed", {"turn": {"id": "a", "status": "completed"}})
-        worker.reports.flush()
+        await asyncio.sleep(0.3)
+        self.assertEqual(len(reports), 1)
         notify("thread/tokenUsage/updated", {"turnId": "a", "tokenUsage": {
             "total": {"inputTokens": 120}, "last": {"inputTokens": 20}}})
         worker.start_turn("second")

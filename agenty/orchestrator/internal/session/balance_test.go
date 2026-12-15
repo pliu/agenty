@@ -12,7 +12,7 @@ func TestCumulativeGapsAndResets(t *testing.T) {
 		if tc.reading >= 0 {
 			cost.NanoUSD = &tc.reading
 		}
-		b = b.Advance(0, cost)
+		b = b.Advance(cost)
 		if b.NanoUSD == nil || *b.NanoUSD != tc.want || b.Partial != tc.partial {
 			t.Fatal(tc, b)
 		}

@@ -74,7 +74,7 @@ func TestDistributedNotificationsAndFilteredScan(t *testing.T) {
 			}
 		}
 	}
-	if err := api.Transition(ctx, s.ReconcileState, session.StateReady, "", "worker", session.Observation{}); err != nil {
+	if err := api.Transition(ctx, s.ReconcileState, session.StateReady, "", "worker", ""); err != nil {
 		t.Fatal(err)
 	}
 	expect(updates)

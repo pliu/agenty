@@ -14,12 +14,12 @@ func TestReadyCrashesDoNotConsumeStartupBudget(t *testing.T) {
 	svc := session.NewLifecycle(st)
 	for i := 0; i < 5; i++ {
 		if i < 4 {
-			if err := svc.Observe(t.Context(), st.current, session.StateReady, "", "worker", "ip", session.Observation{}); err != nil {
+			if err := svc.Observe(t.Context(), st.current, session.StateReady, "", "worker", "ip", ""); err != nil {
 				t.Fatal(err)
 			}
 			st.current.Run.ReadyAt = time.Now().Add(-10 * time.Second).Format(time.RFC3339Nano)
 		}
-		if err := svc.Interrupt(t.Context(), st.current, "worker", session.Observation{}, time.Now()); err != nil {
+		if err := svc.Interrupt(t.Context(), st.current, "worker", time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if st.current.State != session.StateRecovering {
@@ -59,7 +59,7 @@ func TestStaleInformerCannotRestoreAddress(t *testing.T) {
 func TestRecoverReceiptFromCurrentWorker(t *testing.T) {
 	s := session.ReconcileState{ID: "s", Mode: session.ModeOneShot, State: session.StateReady, DesiredState: session.DesiredRunning, Run: session.Run{ID: "r", Status: session.RunDispatching, Pending: "task", WorkerID: "uid", Address: "old:8080"}}
 	st := &record{current: s}
-	rt := &memoryRuntime{worker: &runtime.Worker{ID: "uid", Outcome: session.RunCompleted, ExitRecorded: true, AdmittedTurnID: 73, FinalTurnID: 73, Exited: true, State: runtime.Failed}}
+	rt := &memoryRuntime{worker: &runtime.Worker{ID: "uid", Outcome: session.RunCompleted, AdmittedTurnID: 73, Exited: true, State: runtime.Failed}}
 	r := Reconciler{Sessions: session.NewLifecycle(st), Runtime: rt, Check: testOwnership}
 	for range 3 {
 		if err := r.Reconcile(t.Context(), st.current); err != nil {
@@ -97,16 +97,23 @@ func TestCrashBudgetIgnoresStartupDuration(t *testing.T) {
 	}
 }
 
-func TestWatermarkIsNotReceipt(t *testing.T) {
-	s := session.ReconcileState{Mode: session.ModeOneShot, Run: session.Run{WorkerID: "w"}}
-	recordExit(&s, &runtime.Worker{ID: "w", FinalTurnID: 55})
-	recordExit(&s, &runtime.Worker{ID: "different", AdmittedTurnID: 78})
-	if s.Run.TurnID != 0 {
-		t.Fatal("used previous or unrelated turn")
+func TestReceiptWhileStopping(t *testing.T) {
+	s := session.ReconcileState{ID: "s", Mode: session.ModeOneShot, State: session.StateStopping, Run: session.Run{ID: "run", WorkerID: "w", Status: session.RunCancelled}}
+	if hasNewReceipt(s, runtime.Worker{ID: "different", AdmittedTurnID: 78}) || hasNewReceipt(s, runtime.Worker{ID: "w"}) {
+		t.Fatal("accepted a missing or unrelated receipt")
+	}
+	st := &record{current: s}
+	rt := &memoryRuntime{worker: &runtime.Worker{ID: "w", AdmittedTurnID: 78, Exited: true, State: runtime.Failed}}
+	r := Reconciler{Sessions: session.NewLifecycle(st), Runtime: rt, Check: testOwnership}
+	if err := r.Reconcile(t.Context(), s); err != nil || st.current.Run.TurnID != 78 || st.current.Run.Status != session.RunCancelled {
+		t.Fatal(st.current, err)
+	}
+	if err := r.Reconcile(t.Context(), st.current); err != nil || rt.worker != nil {
+		t.Fatal("worker not removed after saving receipt", err)
 	}
 }
 
-func TestDeadlinesAndStopAccounting(t *testing.T) {
+func TestDeadlinesAndStopWithoutWorker(t *testing.T) {
 	s := session.ReconcileState{ID: "s", Mode: session.ModeInteractive, State: session.StateStarting, Run: session.Run{ID: "r", WorkerID: "pod", StartedAt: time.Now().Format(time.RFC3339Nano)}}
 	st := &record{current: s}
 	rt := &memoryRuntime{worker: &runtime.Worker{ID: "pod", State: runtime.Starting}}
@@ -120,7 +127,7 @@ func TestDeadlinesAndStopAccounting(t *testing.T) {
 	s.Run.ReadyAt = s.Run.StartedAt
 	st.current = s
 	rt.worker = nil
-	if err := r.Reconcile(t.Context(), s); err != nil || !st.observation.MissingEvidence {
+	if err := r.Reconcile(t.Context(), s); err != nil || st.current.State != session.StateStopped {
 		t.Fatal(st.current, err)
 	}
 }

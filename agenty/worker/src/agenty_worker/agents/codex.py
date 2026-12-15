@@ -3,7 +3,7 @@ from pathlib import Path
 
 from .base import Agent
 from .rpc import JsonRPC
-from .usage import TurnUsage, codex_error
+from .usage import CodexUsage, codex_error
 
 
 class CodexAgent(Agent):
@@ -19,7 +19,8 @@ class CodexAgent(Agent):
     def __init__(self, worker, model):
         super().__init__(worker, model)
         self.thread_id = None
-        self.usage = TurnUsage()
+        self.usage = CodexUsage()
+        self.usage_turn = None
         self.rpc = JsonRPC(self.notification, self.handle_request)
         self.turn_id = None
         self.started_ids = set()
@@ -63,7 +64,7 @@ class CodexAgent(Agent):
         if method == "turn/completed":
             return bool(self.turn_id and params["turn"]["id"] == self.turn_id)
         if method == "thread/tokenUsage/updated":
-            return bool(params.get("turnId") and params["turnId"] in (self.turn_id, self.usage.completed_turn))
+            return isinstance(params.get("turnId"), str) and params["turnId"] in self.started_ids
         if method and method.startswith("item/") and not self.turn_id:
             return False
         return params.get("turnId", self.turn_id) == self.turn_id
@@ -82,20 +83,30 @@ class CodexAgent(Agent):
         metrics = self.worker.metrics
         if method == "turn/started":
             metrics.model = self.model or "unknown"
-            self.usage.start(metrics)
-            self.turn_id = params["turn"]["id"]
+            metrics.usage_partial = self.usage.uncertain
+            self.usage = CodexUsage(self.usage)
+            self.usage_turn = self.turn_id = params["turn"]["id"]
             self.started_ids.add(self.turn_id)
             self.worker.save_provider_session(self.thread_id)
         elif method == "model/rerouted" and params.get("turnId") == self.turn_id and isinstance(params.get("toModel"), str):
             metrics.model = params["toModel"]
         elif method == "thread/tokenUsage/updated":
-            self.usage.update(params["turnId"], params.get("tokenUsage"), metrics)
+            grace = self.worker.turn_id is None and not metrics.finalized
+            if params["turnId"] == self.turn_id or (grace and params["turnId"] == self.usage_turn):
+                self.usage.update(params.get("tokenUsage"), metrics)
+            elif self.turn_id:
+                # A stale delta could otherwise be billed to the new model.
+                metrics.usage_partial = True
+                if not self.usage.observed:
+                    self.usage.previous = None
+            else:
+                self.usage.previous = None
+                self.usage.uncertain = True
         elif method == "turn/completed":
             if params["turn"].get("status") not in ("completed", "interrupted", "cancelled", "failed"):
                 raise ValueError("Invalid provider turn outcome")
             if params["turn"].get("error"):
                 metrics.errors.add(codex_error(params["turn"]["error"]))
-            self.usage.complete(self.turn_id, metrics)
             self.turn_id = None
             self.streamed_message_ids.clear()
             turn = params["turn"]

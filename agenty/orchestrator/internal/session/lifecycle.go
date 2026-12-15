@@ -2,14 +2,6 @@ package session
 
 import "context"
 
-// Observation accompanies one controller write. The accounting evidence is
-// compared with the latest report inside the revision transaction.
-type Observation struct {
-	Failure         FailureCode
-	FinalTurnID     int64
-	MissingEvidence bool
-}
-
 type Lifecycle struct {
 	store        LifecycleStore
 	OnTransition func(before, after ReconcileState, failure FailureCode)
@@ -21,10 +13,10 @@ func (s *Lifecycle) GetForReconcile(ctx context.Context, id string) (ReconcileSt
 	return s.store.GetForReconcile(ctx, id)
 }
 
-func (s *Lifecycle) transition(ctx context.Context, before, after ReconcileState, o Observation) (bool, error) {
-	ok, err := s.store.SaveObservation(ctx, after, o)
+func (s *Lifecycle) transition(ctx context.Context, before, after ReconcileState, failure FailureCode) (bool, error) {
+	ok, err := s.store.SaveObservation(ctx, after)
 	if ok && err == nil && before.State != after.State && s.OnTransition != nil {
-		s.OnTransition(before, after, o.Failure)
+		s.OnTransition(before, after, failure)
 	}
 	return ok, err
 }
@@ -39,16 +31,16 @@ func (svc *Lifecycle) Obsolete(ctx context.Context, s ReconcileState, runID, uid
 	return found && (stored == uid || stored == "" && verified), err
 }
 
-func (svc *Lifecycle) Observe(ctx context.Context, s ReconcileState, state, reason, uid, address string, o Observation) error {
+func (svc *Lifecycle) Observe(ctx context.Context, s ReconcileState, state, reason, uid, address string, failure FailureCode) error {
 	s.Run.Address = address
-	return svc.Transition(ctx, s, state, reason, uid, o)
+	return svc.Transition(ctx, s, state, reason, uid, failure)
 }
 
-func (svc *Lifecycle) Retire(ctx context.Context, s ReconcileState, outcome RunStatus, reason, uid string, o Observation) error {
+func (svc *Lifecycle) Retire(ctx context.Context, s ReconcileState, outcome RunStatus, reason, uid string, failure FailureCode) error {
 	if outcome == RunIdle && s.Run.Pending != "" {
 		outcome, reason = RunFailed, "Worker timed out before accepting the queued prompt"
 	}
-	return svc.apply(ctx, s, StateStopping, reason, uid, outcome, o)
+	return svc.apply(ctx, s, StateStopping, reason, uid, outcome, failure)
 }
 
 // BindVolume persists the first claim identity before a worker can mount it.
@@ -57,15 +49,15 @@ func (svc *Lifecycle) BindVolume(ctx context.Context, s *ReconcileState, uid str
 		return s.VolumeID == uid, nil
 	}
 	s.VolumeID = uid
-	ok, err := svc.store.SaveObservation(ctx, *s, Observation{})
+	ok, err := svc.store.SaveObservation(ctx, *s)
 	if ok && err == nil {
 		s.Revision++
 	}
 	return ok, err
 }
 
-func (svc *Lifecycle) RecordExit(ctx context.Context, s ReconcileState, o Observation) error {
-	_, err := svc.store.SaveObservation(ctx, s, o)
+func (svc *Lifecycle) RecordReceipt(ctx context.Context, s ReconcileState) error {
+	_, err := svc.store.SaveObservation(ctx, s)
 	return err
 }
 
@@ -74,7 +66,7 @@ func (svc *Lifecycle) PublishReader(ctx context.Context, s ReconcileState, reade
 		return nil
 	}
 	s.Reader = reader
-	_, err := svc.store.SaveObservation(ctx, s, Observation{})
+	_, err := svc.store.SaveObservation(ctx, s)
 	return err
 }
 
@@ -86,13 +78,13 @@ func (s *Lifecycle) Remove(ctx context.Context, session ReconcileState) error {
 	return err
 }
 
-func (s *Lifecycle) Transition(ctx context.Context, session ReconcileState, state, reason, uid string, o Observation) error {
-	return s.apply(ctx, session, state, reason, uid, "", o)
+func (s *Lifecycle) Transition(ctx context.Context, session ReconcileState, state, reason, uid string, failure FailureCode) error {
+	return s.apply(ctx, session, state, reason, uid, "", failure)
 }
 
 // Apply the run outcome and session transition once, in the same revision.
 // A blocked delete retains its target until ownership can be verified.
-func (s *Lifecycle) apply(ctx context.Context, session ReconcileState, state, reason, uid string, outcome RunStatus, o Observation) error {
+func (s *Lifecycle) apply(ctx context.Context, session ReconcileState, state, reason, uid string, outcome RunStatus, failure FailureCode) error {
 	before := session
 	if session.DesiredState == DesiredDeleted && state != StateDeleting {
 		return nil
@@ -129,6 +121,6 @@ func (s *Lifecycle) apply(ctx context.Context, session ReconcileState, state, re
 			session.Run.Finish(outcome)
 		}
 	}
-	_, err := s.transition(ctx, before, session, o)
+	_, err := s.transition(ctx, before, session, failure)
 	return err
 }

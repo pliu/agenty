@@ -31,7 +31,7 @@ func (r *Reconciler) dispatch(ctx context.Context, s session.ReconcileState) err
 		return err
 	}
 	if errors.Is(err, session.ErrRejected) {
-		return r.Sessions.Retire(ctx, s, session.RunFailed, "Worker rejected the queued prompt", s.Run.WorkerID, session.Observation{})
+		return r.Sessions.Retire(ctx, s, session.RunFailed, "Worker rejected the queued prompt", s.Run.WorkerID, "")
 	}
 	return err
 }

@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"testing"
-	"time"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/pricing"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
@@ -28,7 +27,7 @@ func TestSessionCostSurvivesReplacementAndRestart(t *testing.T) {
 			}
 			change := func(state, uid string) {
 				t.Helper()
-				if err := svc.Transition(ctx, s.ReconcileState, state, "", uid, session.Observation{}); err != nil {
+				if err := svc.Transition(ctx, s.ReconcileState, state, "", uid, ""); err != nil {
 					t.Fatal(err)
 				}
 				refresh()
@@ -90,7 +89,7 @@ func TestZeroThenMissingUsageSurvivesStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = svc.Transition(ctx, s.ReconcileState, session.StateReady, "", "pod", session.Observation{}); err != nil {
+	if err = svc.Transition(ctx, s.ReconcileState, session.StateReady, "", "pod", ""); err != nil {
 		t.Fatal(err)
 	}
 	for i, counts := range []map[string]map[string]int64{
@@ -120,7 +119,7 @@ func TestClaudeCostResetKeepsBalanceAndCountsSubsequentDeltas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = svc.Transition(ctx, s.ReconcileState, session.StateReady, "", "pod", session.Observation{}); err != nil {
+	if err = svc.Transition(ctx, s.ReconcileState, session.StateReady, "", "pod", ""); err != nil {
 		t.Fatal(err)
 	}
 	for i, tc := range []struct {
@@ -140,57 +139,29 @@ func TestClaudeCostResetKeepsBalanceAndCountsSubsequentDeltas(t *testing.T) {
 	}
 }
 
-func TestCostMarksOnlyMissingReportsAcrossEventGaps(t *testing.T) {
+func TestCostPreservesWorkerReportedGapAcrossTurns(t *testing.T) {
 	ctx := t.Context()
 	svc, db := testSessions(t, testdb.URL(t))
 	s, err := svc.Create(ctx, session.Options{Provider: "codex", Mode: session.ModeInteractive}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Transition(ctx, s.ReconcileState, session.StateReady, "", "pod", session.Observation{}); err != nil {
+	if err := svc.Transition(ctx, s.ReconcileState, session.StateReady, "", "pod", ""); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		turn, previous int64
-		partial        bool
-	}{{2, 0, false}, {500, 2, false}, {600, 550, true}, {700, 600, true}} {
+		turn    int64
+		gap     bool
+		partial bool
+	}{{2, false, false}, {500, false, false}, {600, true, true}, {700, false, true}} {
 		value := int64(1)
-		ok, err := db.AdvanceReport(ctx, s.ID, s.Run.ID, "pod", tc.turn, session.CostUpdate{NanoUSD: &value, PreviousTurnID: &tc.previous})
+		ok, err := db.AdvanceReport(ctx, s.ID, s.Run.ID, "pod", tc.turn, session.CostUpdate{NanoUSD: &value, Partial: tc.gap})
 		if !ok || err != nil {
 			t.Fatal(ok, err)
 		}
 		v, err := db.Summary(ctx, s.ID)
 		if err != nil || v.CostPartial != tc.partial {
 			t.Fatal(tc, v, err)
-		}
-	}
-}
-
-func TestWorkerExitDetectsMissingFinalReport(t *testing.T) {
-	ctx := t.Context()
-	svc, db := testSessions(t, testdb.URL(t))
-	for _, last := range []int64{15, 24} {
-		s, err := svc.Create(ctx, session.Options{Provider: "codex", Mode: session.ModeInteractive}, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = svc.Transition(ctx, s.ReconcileState, session.StateReady, "", "pod", session.Observation{}); err != nil {
-			t.Fatal(err)
-		}
-		s, err = svc.Get(ctx, s.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		value := int64(1000)
-		if ok, err := db.AdvanceReport(ctx, s.ID, s.Run.ID, "pod", 15, session.CostUpdate{NanoUSD: &value}); !ok || err != nil {
-			t.Fatal(err)
-		}
-		if err = svc.Interrupt(ctx, s.ReconcileState, "pod", session.Observation{FinalTurnID: last}, time.Now()); err != nil {
-			t.Fatal(err)
-		}
-		v, err := db.Summary(ctx, s.ID)
-		if err != nil || v.CostPartial != (last > 15) || v.EstimatedCostUSD == nil {
-			t.Fatal(v, err)
 		}
 	}
 }
@@ -206,7 +177,7 @@ func TestRunScopedReportRepairsMissingReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	s, _ = svc.Get(ctx, s.ID)
-	if err = svc.Observe(ctx, s.ReconcileState, session.StateReady, "", "uid", "addr", session.Observation{}); err != nil {
+	if err = svc.Observe(ctx, s.ReconcileState, session.StateReady, "", "uid", "addr", ""); err != nil {
 		t.Fatal(err)
 	}
 	s, _ = svc.Get(ctx, s.ID)
@@ -220,7 +191,7 @@ func TestRunScopedReportRepairsMissingReceipt(t *testing.T) {
 	if err != nil || s.Run.Pending != "" || s.Run.TurnID != 42 {
 		t.Fatal(s, err)
 	}
-	if err = svc.Retire(ctx, s.ReconcileState, session.RunCompleted, "", "uid", session.Observation{}); err != nil {
+	if err = svc.Retire(ctx, s.ReconcileState, session.RunCompleted, "", "uid", ""); err != nil {
 		t.Fatal(err)
 	}
 	actual, err := svc.Get(ctx, s.ID)

@@ -31,7 +31,7 @@ func (h *runHistory) FinishedWorker(_ context.Context, _, run string) (string, b
 	return "", false, nil
 }
 
-func (h *runHistory) SaveObservation(_ context.Context, s session.ReconcileState, _ session.Observation) (bool, error) {
+func (h *runHistory) SaveObservation(_ context.Context, s session.ReconcileState) (bool, error) {
 	h.saved = s
 	return true, nil
 }

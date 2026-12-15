@@ -15,11 +15,11 @@ func saveRun(ctx context.Context, tx *sql.Tx, sess session.ReconcileState) error
 		return nil
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO runs
-		(id, session_id, status, started_at, finished_at, pod_uid, turn_id, request_key, digest, pending, address,ready_at,exit_recorded)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,NULLIF($8,''),$9,$10,$11,$12,$13)
+		(id, session_id, status, started_at, finished_at, pod_uid, turn_id, request_key, digest, pending, address,ready_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,NULLIF($8,''),$9,$10,$11,$12)
 		ON CONFLICT(id) DO UPDATE SET status=excluded.status, finished_at=excluded.finished_at,
-		pod_uid=excluded.pod_uid, address=excluded.address, turn_id=greatest(runs.turn_id,excluded.turn_id), pending=excluded.pending,ready_at=excluded.ready_at,exit_recorded=excluded.exit_recorded`,
-		r.ID, sess.ID, r.Status, r.StartedAt, r.FinishedAt, r.WorkerID, r.TurnID, r.Key, r.Digest, r.Pending, r.Address, r.ReadyAt, r.ExitRecorded)
+		pod_uid=excluded.pod_uid, address=excluded.address, turn_id=greatest(runs.turn_id,excluded.turn_id), pending=excluded.pending,ready_at=excluded.ready_at`,
+		r.ID, sess.ID, r.Status, r.StartedAt, r.FinishedAt, r.WorkerID, r.TurnID, r.Key, r.Digest, r.Pending, r.Address, r.ReadyAt)
 	return err
 }
 
