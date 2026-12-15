@@ -118,10 +118,12 @@ func (session *ReconcileState) start() {
 	session.Run = Run{ID: newID(), StartedAt: now(), Status: RunStarting}
 }
 
-func (r *Run) Finish(outcome RunStatus) {
+func (r *Run) Finish(outcome RunStatus) { r.finishAt(outcome, now()) }
+
+func (r *Run) finishAt(outcome RunStatus, at string) {
 	r.Address = ""
 	if r.ID != "" && r.FinishedAt == "" {
-		r.FinishedAt, r.Status, r.Pending = now(), outcome, ""
+		r.FinishedAt, r.Status, r.Pending = at, outcome, ""
 	}
 }
 

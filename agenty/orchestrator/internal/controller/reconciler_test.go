@@ -136,7 +136,7 @@ func TestRecoveryWaitsForPodAndBacksOffRepeatedFailures(t *testing.T) {
 	reconcile()
 	reconcile()
 	reconcile()
-	if store.current.State != session.StateRecovering || workers.worker != nil || workers.starts != 1 || restartDelay(store.current, time.Now()) <= 0 {
+	if store.current.State != session.StateRecovering || workers.worker != nil || workers.starts != 1 || store.current.RestartDelay(time.Now()) <= 0 {
 		t.Fatal(store.current, workers)
 	}
 	store.current.Run.FinishedAt = time.Now().Add(-time.Minute).Format(time.RFC3339Nano)

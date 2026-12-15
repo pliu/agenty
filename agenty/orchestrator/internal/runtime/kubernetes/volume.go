@@ -69,6 +69,9 @@ func (a *Runtime) DeleteState(ctx context.Context, sess runtime.VolumeRef) (bool
 		return false, err
 	}
 	if !ownsClaim(sess, claim) {
+		if sess.VolumeID != "" && sess.VolumeID == string(claim.UID) {
+			return false, &runtime.Rejected{Failure: session.Volume, Reason: "Delete blocked: restore the " + managedLabel + " label on PVC " + claim.Name + " to " + sess.ID + " after verifying ownership."}
+		}
 		return true, nil
 	}
 	if claim.DeletionTimestamp != nil {

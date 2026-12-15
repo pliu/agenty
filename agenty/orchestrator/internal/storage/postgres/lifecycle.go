@@ -54,11 +54,18 @@ func (s *Store) write(ctx context.Context, next session.ReconcileState, title st
 			return false, err
 		}
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE sessions SET state=$1, desired_state=$2, restart_count=$3, reason=$4, title=CASE WHEN title='' THEN $5 ELSE title END, claim_uid=$6,
-		run_id=$7, recovery_started=$10, cost_partial=cost_partial OR $11,
-        reader_id=$12, reader_uid=$13, reader_address=$14, reader_until=$15, startup_failures=$16,
-        revision=revision+1 WHERE id=$8 AND revision=$9`,
-		next.State, next.DesiredState, next.RestartCount, next.Reason, title, next.VolumeID, next.Run.ID, next.ID, next.Revision, next.RecoveryStarted, o.Incomplete(reported), next.Reader.ID, next.Reader.WorkerID, next.Reader.Address, next.Reader.Until, next.StartupFailures)
+	// The revision owns lifecycle and reader fields. Titles and accounting
+	// advance independently. Only fill an empty title and merge exit evidence.
+	result, err := tx.ExecContext(ctx, `UPDATE sessions SET
+        state=$1, desired_state=$2, reason=$3, claim_uid=$4, run_id=$5,
+        restart_count=$6, startup_failures=$7, recovery_started=$8,
+        reader_id=$9, reader_uid=$10, reader_address=$11, reader_until=$12,
+        title=CASE WHEN title='' THEN $13 ELSE title END, cost_partial=cost_partial OR $14,
+        revision=revision+1 WHERE id=$15 AND revision=$16`,
+		next.State, next.DesiredState, next.Reason, next.VolumeID, next.Run.ID,
+		next.RestartCount, next.StartupFailures, next.RecoveryStarted,
+		next.Reader.ID, next.Reader.WorkerID, next.Reader.Address, next.Reader.Until,
+		title, o.Incomplete(reported), next.ID, next.Revision)
 	if err != nil {
 		return false, err
 	}

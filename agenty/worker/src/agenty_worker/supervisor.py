@@ -37,11 +37,11 @@ class Supervisor:
         try:
             await agent.run()
             if not self.finished.is_set():
-                raise RuntimeError("Agent session ended")
-        except Exception:
+                raise ConnectionError("Agent session ended")
+        except Exception as exc:
             if not self.finished.is_set():
                 logging.exception("Agent session failed")
-                on_failure()
+                on_failure(exc)
         finally:
             # Covers task cancellation and exceptions in failure reporting.
             self.finish("interrupted")

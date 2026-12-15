@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"testing"
+	"time"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/pricing"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
@@ -184,7 +185,7 @@ func TestWorkerExitDetectsMissingFinalReport(t *testing.T) {
 		if ok, err := db.AdvanceReport(ctx, s.ID, s.Run.ID, "pod", 15, session.CostUpdate{NanoUSD: &value}); !ok || err != nil {
 			t.Fatal(err)
 		}
-		if err = svc.Interrupt(ctx, s.ReconcileState, "pod", session.Observation{FinalTurnID: last}); err != nil {
+		if err = svc.Interrupt(ctx, s.ReconcileState, "pod", session.Observation{FinalTurnID: last}, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		v, err := db.Summary(ctx, s.ID)

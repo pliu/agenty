@@ -116,6 +116,8 @@ def create_app(worker, token, *, pod_uid=None):
             interrupted = await worker.interrupt(target.get("run_id", ""), target.get("turn_id"))
         except WorkerUnavailable as error:
             raise web.HTTPServiceUnavailable(text=str(error)) from error
+        except TurnConflict as error:
+            raise web.HTTPConflict(text=str(error)) from error
         if not interrupted:
             raise web.HTTPConflict(text="The active turn has changed")
         return web.Response(status=202)

@@ -89,3 +89,23 @@ func TestWorkerOwnershipAndCredentialDiagnostic(t *testing.T) {
 		t.Fatal(w, err)
 	}
 }
+
+func TestReaderSkipsProviderDiagnostics(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	r := &Runtime{events: client.CoreV1().Events("test")}
+	p := &core.Pod{}
+	p.UID = "uid"
+	p.Spec.NodeName = "worker"
+	p.Status.Phase = core.PodPending
+	ref := testSpec(session.ReconcileState{Provider: "codex"}).WorkerRef
+	ref.Reader = true
+	r.describeWorker(t.Context(), ref, p)
+	if len(client.Actions()) != 0 {
+		t.Fatal(client.Actions())
+	}
+	ref.Reader = false
+	r.describeWorker(t.Context(), ref, p)
+	if len(client.Actions()) != 1 {
+		t.Fatal(client.Actions())
+	}
+}

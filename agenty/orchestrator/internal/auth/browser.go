@@ -97,9 +97,9 @@ func (s *Server) Require(next http.Handler) http.Handler {
 		ctx, cancel := context.WithDeadline(context.WithValue(r.Context(), userKey{}, login{u, key}), u.Expires)
 		defer cancel()
 		authenticated := r.WithContext(ctx)
+		// ReverseProxy can abort a stream by panicking with ErrAbortHandler.
+		defer func() { r.Pattern = authenticated.Pattern }()
 		next.ServeHTTP(w, authenticated)
-		// The outer HTTP metrics middleware records the matched route pattern.
-		r.Pattern = authenticated.Pattern
 	})
 }
 

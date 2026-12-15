@@ -51,7 +51,7 @@ Keep this endpoint internal. Standalone workers require `WORKER_TOKEN` unless `W
 | `POST /messages` | Starts a turn with `{"text":"..."}` and returns its `turn_id`. Returns `409` while a turn is active and `413` for JSON bodies over 1 MiB |
 | `GET /requests` | Lists pending approvals and questions |
 | `POST /requests/{id}` | Replies with `{"allow":true}` or `{"answers":{"<question id>":["<answer>"]}}` |
-| `POST /interrupt` | Send `{"run_id":"…","turn_id":7}` for the visible turn. A stale target returns 409. Standalone workers without a run ID accept just `turn_id`. |
+| `POST /interrupt` | Send `{"run_id":"…","turn_id":7}` for the visible turn. A stale target or explicit provider refusal returns 409. Standalone workers without a run ID accept just `turn_id`. |
 
 Set a unique `Idempotency-Key` of up to 128 bytes per interactive turn. Retrying the same key and text returns the original receipt, including after restart. The optional `Agenty-Run-ID` header prevents new work from reaching a replacement run.
 

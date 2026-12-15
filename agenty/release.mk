@@ -27,7 +27,10 @@ coordinator_install_minimal: dex_apply worker_push
 coordinator_upgrade: coordinator_push
 	@set -eu; \
 	worker="$$($(KUBECTL) -n "$(COORDINATOR_NAMESPACE)" get deployment agenty-coordinator-controller --ignore-not-found -o 'jsonpath={.spec.template.spec.containers[0].env[?(@.name=="WORKER_IMAGE")].value}')"; \
-	case "$$worker" in *@sha256:*|*:build-*) ;; localhost:*/agenty-worker:*) worker="$$(sh agenty/resolve-image.sh "$$worker")" ;; *) worker= ;; esac; \
+	case "$$worker" in \
+		"") echo 'No installed worker image found. Run make coordinator_install first.' >&2; exit 1 ;; \
+		localhost:*/agenty-worker:dev) worker="$$(sh agenty/resolve-image.sh "$$worker")" ;; \
+	esac; \
 	$(MAKE) helm_release WORKER_REF="$$worker"
 
 coordinator_release: coordinator_push

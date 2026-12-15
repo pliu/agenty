@@ -12,7 +12,7 @@ import (
 // tool name, error message, URL, or unbounded user-supplied model string.
 var modelPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
 
-func (m *Metrics) model(name string) string {
+func (m *API) model(name string) string {
 	if !modelPattern.MatchString(name) {
 		return "unknown"
 	}
@@ -25,7 +25,7 @@ func (m *Metrics) model(name string) string {
 	return name
 }
 
-func (m *Metrics) Record(s session.ReportSource, r turns.Report) {
+func (m *API) Record(s session.ReportSource, r turns.Report) {
 	provider, model := s.Provider, m.model(r.Model)
 	m.turns.WithLabelValues(provider, model, s.Mode, string(r.Outcome)).Inc()
 	m.duration.WithLabelValues(provider, model, s.Mode).Observe(*r.Duration)

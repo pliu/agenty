@@ -253,3 +253,52 @@ func testSpec(s session.ReconcileState) runtime.WorkerSpec {
 func testVolume(s session.ReconcileState) runtime.VolumeRef {
 	return runtime.VolumeRef{ID: s.ID, ResourceKey: s.ResourceKey, VolumeID: s.VolumeID}
 }
+
+func TestDeleteBlockedByLostClaimLabel(t *testing.T) {
+	ctx := t.Context()
+	db, err := postgres.Open(testdb.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	svc := session.New(db)
+	s, err := svc.Create(ctx, session.Options{Provider: "claude", Mode: session.ModeInteractive}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := lifecycleClient().CoreV1()
+	rt := &Runtime{config: Config{Namespace: "test"}, claims: c.PersistentVolumeClaims("test"), pods: c.Pods("test")}
+	r := controller.Reconciler{Runtime: rt, Check: testOwnership, Sessions: session.NewLifecycle(testdb.Controller(db))}
+	claim := rt.workerClaim(testVolume(s.ReconcileState))
+	delete(claim.Labels, managedLabel)
+	claim, err = rt.claims.Create(ctx, claim, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := r.Sessions.BindVolume(ctx, &s.ReconcileState, string(claim.UID)); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	deleting, err := svc.MarkDeleting(ctx, s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if delay, err := r.Step(ctx, deleting.ReconcileState, true); err != nil || delay <= 0 {
+		t.Fatal(delay, err)
+	}
+	blocked, err := svc.Get(ctx, s.ID)
+	if err != nil || blocked.State != session.StateDeleting || !strings.Contains(blocked.Reason, managedLabel) {
+		t.Fatal(blocked, err)
+	}
+	claim.Labels[managedLabel] = s.ID
+	if _, err := rt.claims.Update(ctx, claim, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := r.Reconcile(ctx, blocked.ReconcileState); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := svc.Get(ctx, s.ID); !errors.Is(err, session.ErrNotFound) {
+		t.Fatal("claim repair did not unblock deletion", err)
+	}
+}

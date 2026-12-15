@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/testdb"
@@ -39,7 +40,7 @@ func TestRecoverySurvivesCoordinatorRestartAndHonorsUserIntent(t *testing.T) {
 				t.Fatal(err)
 			}
 			s.VolumeID = "workspace"
-			if err := svc.Transition(ctx, s.ReconcileState, session.StateRecovering, "Worker interrupted", "old-pod", session.Observation{}); err != nil {
+			if err := svc.Interrupt(ctx, s.ReconcileState, "old-pod", session.Observation{}, time.Now()); err != nil {
 				t.Fatal(err)
 			}
 			if err := db.Close(); err != nil {
@@ -122,5 +123,53 @@ func TestDeletedSessionRetainsFinishedWorkerProofs(t *testing.T) {
 		if err != nil || ok != tt.want {
 			t.Fatalf("%+v: got %t, %v", tt, ok, err)
 		}
+	}
+}
+
+func TestLifecycleProjectionPreservesIndependentWrites(t *testing.T) {
+	ctx := t.Context()
+	svc, db := testSessions(t, testdb.URL(t))
+	item, err := svc.Create(ctx, session.Options{Provider: "codex", Model: "model", Mode: session.ModeInteractive}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := item.ReconcileState
+	state.VolumeID = "volume"
+	state.Run.WorkerID = "worker"
+	state.Run.ReadyAt = "2026-01-01T01:02:03Z"
+	state.Run.Address = "worker:8080"
+	state.Run.Status = session.RunRunning
+	state.State = session.StateReady
+	if ok, err := db.CompareAndSwap(ctx, session.Session{ReconcileState: state}); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	state.Revision++
+	// Interleave independent writes after the controller took its snapshot.
+	if _, err = db.UpdateTitle(ctx, item.ID, "edited", false); err != nil {
+		t.Fatal(err)
+	}
+	amount := int64(125000000)
+	if ok, err := db.AdvanceReport(ctx, item.ID, state.Run.ID, "worker", 7, session.CostUpdate{NanoUSD: &amount, Partial: true}); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	state.Run.Finish(session.RunInterrupted)
+	state.Run.ExitRecorded = true
+	state.State, state.DesiredState = session.StateStopped, session.DesiredStopped
+	state.Reason = "stopped"
+	state.RestartCount, state.StartupFailures = 3, 2
+	state.RecoveryStarted = "2026-01-01T00:00:00Z"
+	reader := session.Reader{ID: "reader", WorkerID: "reader-pod", Address: "reader:8080", Until: "2026-01-01T01:03:00Z"}
+	if err = svc.PublishReader(ctx, state, reader); err != nil {
+		t.Fatal(err)
+	}
+	state.Reader = reader
+	state.Revision++
+	actual, err := svc.GetForReconcile(ctx, item.ID)
+	if err != nil || actual != state {
+		t.Fatalf("got %+v, want %+v (%v)", actual, state, err)
+	}
+	got, err := svc.Get(ctx, item.ID)
+	if err != nil || got.Title != "edited" || !got.CostPartial || got.EstimatedCostUSD == nil || *got.EstimatedCostUSD != 0.125 {
+		t.Fatal(got, err)
 	}
 }

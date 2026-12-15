@@ -74,30 +74,34 @@ export async function listen(id, signal, { onSnapshot, onEvent, onConnection, on
         onSnapshot(transcript);
         cursor = String(transcript.through_event_id);
       }
-      const response = await fetch(base + "/events", { signal, headers: { "Last-Event-ID": cursor } });
-      if (!response.ok) {
-        await response.body.cancel();
-        if (response.status === 409) cursor = undefined;
-      } else {
-        if (signal.aborted) break;
-        onConnection(true);
-        await readEvents(response, signal, (event, eventID, data) => {
-          if (signal.aborted) return false;
-          if (event === "snapshot.required" ||
-              (event === "turn.completed" && data.status === "completed" && data.result === undefined)) {
-            cursor = undefined;
-            return false;
-          }
-          onEvent(event, data);
-          if (eventID) cursor = eventID;
-        });
-        if (cursor === undefined && !signal.aborted) {
-          onConnection(false);
-          continue;
+      const response = await request(base + "/events", { signal, headers: { "Last-Event-ID": cursor } });
+      if (signal.aborted) break;
+      onConnection(true);
+      await readEvents(response, signal, (event, eventID, data) => {
+        if (signal.aborted) return false;
+        if (event === "snapshot.required" ||
+            (event === "turn.completed" && data.status === "completed" && data.result === undefined)) {
+          cursor = undefined;
+          return false;
         }
+        onEvent(event, data);
+        if (eventID) cursor = eventID;
+      });
+      if (cursor === undefined && !signal.aborted) {
+        onConnection(false);
+        continue;
       }
     } catch (error) {
-      if (!signal.aborted) onError(error);
+      if (signal.aborted) break;
+      if (error.status === 409 && cursor !== undefined) {
+        cursor = undefined;
+      } else {
+        onError(error);
+        if (error.status === 401) {
+          onConnection(false);
+          return;
+        }
+      }
     }
     if (signal.aborted) break;
     onConnection(false);
@@ -106,7 +110,7 @@ export async function listen(id, signal, { onSnapshot, onEvent, onConnection, on
 }
 
 export async function stoppedHistory(id, signal) {
-  let requested = false;
+  let requested = false, renewed = false;
   for (let attempt = 0; attempt < 90; attempt++) {
     signal.throwIfAborted();
     try {
@@ -116,7 +120,15 @@ export async function stoppedHistory(id, signal) {
       }
       return await snapshot(id, signal);
     } catch (error) {
-      if (signal.aborted || ![502, 503, 504].includes(error.status)) throw error;
+      if (signal.aborted) throw error;
+      // The previous reader can expire between admission and the snapshot.
+      // POST checks the session is still stopped. Never loop on a conflict.
+      if (requested && !renewed && error.status === 409) {
+        requested = false;
+        renewed = true;
+        continue;
+      }
+      if (![502, 503, 504].includes(error.status)) throw error;
       await new Promise(resolve => setTimeout(resolve, 1000));
     }
   }

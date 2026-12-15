@@ -5,7 +5,7 @@ from contextlib import suppress
 import logging
 
 from .agents import PROVIDERS
-from .agents.base import TurnStatus
+from .agents.base import ProviderRefused, TurnStatus
 from .events import EventStream
 from .inputs import Inputs
 from .metrics import Reporter, TurnMetrics, TurnReports
@@ -165,7 +165,7 @@ class Worker:
             return {"allow": False} if kind == "approval" else {"answers": {}}
         return await self._inputs.ask(self.turn_id, kind, details)
 
-    def fail_provider(self):
+    def fail_provider(self, *, transient=False):
         """Retire this process when the provider connection cannot be reused."""
         if self.outcome is not None:
             return
@@ -177,12 +177,12 @@ class Worker:
             logging.exception("Could not persist provider failure")
         finally:
             if self.outcome is None:
-                self.supervisor.finish("startup_failed" if starting else "interrupted")
+                self.supervisor.finish("startup_failed" if starting and not transient else "interrupted")
 
     async def run(self):
-        def failed():
+        def failed(error):
             self.metrics.errors.add("process")
-            self.fail_provider()
+            self.fail_provider(transient=isinstance(error, (TimeoutError, ConnectionError, EOFError)))
 
         await self.supervisor.supervise(self.agent, failed)
 
@@ -221,10 +221,15 @@ class Worker:
             return False
         try:
             return await self.agent.interrupt()
-        except (TimeoutError, ConnectionError) as exc:
-            if self.turn_id == turn_id:
-                self.metrics.errors.add("timeout" if isinstance(exc, TimeoutError) else "transport")
-                self.fail_provider()
+        except ProviderRefused as exc:
+            if self.turn_id != turn_id:
+                return False
+            raise TurnConflict("Provider declined the interrupt") from exc
+        except OSError as exc:
+            if self.turn_id != turn_id:
+                return False
+            self.metrics.errors.add("timeout" if isinstance(exc, TimeoutError) else "transport")
+            self.fail_provider()
             raise WorkerUnavailable("Provider did not acknowledge the interrupt") from exc
 
     async def shutdown(self, task):

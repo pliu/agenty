@@ -83,7 +83,7 @@ func (r *Reconciler) execute(ctx context.Context, s session.ReconcileState, obs 
 	case waitForReady:
 		return d.recheck, svc.Observe(ctx, s, s.State, s.Reason, w.ID, "", d.evidence)
 	case recoverWorker:
-		return 0, svc.Interrupt(ctx, s, w.ID, d.evidence)
+		return 0, svc.Interrupt(ctx, s, w.ID, d.evidence, d.observedAt)
 	case retireWorker:
 		return 0, svc.Retire(ctx, s, d.outcome, d.reason, w.ID, d.evidence)
 	case saveExit:
@@ -106,7 +106,21 @@ func (r *Reconciler) execute(ctx context.Context, s session.ReconcileState, obs 
 			return 0, err
 		}
 		gone, err := r.Runtime.DeleteState(ctx, volumeRef(s))
-		if err != nil || s.State == session.StateCleanup {
+		if s.State == session.StateCleanup {
+			return 0, err
+		}
+		var rejected *runtime.Rejected
+		if errors.As(err, &rejected) {
+			if s.Reason != rejected.Reason {
+				err = svc.Transition(ctx, s, session.StateDeleting, rejected.Reason, "", session.Observation{Failure: rejected.Failure})
+				if err != nil {
+					return 0, err
+				}
+			}
+			// Only pods are watched. Retry after the claim metadata is repaired.
+			return 15 * time.Second, nil
+		}
+		if err != nil {
 			return 0, err
 		}
 		if !gone {

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { create, submit, action } from "./api.js";
 import { state, currentSession, updateSessions, sessionCost, terminalNotice, firstTitle, failures, questionAnswers } from "./state.js";
 import { submissions, submissionFor, retryKey, setAccount } from "./submissions.js";
-import { listen } from "./streams.js";
+import { listen, stoppedHistory } from "./streams.js";
 
 test("the UI sends the selected profile without permission overrides", async t => {
   t.mock.method(globalThis, "fetch", async (path, options) => {
@@ -291,4 +291,62 @@ test("only a first definite rejection clears an outstanding request", async t =>
   assert.notEqual(keys[0], keys[1]);
   assert.equal(keys[1], keys[2]);
   assert.equal(keys[2], keys[3]);
+});
+
+test("worker stream failures report a reconnect or redirect to sign in", async t => {
+  const redirects = [];
+  globalThis.location = { replace: path => redirects.push(path) };
+  t.after(() => { delete globalThis.location; });
+  for (const status of [502, 401]) {
+    const abort = new AbortController();
+    const errors = [];
+    t.mock.method(globalThis, "fetch", async path => path.endsWith("/messages")
+      ? Response.json({ through_event_id: 12 }) : new Response("offline", {status}));
+    await listen("s", abort.signal, {
+      onSnapshot() {}, onEvent: assert.fail, onConnection() {},
+      onError(error) { errors.push(error.status); abort.abort(); },
+    });
+    assert.deepEqual(errors, [status]);
+  }
+  assert.deepEqual(redirects, ["/agenty/"]);
+});
+
+test("stopped history renews an expired reader at most once", async t => {
+  t.mock.method(globalThis, "setTimeout", callback => queueMicrotask(callback));
+  for (const status of [200, 409]) {
+    const codes = [202, 503, 409, 202, status];
+    const paths = [];
+    t.mock.method(globalThis, "fetch", async path => {
+      paths.push(path.split("/").pop());
+      return Response.json({}, { status: codes.shift() });
+    });
+    const result = stoppedHistory("s", new AbortController().signal);
+    if (status === 200) await result;
+    else await assert.rejects(result, {status: 409});
+    assert.deepEqual(paths, ["history", "messages", "messages", "history", "messages"]);
+  }
+});
+
+test("failed sessions can be stopped to access preserved history", async t => {
+  const elements = {};
+  const previous = { selected: state.selected, sessions: state.sessions };
+  globalThis.window = {};
+  globalThis.document = { getElementById(id) {
+    return elements[id] ??= { querySelector: () => ({}) };
+  } };
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.window;
+    Object.assign(state, previous);
+  });
+  const { updateControls } = await import("./render.js");
+  state.selected = "failed";
+  state.sessions = [{id: "failed", state: "failed", provider: "codex"}];
+  updateControls();
+  assert.equal(elements.stop.hidden, false);
+  assert.equal(elements.history.hidden, true);
+  Object.assign(state.sessions[0], {state: "stopped", history_available: true});
+  updateControls();
+  assert.equal(elements.stop.hidden, true);
+  assert.equal(elements.history.hidden, false);
 });

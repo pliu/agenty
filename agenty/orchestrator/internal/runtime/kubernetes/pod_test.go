@@ -1,8 +1,11 @@
 package kubernetes
 
 import (
+	"slices"
+	"strconv"
 	"testing"
 
+	"github.com/pliu/agenty/agenty/orchestrator/internal/provider"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 	"k8s.io/apimachinery/pkg/labels"
@@ -93,5 +96,32 @@ func TestHistoryPodHasNoAgentOrCredentials(t *testing.T) {
 	c := pod.Spec.Containers[0]
 	if !c.VolumeMounts[0].ReadOnly || !pod.Spec.Volumes[0].PersistentVolumeClaim.ReadOnly || len(pod.Spec.Volumes) != 1 || len(pod.Spec.InitContainers) != 0 || len(c.Env) != 2 || *pod.Spec.AutomountServiceAccountToken || *pod.Spec.ActiveDeadlineSeconds != 90 || c.Command[3] != "agenty_worker.reader" {
 		t.Fatal(pod.Spec)
+	}
+}
+
+func TestCatalogMatchesRuntime(t *testing.T) {
+	t.Setenv("POD_NAMESPACE", "test")
+	t.Setenv("CLAUDE_SECRET_NAME", "secret")
+	t.Setenv("WORKER_IMAGE", "worker")
+	for _, claude := range []bool{false, true} {
+		for _, codex := range []bool{false, true} {
+			t.Setenv("CLAUDE_ENABLED", strconv.FormatBool(claude))
+			t.Setenv("CODEX_ENABLED", strconv.FormatBool(codex))
+			config, err := ConfigFromEnv()
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt := Runtime{config: config}
+			catalog := provider.DisabledFromEnv().Catalog()
+			for id, enabled := range map[string]bool{"claude": claude, "codex": codex} {
+				pod, err := rt.workerPod(testSpec(session.ReconcileState{ID: "s", Provider: id}))
+				if (err == nil) != enabled || slices.ContainsFunc(catalog, func(p provider.Info) bool { return p.ID == id }) != enabled {
+					t.Fatal(id, catalog, err)
+				}
+				if enabled && id == "codex" && !slices.Equal(pod.Spec.InitContainers[0].Command, []string{"python", "-I", "-m", "agenty_worker.seed_codex"}) {
+					t.Fatal("unexpected credential initializer")
+				}
+			}
+		}
 	}
 }

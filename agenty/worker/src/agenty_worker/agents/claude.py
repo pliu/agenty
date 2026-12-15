@@ -16,6 +16,16 @@ class ClaudeAgent(Agent):
         os.environ["CLAUDE_CONFIG_DIR"] = str(config)
 
     async def run(self):
+        from claude_agent_sdk import CLIConnectionError, CLINotFoundError
+
+        try:
+            await self._session()
+        except CLINotFoundError:
+            raise
+        except CLIConnectionError as exc:
+            raise ConnectionError("Claude connection lost") from exc
+
+    async def _session(self):
         from claude_agent_sdk import (
             AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, ResultMessage,
             SystemMessage, ToolResultBlock, ToolUseBlock, UserMessage,
@@ -87,6 +97,14 @@ class ClaudeAgent(Agent):
             raise
 
     async def interrupt(self):
-        async with asyncio.timeout(30):
-            await self.client.interrupt()
+        from claude_agent_sdk import ClaudeSDKError
+
+        try:
+            async with asyncio.timeout(30):
+                await self.client.interrupt()
+        except Exception as exc:
+            # The SDK can raise a plain Exception for control channel failures.
+            if type(exc) is not Exception and not isinstance(exc, ClaudeSDKError):
+                raise
+            raise ConnectionError("Claude interrupt was not acknowledged") from exc
         return True

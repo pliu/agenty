@@ -5,6 +5,8 @@ from contextlib import asynccontextmanager
 import json
 import logging
 
+from .base import ProviderRefused
+
 
 class JsonRPC:
     def __init__(self, notification, handle_request, *, timeout=30):
@@ -101,6 +103,17 @@ class JsonRPC:
             if future.done() and not future.cancelled():
                 future.exception()
 
+    @staticmethod
+    def resolve(future, message):
+        error = message.get("error")
+        if "result" in message and "error" not in message:
+            future.set_result(message["result"])
+        elif ("result" not in message and isinstance(error, dict)
+              and type(error.get("code")) is int and isinstance(error.get("message"), str)):
+            future.set_exception(ProviderRefused(error["message"]))
+        else:
+            future.set_exception(ConnectionError("Invalid provider response"))
+
     async def read_events(self):
         try:
             async for line in self.process.stdout:
@@ -117,15 +130,10 @@ class JsonRPC:
                 elif request_id is not None:
                     future = self.calls.get(request_id)
                     if future and not future.done():
-                        if "error" in message or "result" not in message:
-                            error = message.get("error")
-                            detail = error.get("message") if isinstance(error, dict) else None
-                            future.set_exception(RuntimeError(detail or "Invalid provider response"))
-                        else:
-                            future.set_result(message["result"])
+                        self.resolve(future, message)
                 else:
                     self.notification(method, params)
         finally:
             for future in self.calls.values():
                 if not future.done():
-                    future.set_exception(RuntimeError("Provider connection closed"))
+                    future.set_exception(ConnectionError("Provider connection closed"))

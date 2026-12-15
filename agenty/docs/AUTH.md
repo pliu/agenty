@@ -102,4 +102,8 @@ Keep the **launcher**, the **acting principal** and the **viewer** separate. Lau
 
 A future broker can verify a [pod-bound workload identity](https://kubernetes.io/docs/reference/access-authn-authz/service-accounts-admin/#bound-service-account-tokens), match the pod UID to the current session and run, then evaluate each requested resource and action. Bind grant expiry and revocation to the run. Where services require OAuth, issue short-lived audience-specific credentials. A gateway can enforce a shared authorization model for services it fronts if workers cannot bypass it. Record the launcher, actor, resource, action and authorization result without storing bearer tokens.
 
-Team visibility remains an explicit future policy. A team relationship could grant read access to a static debugger's history while reserving control for responders. It must never expose team members' private interactive sessions.
+### Open question about job visibility
+
+Revisit who can see a job after launch based on **who or what launched it**. Consider the same debugging profile started by a person, a team workflow or an automated alert. Which launch details should Agenty record, and should later changes in team membership or launch permissions affect access to existing jobs and their history?
+
+Decide separately who can list the job, read its history, send follow-ups and stop or restart it. For example, a team could read an alert-triggered debugger's history while only responders control it. Private interactive sessions remain owner-only under the current policy.

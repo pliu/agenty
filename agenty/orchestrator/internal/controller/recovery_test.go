@@ -19,7 +19,7 @@ func TestReadyCrashesDoNotConsumeStartupBudget(t *testing.T) {
 			}
 			st.current.Run.ReadyAt = time.Now().Add(-10 * time.Second).Format(time.RFC3339Nano)
 		}
-		if err := svc.Interrupt(t.Context(), st.current, "worker", session.Observation{}); err != nil {
+		if err := svc.Interrupt(t.Context(), st.current, "worker", session.Observation{}, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if st.current.State != session.StateRecovering {
@@ -122,5 +122,14 @@ func TestDeadlinesAndStopAccounting(t *testing.T) {
 	rt.worker = nil
 	if err := r.Reconcile(t.Context(), s); err != nil || !st.observation.MissingEvidence {
 		t.Fatal(st.current, err)
+	}
+}
+
+func TestPermanentStartupFailureRetiresWorker(t *testing.T) {
+	s := session.ReconcileState{Mode: session.ModeInteractive, State: session.StateStarting, DesiredState: session.DesiredRunning}
+	w := runtime.Worker{Outcome: session.RunStartupFailed, Exited: true, State: runtime.Failed}
+	d := decideActive(s, w, time.Now(), time.Minute)
+	if d.action != retireWorker || d.outcome != session.RunStartupFailed {
+		t.Fatal(d)
 	}
 }

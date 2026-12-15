@@ -124,7 +124,7 @@ func (a *Runtime) Refresh(ctx context.Context, sess runtime.WorkerRef) (*runtime
 
 func (a *Runtime) describeWorker(ctx context.Context, s runtime.WorkerRef, pod *core.Pod) *runtime.Worker {
 	w := describe(pod)
-	if diagnose := providers[s.Provider].diagnose; diagnose != nil {
+	if diagnose := providers[s.Provider].diagnose; !s.Reader && diagnose != nil {
 		if reason := diagnose(ctx, a.events, pod); reason != "" {
 			w.State, w.Reason, w.Failure = runtime.Failed, reason, session.Credentials
 		}

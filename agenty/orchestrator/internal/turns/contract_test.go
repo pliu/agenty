@@ -51,7 +51,7 @@ func TestWorkerContract(t *testing.T) {
 		t.Fatal("worker vocabulary drift")
 	}
 	var providers []string
-	for _, p := range provider.Catalog(true, true) {
+	for _, p := range (provider.Disabled{}).Catalog() {
 		providers = append(providers, p.ID)
 	}
 	slices.Sort(providers)

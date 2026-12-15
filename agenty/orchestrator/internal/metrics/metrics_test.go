@@ -15,14 +15,14 @@ import (
 	"github.com/pliu/agenty/agenty/orchestrator/internal/turns"
 )
 
-func setup(t *testing.T) (*Metrics, *testdb.Services, session.APIStore) {
+func setup(t *testing.T) (*API, *testdb.Services, session.APIStore) {
 	t.Helper()
 	raw, err := postgres.Open(testdb.URL(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { raw.Close() })
-	m := ForRole("api", nil)
+	m := NewAPI()
 	store := raw
 	store.OnOperation = m.Storage
 	m.RegisterPopulation(store)
@@ -51,7 +51,7 @@ func scrape(t *testing.T, h http.Handler, expected ...string) string {
 func TestLifecycle(t *testing.T) {
 	ctx := t.Context()
 	m, svc, _ := setup(t)
-	controller := ForRole("controller", func() int { return 3 })
+	controller := NewController(func() int { return 3 })
 	svc.Lifecycle.OnTransition = controller.Transition
 	handler := controller.Handler(http.NotFoundHandler())
 	opts := session.Options{Provider: "claude", Mode: session.ModeInteractive}
@@ -82,7 +82,10 @@ func TestLifecycle(t *testing.T) {
 	if err := svc.Transition(ctx, stale.ReconcileState, session.StateReady, "", "worker", session.Observation{}); err != nil {
 		t.Fatal(err)
 	}
-	change(session.StateRecovering, "Worker interrupted")
+	if err := svc.Interrupt(ctx, s.ReconcileState, "worker", evidence, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	refresh()
 	if err := svc.Restart(ctx, s.ReconcileState); err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +101,10 @@ func TestLifecycle(t *testing.T) {
 		`agenty_worker_startup_duration_seconds_count{mode="interactive",provider="claude"} 2`,
 		`agenty_worker_recovery_duration_seconds_count{provider="claude"} 1`,
 		"agenty_reconcile_queue_depth 3", "agenty_reconcile_errors_total 1", "agenty_reconcile_retries_total 1")
-	change(session.StateRecovering, "Worker interrupted")
+	if err := svc.Interrupt(ctx, s.ReconcileState, "worker", evidence, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	refresh()
 	if err := svc.Restart(ctx, s.ReconcileState); err != nil {
 		t.Fatal(err)
 	}
@@ -211,14 +217,14 @@ func TestHTTPAndSSE(t *testing.T) {
 
 func TestRecoveryTimerSurvivesControllerChange(t *testing.T) {
 	_, svc, _ := setup(t)
-	a := ForRole("controller", func() int { return 0 })
+	a := NewController(func() int { return 0 })
 	svc.Lifecycle.OnTransition = a.Transition
 	ctx := t.Context()
 	s, err := svc.Create(ctx, session.Options{Mode: session.ModeInteractive, Provider: "codex"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = svc.Interrupt(ctx, s.ReconcileState, "worker", session.Observation{}); err != nil {
+	if err = svc.Interrupt(ctx, s.ReconcileState, "worker", session.Observation{}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	s, err = svc.Get(ctx, s.ID)
@@ -228,7 +234,7 @@ func TestRecoveryTimerSurvivesControllerChange(t *testing.T) {
 	if err = svc.Restart(ctx, s.ReconcileState); err != nil {
 		t.Fatal(err)
 	}
-	b := ForRole("controller", func() int { return 0 })
+	b := NewController(func() int { return 0 })
 	replacement := *svc.Lifecycle
 	replacement.OnTransition = b.Transition
 	latest, err := replacement.GetForReconcile(ctx, s.ID)
@@ -249,9 +255,11 @@ func TestRecoveryTimerSurvivesControllerChange(t *testing.T) {
 }
 
 func TestRoleSpecificCollectors(t *testing.T) {
-	for _, role := range []string{"api", "controller"} {
-		m := ForRole(role, func() int { return 1 })
-		h := m.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
+	public := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+	for role, h := range map[string]http.Handler{
+		"api":        NewAPI().Handler(public),
+		"controller": NewController(func() int { return 1 }).Handler(public),
+	} {
 		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/healthz", nil))
 		body := scrape(t, h)
 		if strings.Contains(body, "agenty_reconcile_queue_depth") != (role == "controller") ||

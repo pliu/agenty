@@ -10,22 +10,11 @@ import (
 	"os/signal"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
-	"github.com/pliu/agenty/agenty/orchestrator/internal/api"
-	"github.com/pliu/agenty/agenty/orchestrator/internal/auth"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/controller"
-	"github.com/pliu/agenty/agenty/orchestrator/internal/coordination"
-	"github.com/pliu/agenty/agenty/orchestrator/internal/metrics"
-	"github.com/pliu/agenty/agenty/orchestrator/internal/profile"
-	profilekube "github.com/pliu/agenty/agenty/orchestrator/internal/profile/kubernetes"
-	"github.com/pliu/agenty/agenty/orchestrator/internal/provider"
-	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime/kubernetes"
-	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/storage/postgres"
-	"github.com/pliu/agenty/agenty/orchestrator/internal/turns"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/worker"
 )
 
@@ -74,111 +63,56 @@ func run(role string) error {
 	defer store.Close()
 	client := worker.New()
 	defer client.Transport.CloseIdleConnections()
-	var queues [session.ShardCount]atomic.Pointer[controller.Queue]
-	monitor := metrics.ForRole(role, func() int {
-		depth := 0
-		for i := range queues {
-			if q := queues[i].Load(); q != nil {
-				depth += q.Depth()
-			}
-		}
-		return depth
-	})
-
-	store.OnOperation = monitor.Storage
 	var group sync.WaitGroup
 	defer func() { stop(); group.Wait() }()
-	var public http.Handler
-	if role == "api" {
-		var apiReady atomic.Bool
-		source, err := profilekube.New(os.Getenv("POD_NAMESPACE"))
-		if err != nil {
-			return err
-		}
-		profiles := profile.NewCatalog(os.Getenv("DEFAULT_PROFILE"))
-		group.Go(func() { source.Run(ctx, profiles) })
-		login, err := auth.New(ctx, auth.Config{
-			PublicURL: os.Getenv("AGENTY_PUBLIC_URL"), Issuer: os.Getenv("OIDC_ISSUER"), ClientID: os.Getenv("OIDC_CLIENT_ID"),
-			ClientSecret: os.Getenv("OIDC_CLIENT_SECRET"), LocalDexURL: os.Getenv("LOCAL_DEX_URL"),
-			RequestGroups: os.Getenv("OIDC_REQUEST_GROUPS") == "true",
-		}, store)
-		if err != nil {
-			return err
-		}
-		monitor.RegisterPopulation(store)
-		sessions := session.New(store)
-		sessions.OnCreated = monitor.Created
-
-		updates := &api.Updates{}
-		group.Go(func() {
-			err := store.ListenUpdates(ctx, func(id string) { updates.Publish(ctx, sessions, id) }, func(ok bool) {
-				apiReady.Store(false)
-				updates.Reset()
-				apiReady.Store(ok)
-			})
-			if ctx.Err() == nil {
-				log.Printf("API listener stopped: %v", err)
-				stop()
-			}
-		})
-		providers := provider.Catalog(os.Getenv("CLAUDE_ENABLED") != "false", os.Getenv("CODEX_ENABLED") != "false")
-		app := api.App{Auth: login, Profiles: profiles, Sessions: sessions, Providers: providers, Ready: apiReady.Load, Shutdown: ctx, Worker: client, Updates: updates}
-		mux := http.NewServeMux()
-		mux.HandleFunc("POST /internal/turns/{id}", turns.Handler(store, monitor.Record))
-		mux.Handle("/", app.Handler())
-		public = mux
-	} else {
-		var controllerReady, workOnline atomic.Bool
-		config, err := kubernetes.ConfigFromEnv()
-		if err != nil {
-			return err
-		}
-		timeout, err := startupTimeout(os.Getenv("WORKER_STARTUP_TIMEOUT"))
-		if err != nil {
-			return err
-		}
-		manager, err := coordination.New(config.Namespace, config.LeaseGroup, os.Getenv("POD_NAME"), os.Getenv("POD_UID"))
-		if err != nil {
-			return err
-		}
-		factory, err := kubernetes.NewFactory(config)
-		if err != nil {
-			return err
-		}
-		pool := controllerPool{lifetime: ctx, subscriptions: make(chan session.WorkSubscription, 2*session.ShardCount), factory: factory, timeout: timeout, store: store, verify: manager.Verify, client: client, monitor: monitor, current: &queues, slots: make(chan struct{}, controller.Concurrency)}
-		group.Go(func() {
-			err := store.ListenWork(ctx, pool.subscriptions, workOnline.Store)
-			if ctx.Err() == nil {
-				log.Printf("controller listener stopped: %v", err)
-				stop()
-			}
-		})
-		group.Go(func() { manager.Run(ctx, pool.serve, controllerReady.Store) })
-
-		probes := http.NewServeMux()
-		probes.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-		probes.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
-			if !controllerReady.Load() || !workOnline.Load() {
-				w.WriteHeader(http.StatusServiceUnavailable)
-			}
-		})
-		public = probes
+	start := startAPI
+	if role == "controller" {
+		start = startController
 	}
+	app, err := start(ctx, &group, store, client)
+	if err != nil {
+		return err
+	}
+	return serve(ctx, stop, &group, role, listen, app)
+}
 
-	handler := monitor.Handler(public)
+type roleServer struct {
+	handler http.Handler
+	listen  func() error
+}
+
+// The database check runs inside the role's instrumentation.
+func withDatabaseProbe(next http.Handler, ping func(context.Context) error) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/", next)
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		check, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if ping(check) != nil {
+			http.Error(w, "Waiting for PostgreSQL", http.StatusServiceUnavailable)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+	return mux
+}
+
+func serve(ctx context.Context, stop context.CancelFunc, group *sync.WaitGroup, role, listen string, app roleServer) error {
+	// A listener failure is fatal. Shut down HTTP before returning the cause.
+	listenerResult := make(chan error, 1)
+	group.Go(func() {
+		err := app.listen()
+		if ctx.Err() != nil {
+			err = nil
+		} else if err == nil {
+			err = errors.New("database listener stopped unexpectedly")
+		}
+		listenerResult <- err
+		stop()
+	})
 	server := &http.Server{
-		Addr: listen,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/readyz" {
-				check, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-				defer cancel()
-				if store.Ping(check) != nil {
-					http.Error(w, "Waiting for PostgreSQL", http.StatusServiceUnavailable)
-					return
-				}
-			}
-			handler.ServeHTTP(w, r)
-		}),
+		Addr:              listen,
+		Handler:           app.handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       75 * time.Second,
 	}
@@ -195,5 +129,5 @@ func run(role string) error {
 	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
-	return nil
+	return <-listenerResult
 }

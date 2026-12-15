@@ -37,7 +37,7 @@ export function updateControls() {
     : "";
   element("history").hidden = !session?.history_available;
   element("start").hidden = !restartable;
-  element("stop").hidden = !session || ["stopping", "stopped", "failed", "deleting"].includes(session.state);
+  element("stop").hidden = !session || ["stopping", "stopped", "deleting"].includes(session.state);
   element("delete").hidden = !session || session.state === "deleting";
   element("rename").hidden = !session || session.state === "deleting";
   element("interrupt").hidden = !session || session.state !== "ready" || state.turn === null;

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 from aiohttp.test_utils import make_mocked_request
 
 from agenty_worker.__main__ import termination_message
+from agenty_worker.agents.base import ProviderRefused
 from agenty_worker.agents.rpc import JsonRPC
 from agenty_worker.agents.usage import CodexUsage
 from agenty_worker.history import History
@@ -44,6 +45,19 @@ class FaultTests(unittest.IsolatedAsyncioTestCase):
             app.freeze()
             response = await app._handle(make_mocked_request("GET", "/healthz", app=app))
             self.assertEqual(response.status, 503)
+
+    async def test_rpc_distinguishes_provider_errors_from_bad_replies(self):
+        refusal = {"code": -32602, "message": "turn already ended"}
+        for message, expected in [
+            ({"error": refusal}, ProviderRefused),
+            ({"error": {"message": "bad reply"}}, ConnectionError),
+            ({"error": refusal, "result": {}}, ConnectionError),
+            ({}, ConnectionError),
+        ]:
+            future = asyncio.get_running_loop().create_future()
+            JsonRPC.resolve(future, message)
+            with self.assertRaises(expected):
+                await future
 
     async def test_timeout_covers_pipe_backpressure(self):
         rpc = JsonRPC(None, None, timeout=0.1)

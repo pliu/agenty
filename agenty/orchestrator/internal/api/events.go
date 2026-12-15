@@ -7,12 +7,11 @@ import (
 	"time"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/auth"
-	"github.com/pliu/agenty/agenty/orchestrator/internal/profile"
-	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 )
 
 func (a *App) sessionEvents(w http.ResponseWriter, r *http.Request) {
-	updates, unsubscribe := a.Updates.subscribe()
+	user := principal(auth.Current(r))
+	updates, unsubscribe := a.Updates.subscribe(user)
 	defer unsubscribe()
 	profiles := a.Profiles.Current()
 	if profiles == nil || a.Ready != nil && !a.Ready() {
@@ -37,11 +36,7 @@ func (a *App) sessionEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		return controller.Flush() == nil
 	}
-	user := principal(auth.Current(r))
-	known := make(map[string]bool, len(items))
-	for _, s := range items {
-		known[s.ID] = true
-	}
+	a.Updates.snapshot(updates, items)
 	if !send("snapshot", items) || !send("profiles", profiles.Allowed(user)) {
 		return
 	}
@@ -63,20 +58,6 @@ func (a *App) sessionEvents(w http.ResponseWriter, r *http.Request) {
 		case event, ok := <-updates:
 			if !ok {
 				return
-			}
-			switch v := event.value.(type) {
-			case session.Summary:
-				if !profile.Visible(user, v.Access) {
-					continue
-				}
-				known[v.ID] = true
-			case string:
-				if !known[v] {
-					continue
-				}
-				delete(known, v)
-			default:
-				continue
 			}
 			if !send(event.kind, event.value) {
 				return

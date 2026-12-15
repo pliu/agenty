@@ -22,7 +22,7 @@ class CodexAgent(Agent):
         self.usage = TurnUsage()
         self.rpc = JsonRPC(self.notification, self.handle_request)
         self.turn_id = None
-        self.turns_started = 0
+        self.started_ids = set()
         self.streamed_message_ids = set()
         self.final_answer = None
         self.unphased_answer = None
@@ -58,7 +58,8 @@ class CodexAgent(Agent):
         if self.thread_id and params.get("threadId", self.thread_id) != self.thread_id:
             return False
         if method == "turn/started":
-            return self.turn_id is None and self.worker.turn_id is not None
+            return (self.turn_id is None and self.worker.turn_id is not None
+                    and params["turn"]["id"] not in self.started_ids)
         if method == "turn/completed":
             return bool(self.turn_id and params["turn"]["id"] == self.turn_id)
         if method == "thread/tokenUsage/updated":
@@ -82,8 +83,8 @@ class CodexAgent(Agent):
         if method == "turn/started":
             metrics.model = self.model or "unknown"
             self.usage.start(metrics)
-            self.turns_started += 1
             self.turn_id = params["turn"]["id"]
+            self.started_ids.add(self.turn_id)
             self.worker.save_provider_session(self.thread_id)
         elif method == "model/rerouted" and params.get("turnId") == self.turn_id and isinstance(params.get("toModel"), str):
             metrics.model = params["toModel"]
@@ -169,20 +170,41 @@ class CodexAgent(Agent):
             pass
 
     async def send(self, text):
-        before = self.turns_started
+        local_id = self.worker.turn_id
         try:
-            await self.rpc.call("turn/start", {"threadId": self.thread_id, "input": [{"type": "text", "text": text}]})
+            reply = await self.rpc.call("turn/start", {
+                "threadId": self.thread_id, "input": [{"type": "text", "text": text}],
+            })
         except TimeoutError:
-            # A turn/started notification can precede the RPC response. An
-            # acknowledged turn is still running or has already completed.
-            if self.turns_started == before:
-                # Acceptance is ambiguous. Never admit another turn on this connection.
+            # A notification can establish acceptance before the RPC reply.
+            if self.worker.turn_id == local_id and self.turn_id is None:
                 self.worker.metrics.errors.add("timeout")
                 self.worker.fail_provider()
                 raise
+            return
+        except OSError:
+            if self.worker.turn_id == local_id:
+                self.worker.fail_provider()
+            raise
+
+        # A fast turn can already be complete when this coroutine resumes.
+        if self.worker.turn_id != local_id:
+            return
+        turn = reply.get("turn") if isinstance(reply, dict) else None
+        remote_id = turn.get("id") if isinstance(turn, dict) else None
+        if isinstance(remote_id, str) and remote_id:
+            # Validate a reply against an earlier notification, or use it as
+            # the first acknowledgement. Replayed IDs cannot start a turn.
+            self.notification("turn/started", {"turn": turn})
+            if self.turn_id == remote_id:
+                return
+        self.worker.fail_provider()
+        raise ConnectionError("Invalid Codex turn identity")
 
     async def interrupt(self):
         if not self.turn_id:
             return False
-        await self.rpc.call("turn/interrupt", {"threadId": self.thread_id, "turnId": self.turn_id})
+        reply = await self.rpc.call("turn/interrupt", {"threadId": self.thread_id, "turnId": self.turn_id})
+        if not isinstance(reply, dict):
+            raise ConnectionError("Invalid Codex interrupt response")
         return True

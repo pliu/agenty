@@ -3,10 +3,10 @@ package kubernetes
 import (
 	"encoding/json"
 	"errors"
-	"github.com/pliu/agenty/agenty/orchestrator/internal/provider"
 	"os"
 	"path"
 
+	"github.com/pliu/agenty/agenty/orchestrator/internal/provider"
 	core "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
@@ -18,7 +18,7 @@ const (
 )
 
 type Config struct {
-	Disabled           map[string]bool
+	Disabled           provider.Disabled
 	LeaseGroup         string
 	CoordinatorService string
 	Namespace          string
@@ -32,7 +32,7 @@ type Config struct {
 
 func ConfigFromEnv() (Config, error) {
 	config := Config{
-		Disabled:           map[string]bool{provider.Claude: os.Getenv("CLAUDE_ENABLED") == "false", provider.Codex: os.Getenv("CODEX_ENABLED") == "false"},
+		Disabled:           provider.DisabledFromEnv(),
 		CoordinatorService: env("COORDINATOR_SERVICE", "agenty-coordinator"),
 		Namespace:          os.Getenv("POD_NAMESPACE"),
 		WorkerImage:        os.Getenv("WORKER_IMAGE"),

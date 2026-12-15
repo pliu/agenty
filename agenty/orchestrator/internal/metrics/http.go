@@ -9,15 +9,16 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-// HTTPRoute forwards only the UI and public API to this service.
-func (m *Metrics) Handler(public http.Handler) http.Handler {
+// Both roles expose a private scrape endpoint outside request instrumentation.
+func (m *common) Handler(public http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{}))
-	if m.requests == nil {
-		mux.Handle("/", public)
-		return mux
-	}
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("/", public)
+	return mux
+}
+
+func (m *API) Handler(public http.Handler) http.Handler {
+	return m.common.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rw := &response{ResponseWriter: w}
 		defer func() {
@@ -38,8 +39,7 @@ func (m *Metrics) Handler(public http.Handler) http.Handler {
 		if rw.code == 0 {
 			rw.code = http.StatusOK
 		}
-	})
-	return mux
+	}))
 }
 
 type response struct {

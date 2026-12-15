@@ -8,6 +8,10 @@ from ..metrics import TurnMetrics
 TurnStatus = Literal["completed", "failed", "interrupted", "cancelled"]
 
 
+class ProviderRefused(Exception):
+    """The provider acknowledged a request with an explicit rejection."""
+
+
 class AgentHost(Protocol):
     metrics: TurnMetrics
     policy: str

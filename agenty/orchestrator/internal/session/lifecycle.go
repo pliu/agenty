@@ -1,9 +1,6 @@
 package session
 
-import (
-	"context"
-	"time"
-)
+import "context"
 
 // Observation accompanies one controller write. The accounting evidence is
 // compared with the latest report inside the revision transaction.
@@ -54,22 +51,6 @@ func (svc *Lifecycle) Retire(ctx context.Context, s ReconcileState, outcome RunS
 	return svc.apply(ctx, s, StateStopping, reason, uid, outcome, o)
 }
 
-const maxStartupFailures = 5
-
-func (svc *Lifecycle) Interrupt(ctx context.Context, s ReconcileState, uid string, o Observation) error {
-	if started, err := time.Parse(time.RFC3339Nano, s.Run.ReadyAt); err == nil && time.Since(started) >= time.Minute {
-		s.RestartCount = 0
-	}
-	o.Failure = Interrupted
-	if s.Run.ReadyAt == "" {
-		s.StartupFailures++
-	}
-	if s.StartupFailures >= maxStartupFailures {
-		return svc.Retire(ctx, s, RunStartupFailed, "Worker exited repeatedly before becoming ready. Check worker logs and credentials, then start again.", uid, o)
-	}
-	return svc.Transition(ctx, s, StateRecovering, "Worker interrupted", uid, o)
-}
-
 // BindVolume persists the first claim identity before a worker can mount it.
 func (svc *Lifecycle) BindVolume(ctx context.Context, s *ReconcileState, uid string) (bool, error) {
 	if s.VolumeID != "" {
@@ -117,7 +98,7 @@ func (s *Lifecycle) apply(ctx context.Context, session ReconcileState, state, re
 		return nil
 	}
 	session.State, session.Reason = state, reason
-	if state != StateRecovering && state != StateStarting {
+	if state != StateStarting {
 		session.RecoveryStarted = ""
 	}
 	if uid != "" {
@@ -136,12 +117,6 @@ func (s *Lifecycle) apply(ctx context.Context, session ReconcileState, state, re
 		if outcome == "" {
 			outcome = RunFailed
 		}
-	case StateRecovering:
-		session.Run.Finish(RunInterrupted)
-		if session.RecoveryStarted == "" {
-			session.RecoveryStarted = session.Run.FinishedAt
-		}
-		session.RestartCount++
 	case StateStopping, StateStopped:
 		if outcome == "" {
 			outcome = RunInterrupted
@@ -156,20 +131,4 @@ func (s *Lifecycle) apply(ctx context.Context, session ReconcileState, state, re
 	}
 	_, err := s.transition(ctx, before, session, o)
 	return err
-}
-
-// Restart begins a distinct worker lifetime only after the interrupted run has
-// been committed and its worker has disappeared. A racing Stop or Delete wins.
-func (s *Lifecycle) Restart(ctx context.Context, current ReconcileState) error {
-	if current.State != StateRecovering || !current.WantsRecovery() {
-		return nil
-	}
-	before := current
-	current.start()
-	_, err := s.transition(ctx, before, current, Observation{})
-	return err
-}
-
-func (s ReconcileState) WantsRecovery() bool {
-	return s.Mode == ModeInteractive && s.DesiredState == DesiredRunning
 }

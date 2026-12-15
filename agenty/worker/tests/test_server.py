@@ -141,3 +141,49 @@ class ServerTests(WorkerCase):
                 self.assertEqual(response.status, code)
                 await response.read()
             worker.agent.interrupt.assert_awaited_once()
+
+    async def test_codex_interrupt_refusal_and_malformed_response(self):
+        from agenty_worker.agents.base import ProviderRefused
+
+        worker = Worker("codex", None, self.history)
+        worker.ready()
+        worker.run = AsyncMock()
+        turn = worker.start_turn("task")
+        worker.agent.notification("turn/started", {"turn": {"id": "remote"}})
+        worker.agent.rpc.call = AsyncMock(side_effect=[ProviderRefused("busy"), None])
+        async with TestClient(TestServer(create_app(worker, ""))) as client:
+            for status, state in [(409, "running"), (503, "failed")]:
+                response = await client.post("/interrupt", json={"run_id": "", "turn_id": turn})
+                self.assertEqual(response.status, status)
+                self.assertEqual(self.history.turn(turn)["status"], state)
+
+    async def test_claude_interrupt_connection_failure(self):
+        from claude_agent_sdk import CLIConnectionError
+
+        self.worker.ready()
+        self.worker.run = AsyncMock()
+        turn = self.worker.start_turn("task")
+        self.worker.agent.client = AsyncMock()
+        self.worker.agent.client.interrupt.side_effect = CLIConnectionError("offline")
+        async with TestClient(TestServer(create_app(self.worker, ""))) as client:
+            response = await client.post("/interrupt", json={"run_id": "", "turn_id": turn})
+            self.assertEqual(response.status, 503)
+            self.assertTrue(self.worker.finished.is_set())
+
+    async def test_interrupt_failure_after_turn_changed(self):
+        worker = self.worker
+        worker.ready()
+        worker.run = AsyncMock()
+        turn = worker.start_turn("task")
+
+        async def interrupt():
+            worker.complete("completed")
+            worker.start_turn("new")
+            raise ConnectionError
+
+        worker.agent.interrupt = interrupt
+        async with TestClient(TestServer(create_app(worker, ""))) as client:
+            response = await client.post("/interrupt", json={"run_id": "", "turn_id": turn})
+            self.assertEqual(response.status, 409)
+            self.assertNotEqual(worker.turn_id, turn)
+            self.assertEqual(worker.state, "running")

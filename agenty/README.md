@@ -21,9 +21,9 @@ make coordinator_install
 
 Make [creates or reuses the cluster](../kind/README.md#create-or-reuse-a-cluster), selects its kubectl context, builds and publishes both images, and installs or upgrades PostgreSQL, API servers and controllers with Helm. Open [Agenty](http://127.0.0.1:8080/agenty/) or the URL printed by Make. Each release references content-based build tags. Existing workers pick up the new image on their next start. Worker builds still install both CLIs from `@latest`. Retain the release images in the registry for rollback.
 
-Before upgrading an installation that predates login, stop any sessions you no longer need. [Sessions with no owner](docs/AUTH.md#launch-and-access-decisions) stay private and cannot be opened after the upgrade.
+In-place updates require compatible PostgreSQL and worker SQLite schemas. Agenty does not migrate older schemas. For incompatible schemas, start with fresh storage. A local cluster reset deletes sessions, workspaces and history. Save anything you need before resetting.
 
-For coordinator-only changes on an existing installation, run `make coordinator_upgrade`. It builds and pushes the coordinator and upgrades the chart using the worker image from the installed release. It skips the kind, monitoring and logging setup. Run `make coordinator_install` when worker code changes, including the first upgrade to stopped-session history.
+For coordinator-only changes on an existing installation, run `make coordinator_upgrade`. It builds and pushes the coordinator and upgrades the chart using the worker image from the installed release. It skips the kind, monitoring and logging setup. Run `make coordinator_install` when worker code changes, including the first upgrade that uses the packaged Codex credential initializer.
 
 For a smaller installation, `make coordinator_install_minimal` provisions kind, the registries, Envoy Gateway, Dex and Agenty without installing the monitoring and logging stacks. It leaves existing add-ons in place.
 

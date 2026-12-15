@@ -21,7 +21,7 @@ type controllerPool struct {
 	store         session.ControllerStore
 	verify        func(context.Context, int) error
 	client        *worker.Client
-	monitor       *metrics.Metrics
+	monitor       *metrics.Controller
 	current       *[session.ShardCount]atomic.Pointer[controller.Queue]
 	slots         chan struct{}
 }

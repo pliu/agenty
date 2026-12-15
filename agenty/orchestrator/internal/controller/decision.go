@@ -29,14 +29,15 @@ const (
 )
 
 type decision struct {
-	action   action
-	outcome  session.RunStatus
-	reason   string
-	state    string
-	uid      string
-	reader   session.Reader
-	evidence session.Observation
-	recheck  time.Duration
+	observedAt time.Time
+	action     action
+	outcome    session.RunStatus
+	reason     string
+	state      string
+	uid        string
+	reader     session.Reader
+	evidence   session.Observation
+	recheck    time.Duration
 }
 
 func startupRemaining(s session.ReconcileState, now time.Time, timeout time.Duration) time.Duration {
@@ -59,7 +60,7 @@ func decideActive(s session.ReconcileState, w runtime.Worker, now time.Time, tim
 		return decision{action: retireWorker, outcome: w.Outcome, reason: "Worker provider failed to initialize"}
 	}
 	if s.WantsRecovery() && (w.Deleting || w.Outcome != "" || w.Exited) {
-		return decision{action: recoverWorker}
+		return decision{action: recoverWorker, observedAt: now}
 	}
 	if s.Mode == session.ModeOneShot && w.Outcome != "" {
 		return decision{action: retireWorker, outcome: w.Outcome}
@@ -74,7 +75,7 @@ func decideActive(s session.ReconcileState, w runtime.Worker, now time.Time, tim
 				return decision{action: waitForReady}
 			}
 			if s.WantsRecovery() {
-				return decision{action: recoverWorker}
+				return decision{action: recoverWorker, observedAt: now}
 			}
 			return decision{action: retireWorker, outcome: session.RunFailed, reason: "Worker lost readiness"}
 		}
@@ -91,20 +92,6 @@ func decideActive(s session.ReconcileState, w runtime.Worker, now time.Time, tim
 		return decision{action: sendPrompt}
 	}
 	return decision{action: noChange}
-}
-
-// The first replacement is immediate. Bound the rate of repeated crashes,
-// including across coordinator restarts, using the saved interruption time.
-func restartDelay(s session.ReconcileState, now time.Time) time.Duration {
-	if s.RestartCount < 2 {
-		return 0
-	}
-	finished, err := time.Parse(time.RFC3339Nano, s.Run.FinishedAt)
-	if err != nil {
-		return 0
-	}
-	delay := min(time.Minute, time.Second<<min(6, s.RestartCount-1))
-	return finished.Add(delay).Sub(now)
 }
 
 // decide has no clock, database or Kubernetes dependencies. All deadlines
@@ -145,7 +132,7 @@ func decide(s session.ReconcileState, obs observation, now time.Time, timeout ti
 			return decision{action: deleteVolume}
 		}
 		if s.State == session.StateRecovering {
-			if delay := restartDelay(s, now); delay > 0 {
+			if delay := s.RestartDelay(now); delay > 0 {
 				return decision{recheck: delay}
 			}
 			return decision{action: restart}
@@ -187,7 +174,7 @@ func decideMissing(s session.ReconcileState, now time.Time, timeout time.Duratio
 			return decision{action: transition, state: session.StateStopped, reason: "Run interrupted"}
 		}
 		if s.WantsRecovery() {
-			return decision{action: recoverWorker}
+			return decision{action: recoverWorker, observedAt: now}
 		}
 		return decision{action: transition, state: session.StateFailed, reason: "Worker pod was removed"}
 	}

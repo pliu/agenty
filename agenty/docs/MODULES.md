@@ -4,7 +4,7 @@ Start with the [architecture](ARCHITECTURE.md) for request flow, persistence and
 
 ## Coordinator
 
-[main.go](../orchestrator/main.go) opens PostgreSQL, selects the requested roles and starts HTTP. [pool.go](../orchestrator/pool.go) creates and drains the watch, queue and subscriptions for each controller assignment. The coordinator is one Go module.
+[main.go](../orchestrator/main.go) opens PostgreSQL and manages HTTP shutdown and the database listener. [api.go](../orchestrator/api.go) wires authentication, profiles and session updates. [controller.go](../orchestrator/controller.go) wires leases, the Kubernetes runtime and controller readiness. [pool.go](../orchestrator/pool.go) creates and drains the watch, queue and subscriptions for each controller assignment. The coordinator is one Go module.
 
 | Package | Responsibility |
 | --- | --- |
@@ -15,7 +15,7 @@ Start with the [architecture](ARCHITECTURE.md) for request flow, persistence and
 | [coordination](../orchestrator/internal/coordination) | Kubernetes membership and shard Leases, rendezvous hashing, renewal and cancellation. |
 | [controller](../orchestrator/internal/controller) | [Observation](../orchestrator/internal/controller/observation.go) classifies the worker identity. [Decisions](../orchestrator/internal/controller/decision.go) determine an action and recheck delay. The [reconciler](../orchestrator/internal/controller/reconciler.go) executes the action through runtime, lifecycle and sender interfaces. `queue.go` uses the client-go workqueue library for scheduling. |
 | [worker](../orchestrator/internal/worker) | Go HTTP client for one-shot delivery and reverse proxy for live chat, approvals and events. Receives a resolved address and worker ID. |
-| [metrics](../orchestrator/internal/metrics) | Prometheus registry, session and storage observations, HTTP and SSE instrumentation and aggregation of accepted reports. |
+| [metrics](../orchestrator/internal/metrics) | Role-specific Prometheus collectors share storage metrics. The API records HTTP, SSE, population and turn reports. The controller records queue and lifecycle metrics. |
 | [turns](../orchestrator/internal/turns) | Validates incoming turn reports and calculates a cost update through pricing. Only accepted reports reach metrics. Shares a [contract fixture](../contracts/worker.json) with Python. |
 | [provider](../orchestrator/internal/provider) | Public provider identities and enabled catalog, independent of pod configuration. |
 | [pricing](../orchestrator/internal/pricing) | Converts provider estimates and token counts into session cost updates. |
@@ -26,7 +26,7 @@ Start with the [architecture](ARCHITECTURE.md) for request flow, persistence and
 | [api](../orchestrator/internal/api) | [Routes](../orchestrator/internal/api/router.go), login principal conversion, [proxy request rules](../orchestrator/internal/api/proxy.go), session responses, run submission and SSE. |
 | [ui](../orchestrator/internal/ui) | Static assets embedded at compile time. Rebuild the coordinator after editing them. |
 
-Session state belongs in `session`. Keep worker pod and PVC types in `runtime/kubernetes` and SQL in `storage/postgres`. A runtime reports what it observes. The controller decides how a session changes in response.
+Session state belongs in `session`. Keep worker pod and PVC types in `runtime/kubernetes` and SQL in `storage/postgres`. A runtime reports what it observes. The controller selects the action. The [session recovery policy](../orchestrator/internal/session/recovery.go) owns the startup failure budget and backoff based on observation time.
 
 ## Worker
 
@@ -42,6 +42,7 @@ The [worker package](../worker/src/agenty_worker) and [tests](../worker/tests) h
 | [inputs.py](../worker/src/agenty_worker/inputs.py) | Pending approval and question futures, answer validation, cancellation and resolution events. |
 | [metrics.py](../worker/src/agenty_worker/metrics.py) | Active turn and tool timing, late usage, report ordering and bounded delivery. [agents/usage.py](../worker/src/agenty_worker/agents/usage.py) normalizes provider token usage and errors. |
 | [events.py](../worker/src/agenty_worker/events.py) | Record events, encode SSE frames, manage bounded replay and disconnect slow subscribers. |
+| [seed_codex.py](../worker/src/agenty_worker/seed_codex.py) | Initialize a private Codex home with access credentials in the worker init container. |
 | [history.py](../worker/src/agenty_worker/history.py) | SQLite transcript, snapshots, run receipts and recovery of interrupted turns. |
 | [agents](../worker/src/agenty_worker/agents) | Provider registry, host protocol, Claude SDK and Codex app-server adapters. [rpc.py](../worker/src/agenty_worker/agents/rpc.py) handles subprocess JSON-RPC transport. |
 
@@ -71,7 +72,7 @@ Implement [session.APIStore](../orchestrator/internal/session/store.go) under `i
 
 ### Add a worker runtime
 
-Implement [WorkerRuntime](../orchestrator/internal/runtime/runtime.go). Keep persistent storage separate from the live worker. Use WorkerRef for lookup, WorkerSpec for creation and VolumeRef for claim operations. Verify identities before returning an endpoint or deleting resources. Map permanent provisioning errors to `runtime.Rejected` and return other failures for retry. Wire readiness and change notifications in `main.go`. The [in-memory controller tests](../orchestrator/internal/controller/reconciler_test.go) show how to exercise the lifecycle without a cluster.
+Implement [WorkerRuntime](../orchestrator/internal/runtime/runtime.go). Keep persistent storage separate from the live worker. Use WorkerRef for lookup, WorkerSpec for creation and VolumeRef for claim operations. Verify identities before returning an endpoint or deleting resources. Map permanent provisioning errors to `runtime.Rejected` and return other failures for retry. Wire readiness and change notifications in `controller.go`. The [in-memory controller tests](../orchestrator/internal/controller/reconciler_test.go) show how to exercise the lifecycle without a cluster.
 
 ## Local verification
 
