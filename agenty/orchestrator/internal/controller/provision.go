@@ -9,17 +9,13 @@ import (
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 )
 
-// Persist the volume identity before a worker can mount it. Readers can
-// only mount the existing claim and never replace an agent's run.
+// Persist the volume identity before a worker can mount it.
 func (r *Reconciler) provision(ctx context.Context, s session.ReconcileState) (time.Duration, error) {
 	ref := workerRef(s)
 	rejected := func(err error) (time.Duration, error) {
 		var rejection *runtime.Rejected
 		if !errors.As(err, &rejection) {
 			return 0, err
-		}
-		if ref.Reader {
-			return 0, r.Sessions.PublishReader(ctx, s, session.Reader{})
 		}
 		return 0, r.Sessions.Transition(ctx, s, session.StateFailed, rejection.Reason, "", rejection.Failure)
 	}
@@ -29,9 +25,6 @@ func (r *Reconciler) provision(ctx context.Context, s session.ReconcileState) (t
 	uid, err := r.Runtime.EnsureVolume(ctx, volumeRef(s))
 	if err != nil {
 		return rejected(err)
-	}
-	if ref.Reader && uid != s.VolumeID {
-		return 0, r.Sessions.PublishReader(ctx, s, session.Reader{})
 	}
 	if ok, err := r.Sessions.BindVolume(ctx, &s, uid); err != nil || !ok {
 		return 0, err

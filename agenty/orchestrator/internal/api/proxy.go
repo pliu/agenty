@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/worker"
@@ -12,21 +11,14 @@ import (
 
 func (a *App) proxy(path string, op session.Operation, allowed accessCheck) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		route, err := a.Sessions.Route(r.Context(), r.PathValue("id"))
-		if err == nil && !allowed(r, route.Access) {
-			err = session.ErrNotFound
-		}
+		route, err := a.authorizedRoute(r, allowed)
 		if err != nil {
 			requestError(w, err)
 			return
 		}
-		endpoint, err := route.Endpoint(op, time.Now())
+		endpoint, err := route.Endpoint(op)
 		if err != nil {
 			status := http.StatusConflict
-			if errors.Is(err, session.ErrReaderPending) {
-				w.Header().Set("Retry-After", "1")
-				status = http.StatusServiceUnavailable
-			}
 			if errors.Is(err, session.ErrUnavailable) {
 				status = http.StatusServiceUnavailable
 			}

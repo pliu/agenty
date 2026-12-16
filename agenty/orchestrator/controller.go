@@ -16,7 +16,7 @@ import (
 	"github.com/pliu/agenty/agenty/orchestrator/internal/worker"
 )
 
-func startController(ctx context.Context, group *sync.WaitGroup, store *postgres.Store, client *worker.Client) (roleServer, error) {
+func startController(ctx context.Context, group *sync.WaitGroup, store *postgres.Store, transcripts *postgres.Transcripts, client *worker.Client) (roleServer, error) {
 	var queues [session.ShardCount]atomic.Pointer[controller.Queue]
 	monitor := metrics.NewController(func() int {
 		depth := 0
@@ -46,7 +46,7 @@ func startController(ctx context.Context, group *sync.WaitGroup, store *postgres
 	if err != nil {
 		return roleServer{}, err
 	}
-	pool := controllerPool{lifetime: ctx, subscriptions: make(chan session.WorkSubscription, 2*session.ShardCount), factory: factory, timeout: timeout, store: store, verify: manager.Verify, client: client, monitor: monitor, current: &queues, slots: make(chan struct{}, controller.Concurrency)}
+	pool := controllerPool{deleteHistory: transcripts.DeleteHistory, lifetime: ctx, subscriptions: make(chan session.WorkSubscription, 2*session.ShardCount), factory: factory, timeout: timeout, store: store, verify: manager.Verify, client: client, monitor: monitor, current: &queues, slots: make(chan struct{}, controller.Concurrency)}
 	listen := func() error { return store.ListenWork(ctx, pool.subscriptions, workOnline.Store) }
 	group.Go(func() { manager.Run(ctx, pool.serve, controllerReady.Store) })
 

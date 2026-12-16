@@ -19,9 +19,9 @@ Run this command from the repository root.
 make coordinator_install
 ```
 
-Make [creates or reuses the cluster](../kind/README.md#create-or-reuse-a-cluster), selects its kubectl context, builds and publishes both images, and installs or upgrades PostgreSQL, API servers and controllers with Helm. Open [Agenty](http://127.0.0.1:8080/agenty/) or the URL printed by Make. Each release references content-based build tags. Existing workers pick up the new image on their next start. Worker builds still install both CLIs from `@latest`. Retain the release images in the registry for rollback.
+Make [creates or reuses the cluster](../kind/README.md#create-or-reuse-a-cluster), selects its kubectl context, builds and publishes both images, and installs or upgrades both PostgreSQL instances, API servers and controllers with Helm. Open [Agenty](http://127.0.0.1:8080/agenty/) or the URL printed by Make. Each release references content-based build tags. Existing workers pick up the new image on their next start. Worker builds still install both CLIs from `@latest`. Retain the release images in the registry for rollback.
 
-In-place updates require compatible PostgreSQL and worker SQLite schemas. Agenty does not migrate older schemas. For incompatible schemas, start with fresh storage. A local cluster reset deletes sessions, workspaces and history. Save anything you need before resetting.
+In-place updates require compatible PostgreSQL schemas. Agenty does not import earlier worker transcripts. For incompatible schemas, start with fresh storage. A local cluster reset deletes sessions, workspaces and history. Save anything you need before resetting.
 
 For coordinator-only changes on an existing installation, run `make coordinator_upgrade`. It builds and pushes the coordinator and upgrades the chart using the worker image from the installed release. It skips the kind, monitoring and logging setup. Run `make coordinator_install` when worker code changes, including the first upgrade that uses the packaged Codex credential initializer.
 
@@ -33,7 +33,7 @@ Choose **Sign in** and use a [local account](../kind/README.md#shared-login-with
 
 Use **Stop session** to release the worker and **Start** to resume. Signing out leaves the worker running.
 
-The sidebar uses the first prompt as a title until you rename the session. The [cost estimate](docs/METRICS.md#session-cost) remains available while the worker is stopped. On a fresh page, choose **View history** on a stopped session. A credential-free reader mounts its PVC read-only for up to 90 seconds. Starting the session takes priority over the reader. **Delete** permanently removes the session, workspace and history.
+The sidebar uses the first prompt as a title until you rename the session. The [cost estimate](docs/METRICS.md#session-cost) remains available while the worker is stopped. On a fresh page, choose **View history** on a stopped session. The API reads saved messages without starting a worker. **Delete** permanently removes the session, workspace and history.
 
 ## Documentation
 

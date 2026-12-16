@@ -24,8 +24,6 @@ const (
 	restart
 	saveReceipt
 	transition
-	publishReader
-	blockedReader
 )
 
 type decision struct {
@@ -35,7 +33,6 @@ type decision struct {
 	reason     string
 	state      string
 	uid        string
-	reader     session.Reader
 	failure    session.FailureCode
 	recheck    time.Duration
 }
@@ -97,9 +94,6 @@ func decideActive(s session.ReconcileState, w runtime.Worker, now time.Time, tim
 // decide has no clock, database or Kubernetes dependencies. All deadlines
 // are relative to the observation time supplied by the caller.
 func decide(s session.ReconcileState, obs observation, now time.Time, timeout time.Duration) decision {
-	if s.Reader.ID != "" {
-		return decideReader(s, obs, now)
-	}
 	if obs.identity == obsolete {
 		return decision{action: stopPod, uid: obs.other.UID}
 	}

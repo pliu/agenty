@@ -61,15 +61,6 @@ func (svc *Lifecycle) RecordReceipt(ctx context.Context, s ReconcileState) error
 	return err
 }
 
-func (svc *Lifecycle) PublishReader(ctx context.Context, s ReconcileState, reader Reader) error {
-	if s.Reader == reader {
-		return nil
-	}
-	s.Reader = reader
-	_, err := svc.store.SaveObservation(ctx, s)
-	return err
-}
-
 func (s *Lifecycle) Remove(ctx context.Context, session ReconcileState) error {
 	if session.State != StateDeleting {
 		return nil

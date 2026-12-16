@@ -54,9 +54,9 @@ Claude reports cumulative usage by model. The first turn after resuming uses ded
 
 ## Delivery and limits
 
-Workers send ordered summaries to `POST /internal/turns/{sessionID}`. The coordinator checks the run and pod identities, then updates the cost estimate and advances the per-run turn cursor in one transaction before counting the report. Retries leave both the estimate and counters unchanged. Turn IDs are event positions, so jumps between IDs are normal.
+Workers send ordered summaries to `POST /internal/turns/{sessionID}`. The coordinator checks the run and pod identities, then updates the cost estimate and advances the per-run turn cursor in one transaction before counting the report. Retries leave both the estimate and counters unchanged. Turn IDs come from a shared database sequence, so jumps between IDs are normal.
 
-The worker flags the next outgoing report if its queue overflows, delivery retries fail or it finds an unfinished turn on restart. A later complete Claude total can cover an earlier gap. Codex estimates stay partial once a gap is reported. A worker that exits after completing a turn but before delivering its report can leave an undetected gap. Stopping or replacing a worker does not change the estimate.
+The worker flags the next outgoing report if its queue overflows, delivery retries fail or the next admission finds an unfinished turn from a previous run. A later complete Claude total can cover an earlier gap. Codex estimates stay partial once a gap is reported. A worker that exits after completing a turn but before delivering its report can leave an undetected gap. Stopping or replacing a worker does not change the estimate.
 
 These checks assume a trusted cluster. Both the reporting endpoint and `GET /metrics` stay internal to the cluster. Prompts, replies, raw errors and tool arguments stay out of reports. Session, run and pod IDs are never application metric labels.
 

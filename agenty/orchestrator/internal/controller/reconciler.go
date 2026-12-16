@@ -12,6 +12,7 @@ import (
 const DefaultStartupTimeout = 3 * time.Minute
 
 type Reconciler struct {
+	DeleteHistory  func(context.Context, string) error
 	Sessions       *session.Lifecycle
 	Runtime        runtime.WorkerRuntime
 	Sender         Sender
@@ -40,7 +41,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, s session.ReconcileState) er
 // Adoption, teardown, recovery and dispatch retries require a live read.
 func (r *Reconciler) Step(ctx context.Context, s session.ReconcileState, live bool) (time.Duration, error) {
 	ref := workerRef(s)
-	if !live && !ref.Reader && ref.WorkerID != "" && s.Run.Status != session.RunDispatching && (s.State == session.StateReady || s.State == session.StateStarting) {
+	if !live && ref.WorkerID != "" && s.Run.Status != session.RunDispatching && (s.State == session.StateReady || s.State == session.StateStarting) {
 		w, err := r.Runtime.Observe(ctx, ref)
 		obs, err := classify(ref, w, err)
 		if err != nil {
@@ -62,7 +63,7 @@ func (r *Reconciler) Step(ctx context.Context, s session.ReconcileState, live bo
 
 func (r *Reconciler) execute(ctx context.Context, s session.ReconcileState, obs observation, d decision) (time.Duration, error) {
 	w := obs.worker
-	if obs.identity == current && s.Reader.ID == "" && hasNewReceipt(s, w) {
+	if obs.identity == current && hasNewReceipt(s, w) {
 		s.Run.TurnID = w.AdmittedTurnID
 	}
 	svc := r.Sessions
@@ -83,10 +84,6 @@ func (r *Reconciler) execute(ctx context.Context, s session.ReconcileState, obs 
 		return 0, svc.RecordReceipt(ctx, s)
 	case restart:
 		return 0, svc.Restart(ctx, s)
-	case publishReader:
-		return d.recheck, svc.PublishReader(ctx, s, d.reader)
-	case blockedReader:
-		return 0, runtime.ErrIdentity
 	case sendPrompt:
 		return 0, r.dispatch(ctx, s)
 	case stopPod:
@@ -118,6 +115,13 @@ func (r *Reconciler) execute(ctx context.Context, s session.ReconcileState, obs 
 		}
 		if !gone {
 			return 2 * time.Second, nil
+		}
+		// Keep the deleting session until both stores are clean. This step
+		// is safe to repeat after an outage or a controller handoff.
+		if r.DeleteHistory != nil {
+			if err := r.DeleteHistory(ctx, s.ID); err != nil {
+				return 0, err
+			}
 		}
 		return 0, svc.Remove(ctx, s)
 	case provision:

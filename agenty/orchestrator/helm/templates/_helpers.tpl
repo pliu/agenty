@@ -3,7 +3,7 @@
 {{- end -}}
 
 {{- define "agenty-coordinator.postgresSecret" -}}
-{{- .Values.postgres.existingSecret | default (printf "%s-postgres" .Release.Name) -}}
+{{- .config.postgres.existingSecret | default (printf "%s-postgres" .name) -}}
 {{- end -}}
 
 {{- define "agenty-coordinator.service" -}}

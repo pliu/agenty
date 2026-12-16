@@ -41,7 +41,7 @@ class Supervisor:
         except Exception as exc:
             if not self.finished.is_set():
                 logging.exception("Agent session failed")
-                on_failure(exc)
+                await on_failure(exc)
         finally:
             # Covers task cancellation and exceptions in failure reporting.
             self.finish("interrupted")

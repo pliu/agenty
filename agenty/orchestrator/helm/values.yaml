@@ -33,6 +33,17 @@ postgres:
   # Optional existing Secret with a password key. Reuse with existingClaim.
   existingSecret: ""
 
+# Dedicated conversation database, with its own instance, pool and retained PVC.
+history:
+  storage:
+    size: 5Gi
+    existingClaim: ""
+  postgres:
+    image: postgres:17-bookworm
+    maxConnections: 100
+    poolSize: 10
+    existingSecret: ""
+
 auth:
   publicURL: http://127.0.0.1:8080
   clientID: agenty

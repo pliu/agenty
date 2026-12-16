@@ -132,7 +132,7 @@ class JsonRPC:
                     if future and not future.done():
                         self.resolve(future, message)
                 else:
-                    self.notification(method, params)
+                    await self.notification(method, params)
         finally:
             for future in self.calls.values():
                 if not future.done():

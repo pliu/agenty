@@ -12,10 +12,10 @@ class AgentTests(WorkerCase):
         agent = worker.agent
         agent.thread_id = "thread"
         worker.ready()
-        worker.start_turn("test")
+        await worker.admit("test")
 
         async def delayed_response(method, params):
-            agent.notification("turn/started", {"turn": {"id": "provider-turn"}})
+            await agent.notification("turn/started", {"turn": {"id": "provider-turn"}})
             raise TimeoutError
 
         with patch.object(agent.rpc, "call", delayed_response):
@@ -36,7 +36,7 @@ class AgentTests(WorkerCase):
         with self.assertLogs(level="ERROR"), patch.object(worker.agent.rpc, "call", side_effect=TimeoutError):
             with self.assertRaises(AgentRejected):
                 await worker.submit("first")
-        worker.agent.notification("turn/started", {"turn": {"id": "old"}})
+        await worker.agent.notification("turn/started", {"turn": {"id": "old"}})
         with self.assertRaises(TurnConflict):
             await worker.submit("second")
         self.assertTrue(worker.finished.is_set())
@@ -44,12 +44,12 @@ class AgentTests(WorkerCase):
     async def test_stale_codex_completion_is_ignored(self):
         worker = Worker("codex", None, self.history)
         worker.ready()
-        worker.start_turn("new turn")
+        await worker.admit("new turn")
         agent = worker.agent
-        agent.notification("turn/started", {"turn": {"id": "new"}})
-        agent.notification("item/completed", {"turnId": "old", "item": {
+        await agent.notification("turn/started", {"turn": {"id": "new"}})
+        await agent.notification("item/completed", {"turnId": "old", "item": {
             "type": "agentMessage", "id": "m", "phase": "final_answer", "text": "wrong"}})
-        agent.notification("turn/completed", {"turn": {"id": "old", "status": "completed"}})
+        await agent.notification("turn/completed", {"turn": {"id": "old", "status": "completed"}})
         self.assertEqual(worker.state, "running")
         self.assertIsNone(agent.final_answer)
         self.assertEqual(agent.turn_id, "new")
@@ -58,7 +58,7 @@ class AgentTests(WorkerCase):
         for reason in ("aborted_streaming", "aborted_tools"):
             with self.subTest(reason=reason):
                 async def messages():
-                    self.worker.start_turn("test")
+                    await self.worker.admit("test")
                     yield ResultMessage(
                         subtype="success", duration_ms=0, duration_api_ms=0, is_error=False,
                         num_turns=1, session_id="fixture", terminal_reason=reason,
@@ -110,19 +110,19 @@ class AgentTests(WorkerCase):
                 self.assertEqual(options.permission_mode, mode)
                 self.assertEqual(options.can_use_tool is None, mode == "bypassPermissions")
 
-    async def test_codex_partial_and_failure_are_distinct_from_final_answer(self):
+    async def test_codex_progress_and_provider_errors_stay_out_of_history(self):
         worker = Worker("codex", None, self.history)
         worker.ready()
         for status in ("failed", "interrupted", "completed"):
-            worker.start_turn("prompt")
+            await worker.admit("prompt")
             notify = worker.agent.notification
-            notify("turn/started", {"turn": {"id": status}})
-            notify("item/agentMessage/delta", {"turnId": status, "itemId": "i", "delta": "progress"})
-            notify("turn/completed", {"turn": {"id": status, "status": status, "error": {
+            await notify("turn/started", {"turn": {"id": status}})
+            await notify("item/agentMessage/delta", {"turnId": status, "itemId": "i", "delta": "progress"})
+            await notify("turn/completed", {"turn": {"id": status, "status": status, "error": {
                 "message": "private", "codexErrorInfo": "rateLimitExceeded"}}})
             message = self.history.snapshot()["messages"][-1]
             self.assertEqual(message["text"], "")
-            self.assertEqual(message["partial_text"], "progress")
+            self.assertNotIn("partial_text", message)
             self.assertEqual(message["status"], status)
             self.assertNotIn("private", str(message))
             if status == "failed":
@@ -146,19 +146,19 @@ class AgentTests(WorkerCase):
             # RPC reply before notification for A, notification first for B.
             if params["input"][0]["text"] == "A":
                 return {"turn": {"id": "a"}}
-            agent.notification("turn/started", {"turn": {"id": "a"}})
-            agent.notification("turn/completed", {"turn": {"id": "a", "status": "failed"}})
-            agent.notification("turn/started", {"turn": {"id": "b"}})
+            await agent.notification("turn/started", {"turn": {"id": "a"}})
+            await agent.notification("turn/completed", {"turn": {"id": "a", "status": "failed"}})
+            await agent.notification("turn/started", {"turn": {"id": "b"}})
             return {"turn": {"id": "b"}}
 
         with patch.object(agent.rpc, "call", reply):
             await worker.submit("A")
-            agent.notification("turn/started", {"turn": {"id": "a"}})
-            agent.notification("turn/completed", {"turn": {"id": "a", "status": "completed"}})
+            await agent.notification("turn/started", {"turn": {"id": "a"}})
+            await agent.notification("turn/completed", {"turn": {"id": "a", "status": "completed"}})
             turn = await worker.submit("B")
             self.assertEqual(agent.turn_id, "b")
-            agent.notification("turn/completed", {"turn": {"id": "b", "status": "completed"}})
-            self.assertEqual(self.history.turn(turn)["status"], "completed")
+            await agent.notification("turn/completed", {"turn": {"id": "b", "status": "completed"}})
+            self.assertEqual(self.history.turns[turn]["status"], "completed")
             self.assertEqual(worker.state, "ready")
 
     async def test_codex_retires_on_conflicting_start_response(self):
@@ -166,7 +166,7 @@ class AgentTests(WorkerCase):
         worker.ready()
 
         async def reply(method, params):
-            worker.agent.notification("turn/started", {"turn": {"id": "a"}})
+            await worker.agent.notification("turn/started", {"turn": {"id": "a"}})
             return {"turn": {"id": "b"}}
 
         with self.assertLogs(level="ERROR"), patch.object(worker.agent.rpc, "call", reply):

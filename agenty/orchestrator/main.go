@@ -6,6 +6,7 @@ import (
 	"flag"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -37,6 +38,18 @@ func startupTimeout(value string) (time.Duration, error) {
 	return d, nil
 }
 
+func poolSize(name string) (int, error) {
+	raw := os.Getenv(name)
+	if raw == "" {
+		return postgres.DefaultPoolSize, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 {
+		return 0, errors.New(name + " must be a positive integer")
+	}
+	return n, nil
+}
+
 func run(role string) error {
 	if role != "api" && role != "controller" {
 		return errors.New("set --role=api or --role=controller")
@@ -48,19 +61,29 @@ func run(role string) error {
 	if listen == "" {
 		listen = ":8080"
 	}
-	limit := postgres.DefaultPoolSize
-	if raw := os.Getenv("DB_MAX_OPEN_CONNS"); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 {
-			return errors.New("DB_MAX_OPEN_CONNS must be a positive integer")
-		}
-		limit = n
+	limit, err := poolSize("DB_MAX_OPEN_CONNS")
+	if err != nil {
+		return err
 	}
 	store, err := postgres.OpenWithLimit(os.Getenv("DATABASE_URL"), limit)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
+	historyURL := os.Getenv("HISTORY_DATABASE_URL")
+	if host := os.Getenv("HISTORY_PGHOST"); historyURL == "" && host != "" {
+		u := url.URL{Scheme: "postgres", Host: host, User: url.UserPassword("agenty", os.Getenv("HISTORY_PGPASSWORD")), Path: "/agenty", RawQuery: "sslmode=disable&connect_timeout=5"}
+		historyURL = u.String()
+	}
+	historyLimit, err := poolSize("HISTORY_DB_MAX_OPEN_CONNS")
+	if err != nil {
+		return err
+	}
+	transcripts, err := postgres.OpenHistory(historyURL, historyLimit)
+	if err != nil {
+		return err
+	}
+	defer transcripts.Close()
 	client := worker.New()
 	defer client.Transport.CloseIdleConnections()
 	var group sync.WaitGroup
@@ -69,7 +92,7 @@ func run(role string) error {
 	if role == "controller" {
 		start = startController
 	}
-	app, err := start(ctx, &group, store, client)
+	app, err := start(ctx, &group, store, transcripts, client)
 	if err != nil {
 		return err
 	}

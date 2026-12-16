@@ -25,10 +25,6 @@ CREATE TABLE IF NOT EXISTS sessions (
     claim_uid text NOT NULL DEFAULT '',
     revision bigint NOT NULL DEFAULT 0,
     run_id text NOT NULL,
-    reader_id text NOT NULL DEFAULT '',
-    reader_uid text NOT NULL DEFAULT '',
-    reader_address text NOT NULL DEFAULT '',
-    reader_until text NOT NULL DEFAULT '',
     last_provider_total bigint,
     cost_nano_usd bigint,
     cost_partial boolean NOT NULL DEFAULT false

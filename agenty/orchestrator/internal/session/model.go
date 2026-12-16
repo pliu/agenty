@@ -39,12 +39,6 @@ type Binding struct {
 	Subject  string `json:"-"`
 }
 
-// Reader is a short-lived, credential-free mount of a stopped session.
-// It never changes the identity or result of the last agent run.
-type Reader struct {
-	ID, WorkerID, Address, Until string
-}
-
 type Session struct {
 	ReconcileState
 	Binding
@@ -57,7 +51,6 @@ type Session struct {
 
 // ReconcileState contains the lifecycle data a controller can act on.
 type ReconcileState struct {
-	Reader          Reader `json:"-"`
 	ResourceKey     string `json:"-"`
 	ID              string `json:"id"`
 	Provider        string `json:"provider"`
@@ -75,7 +68,7 @@ type ReconcileState struct {
 	Run             Run    `json:"run,omitzero"`
 }
 
-// A run owns one worker lifetime. Its turns and responses live on the worker volume.
+// A run owns one worker lifetime.
 type Run struct {
 	ReadyAt string `json:"-"`
 

@@ -6,7 +6,7 @@ from pathlib import Path
 from aiohttp import web
 
 from .agents import PROVIDERS
-from .history import History
+from .history import CoordinatorHistory, MemoryHistory
 from .metrics import Reporter
 from .server import create_app
 from .worker import Worker
@@ -19,7 +19,7 @@ def configure():
         raise SystemExit(f"Set AGENT_PROVIDER to one of: {', '.join(PROVIDERS)}")
     if not token and os.environ.get("WORKER_ALLOW_UNAUTHENTICATED") != "true":
         raise SystemExit("Set WORKER_TOKEN to the shared worker API token")
-    history_path = os.environ.get("WORKER_HISTORY_PATH", Path.home() / ".local/state/agenty/history.sqlite3")
+    history_url = os.getenv("WORKER_HISTORY_URL")
     state_dir = Path(os.environ["WORKER_STATE_DIR"]).resolve() if "WORKER_STATE_DIR" in os.environ else None
     if state_dir is not None:
         workspace = state_dir / "workspace"
@@ -28,8 +28,11 @@ def configure():
         PROVIDERS[provider].prepare_state(state_dir)
     run_id = os.getenv("WORKER_RUN_ID", "")
     pod_uid = os.getenv("WORKER_POD_UID")
+    if history_url and not (run_id and pod_uid):
+        raise SystemExit("Coordinator history requires a worker and run ID")
+    history = CoordinatorHistory(history_url, pod_uid) if history_url else MemoryHistory()
     worker = Worker(
-        provider, os.environ.get("AGENT_MODEL"), History(history_path),
+        provider, os.environ.get("AGENT_MODEL"), history,
         state_dir=state_dir, one_shot=os.environ.get("WORKER_MODE") == "one-shot",
         reporter=Reporter(os.getenv("WORKER_METRICS_URL"), run_id, pod_uid),
         policy=os.environ.get("WORKER_POLICY"), run_id=run_id,

@@ -39,6 +39,9 @@ spec:
         - name: wait-for-postgres
           image: {{ .Values.postgres.image | quote }}
           command: ["sh", "-ec", "until pg_isready -h {{ $name }}-postgres -U agenty; do sleep 2; done"]
+        - name: wait-for-history
+          image: {{ .Values.history.postgres.image | quote }}
+          command: ["sh", "-ec", "until pg_isready -h {{ $name }}-history-postgres -U agenty; do sleep 2; done"]
       containers:
         - name: coordinator
           args: ["--role={{ $role }}"]
@@ -84,6 +87,15 @@ spec:
               value: {{ .Values.worker.codexEnabled | quote }}
             - name: DB_MAX_OPEN_CONNS
               value: {{ .Values.postgres.poolSize | quote }}
+            - name: HISTORY_DB_MAX_OPEN_CONNS
+              value: {{ .Values.history.postgres.poolSize | quote }}
+            - name: HISTORY_PGHOST
+              value: {{ $name }}-history-postgres
+            - name: HISTORY_PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "agenty-coordinator.postgresSecret" (dict "config" .Values.history "name" (printf "%s-history" $name)) }}
+                  key: password
             - name: PGHOST
               value: {{ $name }}-postgres
             - name: PGDATABASE
@@ -97,7 +109,7 @@ spec:
             - name: PGPASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "agenty-coordinator.postgresSecret" . }}
+                  name: {{ include "agenty-coordinator.postgresSecret" (dict "config" .Values "name" $name) }}
                   key: password
             {{- if $controller }}
             - name: POD_NAME

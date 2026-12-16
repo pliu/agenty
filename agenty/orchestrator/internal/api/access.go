@@ -17,3 +17,11 @@ type accessCheck func(*http.Request, session.Access) bool
 func allowed(r *http.Request, access session.Access) bool {
 	return profile.Visible(principal(auth.Current(r)), access)
 }
+
+func (a *App) authorizedRoute(r *http.Request, allowed accessCheck) (session.Route, error) {
+	route, err := a.Sessions.Route(r.Context(), r.PathValue("id"))
+	if err == nil && !allowed(r, route.Access) {
+		return session.Route{}, session.ErrNotFound
+	}
+	return route, err
+}

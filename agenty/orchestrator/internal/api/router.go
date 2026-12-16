@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/auth"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/history"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/profile"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/provider"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
@@ -15,6 +16,7 @@ import (
 )
 
 type App struct {
+	History   history.Store
 	Auth      *auth.Server
 	Profiles  *profile.Catalog
 	Sessions  *session.Service
@@ -100,7 +102,6 @@ func (a *App) sessionRoutes(router *http.ServeMux, allowed accessCheck) {
 		jsonResponse(w, http.StatusOK, s)
 	}))
 	register("POST /api/sessions/{id}/runs", a.submit)
-	register("POST /api/sessions/{id}/history", a.history)
 	register("GET /api/sessions/{id}/runs", a.runs)
 	register("POST /api/sessions/{id}/delete", a.delete)
 	register("POST /api/sessions/{id}/stop", a.stop)
@@ -108,7 +109,7 @@ func (a *App) sessionRoutes(router *http.ServeMux, allowed accessCheck) {
 	register("PATCH /api/sessions/{id}", a.rename)
 	const base = "/api/sessions/{id}"
 	router.HandleFunc("GET "+base+"/events", a.stream(a.proxy("/events", session.Live, allowed)))
-	router.HandleFunc("GET "+base+"/messages", a.proxy("/messages", session.History, allowed))
+	router.HandleFunc("GET "+base+"/messages", a.messages(allowed))
 	router.HandleFunc("POST "+base+"/messages", a.proxy("/messages", session.Prompt, allowed))
 	router.HandleFunc("GET "+base+"/requests", a.proxy("/requests", session.Live, allowed))
 	router.HandleFunc("POST "+base+"/requests/{request}", a.proxy("/requests", session.Live, allowed))

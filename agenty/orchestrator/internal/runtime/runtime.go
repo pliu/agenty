@@ -36,8 +36,8 @@ var (
 
 // OtherRun identifies a same-session pod whose lifetime must be checked.
 type OtherRun struct {
-	RunID, UID       string
-	Verified, Reader bool
+	RunID, UID string
+	Verified   bool
 }
 
 func (*OtherRun) Error() string { return "worker belongs to another run" }
@@ -51,10 +51,9 @@ type Rejected struct {
 
 func (e *Rejected) Error() string { return e.Reason }
 
-// WorkerRef identifies one expected agent or read-only history pod.
+// WorkerRef identifies one expected agent pod.
 type WorkerRef struct {
 	ID, ResourceKey, RunID, WorkerID, Provider string
-	Reader                                     bool
 }
 
 type WorkerSpec struct {

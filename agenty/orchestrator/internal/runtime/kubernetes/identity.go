@@ -31,10 +31,7 @@ func verifyPod(pod *core.Pod, sess runtime.WorkerRef) error {
 		return runtime.ErrIdentity
 	}
 	if run != sess.RunID {
-		return &runtime.OtherRun{RunID: run, UID: string(pod.UID), Verified: verified, Reader: pod.Labels[readerLabel] == "true"}
-	}
-	if sess.Reader != (pod.Labels[readerLabel] == "true") {
-		return runtime.ErrIdentity
+		return &runtime.OtherRun{RunID: run, UID: string(pod.UID), Verified: verified}
 	}
 	if sess.WorkerID == "" && !verified || sess.WorkerID != "" && string(pod.UID) != sess.WorkerID {
 		return runtime.ErrIdentity

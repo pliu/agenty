@@ -240,7 +240,7 @@ func pump(ctx context.Context, in <-chan *pq.Notification, out chan<- string) {
 	}
 }
 
-const active = "shard_id = $1 AND (state = ANY($2) OR reader_id<>'')"
+const active = "shard_id = $1 AND state = ANY($2)"
 
 func (s *Store) ActiveIDs(ctx context.Context, shard int) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `WITH expired AS (

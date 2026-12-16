@@ -20,13 +20,11 @@ func stateFields(s *session.ReconcileState) []any {
 }
 
 const lifecycleColumns = `,s.restart_count,s.startup_failures,s.recovery_started,s.revision,s.resource_key,
- s.reader_id,s.reader_uid,s.reader_address,s.reader_until,
  COALESCE(r.ready_at,''),COALESCE(r.pod_uid,''),COALESCE(r.address,''),
  COALESCE(r.pending,'')`
 
 func reconcileFields(s *session.ReconcileState) []any {
 	return append(stateFields(s), &s.RestartCount, &s.StartupFailures, &s.RecoveryStarted, &s.Revision, &s.ResourceKey,
-		&s.Reader.ID, &s.Reader.WorkerID, &s.Reader.Address, &s.Reader.Until,
 		&s.Run.ReadyAt, &s.Run.WorkerID, &s.Run.Address, &s.Run.Pending)
 }
 
@@ -66,9 +64,9 @@ func (s *Store) Route(ctx context.Context, id string) (_ session.Route, opErr er
 	defer s.measure("route", time.Now(), &opErr)
 	var r session.Route
 	err := s.db.QueryRowContext(ctx, `SELECT s.profile_id,s.profile_identity,s.owner_issuer,s.owner_subject,s.mode,s.policy,s.state,
- s.reader_id,s.reader_uid,s.reader_address,s.reader_until,COALESCE(r.pod_uid,''),COALESCE(r.address,''),COALESCE(r.finished_at<>'',false)`+sessionJoin+" WHERE s.id=$1", id).Scan(
+ s.run_id,COALESCE(r.pod_uid,''),COALESCE(r.address,''),COALESCE(r.finished_at<>'',false)`+sessionJoin+" WHERE s.id=$1", id).Scan(
 		&r.Profile, &r.Identity, &r.Issuer, &r.Subject, &r.Mode, &r.Policy, &r.State,
-		&r.Reader.ID, &r.Reader.WorkerID, &r.Reader.Address, &r.Reader.Until, &r.Worker.WorkerID, &r.Worker.Address, &r.Finished)
+		&r.RunID, &r.Worker.WorkerID, &r.Worker.Address, &r.Finished)
 	if errors.Is(err, sql.ErrNoRows) {
 		return session.Route{}, session.ErrNotFound
 	}

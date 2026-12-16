@@ -1,171 +1,98 @@
+"""Durable coordinator receipts and a process-local standalone implementation."""
+
 import asyncio
+from datetime import datetime, timezone
 import json
-from pathlib import Path
-import sqlite3
+from uuid import uuid4
+
+from aiohttp import ClientError, ClientSession, ClientTimeout
 
 
-DELTA_BATCH_SIZE = 64
+class HistoryUnavailable(Exception):
+    pass
 
 
-def guarded(operation):
-    """A failed read or deferred flush is just as fatal as a failed append."""
-    def checked(self, *args, **kwargs):
-        try:
-            return operation(self, *args, **kwargs)
-        except Exception:
-            if self.on_failure:
-                self.on_failure()
-            raise
-    return checked
+class TurnConflict(Exception):
+    code = "turn_conflict"
 
 
-class History:
-    on_failure = None
+class CoordinatorHistory:
+    def __init__(self, url, worker_id):
+        self.url = url
+        self.worker_id = worker_id
 
-    @guarded
-    def turn(self, turn_id):
-        return self.db.execute("SELECT id, prompt, status FROM turns WHERE id = ?", (turn_id,)).fetchone()
-
-    def __init__(self, path):
-        path = Path(path).expanduser()
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self._chunks = []
-        self._pending_turn = None
-        self._flush_timer = None
-        self.db = sqlite3.connect(path)
-        self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA journal_mode = WAL")
-        self.db.execute("PRAGMA synchronous = NORMAL")
-        self.db.executescript("""
-            CREATE TABLE IF NOT EXISTS stream (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
-                event_id INTEGER NOT NULL
-            );
-            INSERT OR IGNORE INTO stream VALUES (1, 0);
-            CREATE TABLE IF NOT EXISTS turns (
-                id INTEGER PRIMARY KEY,
-                run_id TEXT NOT NULL DEFAULT '',
-                request_key TEXT,
-                prompt TEXT NOT NULL,
-                failure TEXT,
-                partial TEXT,
-                reply TEXT NOT NULL DEFAULT '',
-                status TEXT NOT NULL DEFAULT 'running',
-                started_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS turns_key ON turns(request_key);
-            CREATE INDEX IF NOT EXISTS turns_run ON turns(run_id);
-            CREATE TABLE IF NOT EXISTS requests (
-                id TEXT PRIMARY KEY,
-                turn_id INTEGER,
-                event_id INTEGER NOT NULL,
-                details TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'pending',
-                response TEXT
-            );
-        """)
-        with self.db:
-            recovered = self.db.execute(
-                "UPDATE turns SET status = 'interrupted', partial = NULLIF(reply, ''), reply = '' WHERE status = 'running'"
-            )
-            self.recovered_turn = recovered.rowcount > 0
-            self.db.execute("UPDATE requests SET status = 'cancelled' WHERE status = 'pending'")
-            # At most one batch minus one delta has reached clients without
-            # being committed. Skip the entire range, including the replay gap.
-            self.db.execute("UPDATE stream SET event_id = event_id + ? WHERE event_id > 0", (DELTA_BATCH_SIZE,))
-        self.event_id = self.db.execute("SELECT event_id FROM stream WHERE id = 1").fetchone()[0]
-
-    @guarded
-    def turn_for_key(self, key):
-        return self.db.execute("SELECT id, prompt, status FROM turns WHERE request_key = ?", (key,)).fetchone()
-
-    @guarded
-    def turn_for_run(self, run_id):
-        return self.db.execute("SELECT id, prompt FROM turns WHERE run_id = ? LIMIT 1", (run_id,)).fetchone()
-
-    @guarded
-    def flush(self):
-        if self._flush_timer is not None:
-            self._flush_timer.cancel()
-            self._flush_timer = None
-        if not self._chunks:
-            return
-        with self.db:
-            self.db.execute("UPDATE turns SET reply = reply || ? WHERE id = ?",
-                            ("".join(self._chunks), self._pending_turn))
-            self.db.execute("UPDATE stream SET event_id = ? WHERE id = 1", (self.event_id,))
-        self._chunks.clear()
-
-    @guarded
-    def record(self, event_id, kind, data, *, request_key=None):
-        turn_id = data.get("turn_id")
-        if kind == "text.delta" and turn_id is not None:
-            if self._pending_turn != turn_id:
-                self.flush()
-                self._pending_turn = turn_id
-            self._chunks.append(data["text"])
-            self.event_id = event_id
-            if len(self._chunks) >= DELTA_BATCH_SIZE:
-                self.flush()
-            elif self._flush_timer is None:
-                try:
-                    loop = asyncio.get_running_loop()
-                except RuntimeError:
-                    self.flush()
-                else:
-                    self._flush_timer = loop.call_later(0.2, self.flush)
-            return
-        self.flush()
-        with self.db:
-            if kind == "turn.started":
-                self.db.execute("INSERT INTO turns (id, prompt, run_id, request_key) VALUES (?, ?, ?, ?)",
-                                (turn_id, data["text"], data.get("run_id", ""), request_key))
-            elif kind == "turn.completed":
-                answer = data.get("result") if data["status"] == "completed" else None
-                self.db.execute(
-                    """UPDATE turns SET status = ?, failure = ?,
-                       partial = CASE WHEN ? THEN NULLIF(reply, '') END,
-                       reply = COALESCE(?, '') WHERE id = ?""",
-                    (data["status"], data.get("failure"), not answer, answer, turn_id),
-                )
-            elif kind == "input.requested":
-                self.db.execute(
-                    "INSERT INTO requests (id, turn_id, event_id, details) VALUES (?, ?, ?, ?)",
-                    (data["id"], turn_id, event_id, json.dumps(data)),
-                )
-            elif kind == "input.resolved":
-                response = data.get("response")
-                self.db.execute(
-                    "UPDATE requests SET status = ?, response = ? WHERE id = ?",
-                    (data["status"], json.dumps(response) if response is not None else None, data["id"]),
-                )
-            self.db.execute("UPDATE stream SET event_id = ? WHERE id = 1", (event_id,))
-        self.event_id = event_id
-
-    @guarded
     def snapshot(self):
-        self.flush()
-        messages = []
-        for turn in self.db.execute("SELECT * FROM turns ORDER BY id"):
-            common = {"run_id": turn["run_id"], "turn_id": turn["id"], "started_at": turn["started_at"]}
-            messages.append({**common, "id": f"{turn['id']}:user", "role": "user", "text": turn["prompt"]})
-            messages.append({
-                **common, "id": f"{turn['id']}:assistant", "role": "assistant", "text": turn["reply"],
-                "status": turn["status"],
-                **({"failure": turn["failure"]} if turn["failure"] else {}),
-                **({"partial_text": turn["partial"]} if turn["partial"] else {}),
-            })
-        requests = [
-            {
-                **json.loads(row["details"]), "status": row["status"],
-                "response": json.loads(row["response"]) if row["response"] is not None else None,
-            }
-            for row in self.db.execute("SELECT * FROM requests ORDER BY event_id")
-        ]
-        return {"messages": messages, "requests": requests, "through_event_id": self.event_id}
+        # The API adds the transcript to the worker's live checkpoint.
+        return {}
 
-    def close(self):
-        try:
-            self.flush()
-        finally:
-            self.db.close()
+    async def _write(self, **fields):
+        # Keep the exact same attempt ID across retries, even after a lost reply.
+        body = json.dumps(dict(fields, worker_id=self.worker_id), ensure_ascii=False).encode()
+        async with ClientSession(timeout=ClientTimeout(total=2)) as client:
+            for delay in (0, 0.1, 0.4):
+                await asyncio.sleep(delay)
+                try:
+                    async with client.post(self.url, data=body, headers={"Content-Type": "application/json"},
+                                           allow_redirects=False) as response:
+                        if response.status == 200:
+                            receipt = await response.json()
+                            if (isinstance(receipt, dict) and type(receipt.get("turn_id")) is int
+                                    and type(receipt.get("dispatch")) is bool and "status" in receipt):
+                                return receipt
+                            break
+                        if response.status == 422:
+                            raise TurnConflict("Conflicting turn receipt")
+                        if 400 <= response.status < 500:
+                            break
+                except (ClientError, TimeoutError, ValueError):
+                    pass
+        raise HistoryUnavailable("Coordinator did not acknowledge history")
+
+    async def admit(self, run_id, text, key, lookup_only):
+        attempt = uuid4().hex
+        return await self._write(run_id=run_id, prompt=text, key=key or attempt,
+                                 attempt=attempt, lookup_only=lookup_only)
+
+    async def finish(self, run_id, turn_id, result):
+        receipt = await self._write(run_id=run_id, turn_id=turn_id, status=result["status"],
+                                    reply=result["result"] or "", failure=result.get("failure", ""))
+        if receipt.get("turn_id") != turn_id or receipt.get("status") != result["status"]:
+            raise HistoryUnavailable("Invalid completion receipt")
+
+
+class MemoryHistory:
+    """Standalone workers have no coordinator and retain turns for this process only."""
+
+    def __init__(self):
+        self.turns = {}
+        self.keys = {}
+
+    async def admit(self, run_id, text, key, lookup_only):
+        if key and key in self.keys:
+            turn_id = self.keys[key]
+            turn = self.turns[turn_id]
+            if turn["prompt"] != text:
+                raise TurnConflict("Idempotency key reused with different text")
+            return {"turn_id": turn_id, "status": turn["status"], "dispatch": False}
+        if lookup_only:
+            return {"turn_id": 0}
+        turn_id = len(self.turns) + 1
+        if key:
+            self.keys[key] = turn_id
+        self.turns[turn_id] = dict(prompt=text, run_id=run_id, status="running", result=None,
+                                   started_at=datetime.now(timezone.utc).isoformat())
+        return {"turn_id": turn_id, "status": "running", "dispatch": True}
+
+    async def finish(self, run_id, turn_id, result):
+        self.turns[turn_id].update(result)
+
+    def snapshot(self):
+        messages = []
+        for tid, turn in self.turns.items():
+            common = dict(run_id=turn["run_id"], turn_id=tid, started_at=turn["started_at"])
+            messages.append(dict(common, id=f"{tid}:user", role="user", text=turn["prompt"]))
+            messages.append(dict(common, id=f"{tid}:assistant", role="assistant", text=turn["result"] or "",
+                                 status=turn["status"]))
+            if "failure" in turn:
+                messages[-1]["failure"] = turn["failure"]
+        return {"messages": messages}

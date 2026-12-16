@@ -28,7 +28,6 @@ type Access struct {
 
 // Summary is a read-only projection. It cannot be used for lifecycle writes.
 type Summary struct {
-	HistoryAvailable bool `json:"history_available"`
 	Access
 	EstimatedCostUSD *float64   `json:"estimated_cost_usd"`
 	CostPartial      bool       `json:"cost_partial"`
@@ -46,7 +45,6 @@ type Summary struct {
 func (s Session) Summary() Summary {
 	return Summary{
 		Access:           Access{Binding: s.Binding, Mode: s.Mode, Policy: s.Policy},
-		HistoryAvailable: s.State == StateStopped && s.VolumeID != "",
 		EstimatedCostUSD: s.EstimatedCostUSD,
 		CostPartial:      s.CostPartial,
 		ID:               s.ID,

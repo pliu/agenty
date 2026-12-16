@@ -4,11 +4,12 @@ Start with the [architecture](ARCHITECTURE.md) for request flow, persistence and
 
 ## Coordinator
 
-[main.go](../orchestrator/main.go) opens PostgreSQL and manages HTTP shutdown and the database listener. [api.go](../orchestrator/api.go) wires authentication, profiles and session updates. [controller.go](../orchestrator/controller.go) wires leases, the Kubernetes runtime and controller readiness. [pool.go](../orchestrator/pool.go) creates and drains the watch, queue and subscriptions for each controller assignment. The coordinator is one Go module.
+[main.go](../orchestrator/main.go) opens both database pools and manages HTTP shutdown and the database listener. [api.go](../orchestrator/api.go) wires authentication, profiles and session updates. [controller.go](../orchestrator/controller.go) wires leases, the Kubernetes runtime and controller readiness. [pool.go](../orchestrator/pool.go) creates and drains the watch, queue and subscriptions for each controller assignment. The coordinator is one Go module.
 
 | Package | Responsibility |
 | --- | --- |
 | [session](../orchestrator/internal/session) | Domain types, read-only session and run summaries, storage contracts, [one-shot submission](../orchestrator/internal/session/oneshot.go), [dispatch admission](../orchestrator/internal/session/admission.go), [report acceptance](../orchestrator/internal/session/report.go), [routing](../orchestrator/internal/session/routing.go), run creation, policy defaults, idempotency and conditional state transitions. Depends only on the standard library. |
+| [history](../orchestrator/internal/history) | Turn writes, receipts and transcript storage contract. The [PostgreSQL implementation](../orchestrator/internal/storage/postgres/history.go) uses a separate database. |
 | [storage/postgres](../orchestrator/internal/storage/postgres) | Schema initialization, [read projections](../orchestrator/internal/storage/postgres/projections.go), [revision checks](../orchestrator/internal/storage/postgres/lifecycle.go), row locks, fencing and notifications. Maps the existing `pod_uid` and `claim_uid` columns to runtime-independent IDs. |
 | [runtime](../orchestrator/internal/runtime) | `WorkerRuntime` for lifecycle operations on worker references, pod specifications and volume references. |
 | [runtime/kubernetes](../orchestrator/internal/runtime/kubernetes) | Kubernetes configuration, informer, [pod identity](../orchestrator/internal/runtime/kubernetes/identity.go), [volume ownership](../orchestrator/internal/runtime/kubernetes/volume.go), provider credential wiring and [pod status interpretation](../orchestrator/internal/runtime/kubernetes/status.go). |
@@ -35,7 +36,6 @@ The [worker package](../worker/src/agenty_worker) and [tests](../worker/tests) h
 | Module | Responsibility |
 | --- | --- |
 | [`supervisor.py`](../worker/src/agenty_worker/supervisor.py) | Provider lifetime, availability and terminal outcomes independent of persistence. |
-| [`reader.py`](../worker/src/agenty_worker/reader.py) | Credential-free snapshots from stopped session volumes. |
 | [`__main__.py`](../worker/src/agenty_worker/__main__.py) | Read environment settings, prepare the workspace, select the provider and report the final outcome. |
 | [server.py](../worker/src/agenty_worker/server.py) | aiohttp routes, request validation, optional bearer authentication, streaming responses and server shutdown. |
 | [worker.py](../worker/src/agenty_worker/worker.py) | Turn admission, duplicate delivery, provider host callbacks and the interface used by the HTTP server. |
@@ -43,7 +43,7 @@ The [worker package](../worker/src/agenty_worker) and [tests](../worker/tests) h
 | [metrics.py](../worker/src/agenty_worker/metrics.py) | Turn and tool outcomes, late usage, report ordering and bounded delivery. [agents/usage.py](../worker/src/agenty_worker/agents/usage.py) normalizes provider token usage and errors. |
 | [events.py](../worker/src/agenty_worker/events.py) | Record events, encode SSE frames, manage bounded replay and disconnect slow subscribers. |
 | [seed_codex.py](../worker/src/agenty_worker/seed_codex.py) | Initialize a private Codex home with access credentials in the worker init container. |
-| [history.py](../worker/src/agenty_worker/history.py) | SQLite transcript, snapshots, run receipts and recovery of interrupted turns. |
+| [history.py](../worker/src/agenty_worker/history.py) | Coordinator history client and standalone in-memory history. |
 | [agents](../worker/src/agenty_worker/agents) | Provider registry, host protocol, Claude SDK and Codex app-server adapters. [rpc.py](../worker/src/agenty_worker/agents/rpc.py) handles subprocess JSON-RPC transport. |
 
 ## Browser

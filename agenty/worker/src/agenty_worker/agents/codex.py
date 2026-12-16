@@ -69,7 +69,7 @@ class CodexAgent(Agent):
             return False
         return params.get("turnId", self.turn_id) == self.turn_id
 
-    def notification(self, method, params):
+    async def notification(self, method, params):
         if not isinstance(method, str) or not isinstance(params, dict):
             if method in ("turn/started", "turn/completed"):
                 raise ValueError("Invalid provider turn")
@@ -116,7 +116,7 @@ class CodexAgent(Agent):
             self.final_answer = None
             self.unphased_answer = None
             self.worker.save_provider_session(self.thread_id)
-            self.worker.complete(turn["status"], answer=answer, usage_grace=0.25)
+            await self.worker.complete(turn["status"], answer=answer, usage_grace=0.25)
         elif method == "serverRequest/resolved":
             if isinstance(params.get("requestId"), (str, int)):
                 self.rpc.cancel_request(params["requestId"])
@@ -190,12 +190,12 @@ class CodexAgent(Agent):
             # A notification can establish acceptance before the RPC reply.
             if self.worker.turn_id == local_id and self.turn_id is None:
                 self.worker.metrics.errors.add("timeout")
-                self.worker.fail_provider()
+                await self.worker.fail_provider()
                 raise
             return
         except OSError:
             if self.worker.turn_id == local_id:
-                self.worker.fail_provider()
+                await self.worker.fail_provider()
             raise
 
         # A fast turn can already be complete when this coroutine resumes.
@@ -206,10 +206,10 @@ class CodexAgent(Agent):
         if isinstance(remote_id, str) and remote_id:
             # Validate a reply against an earlier notification, or use it as
             # the first acknowledgement. Replayed IDs cannot start a turn.
-            self.notification("turn/started", {"turn": turn})
+            await self.notification("turn/started", {"turn": turn})
             if self.turn_id == remote_id:
                 return
-        self.worker.fail_provider()
+        await self.worker.fail_provider()
         raise ConnectionError("Invalid Codex turn identity")
 
     async def interrupt(self):

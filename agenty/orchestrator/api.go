@@ -19,7 +19,7 @@ import (
 	"github.com/pliu/agenty/agenty/orchestrator/internal/worker"
 )
 
-func startAPI(ctx context.Context, group *sync.WaitGroup, store *postgres.Store, client *worker.Client) (roleServer, error) {
+func startAPI(ctx context.Context, group *sync.WaitGroup, store *postgres.Store, transcripts *postgres.Transcripts, client *worker.Client) (roleServer, error) {
 	monitor := metrics.NewAPI()
 	store.OnOperation = monitor.Storage
 	var apiReady atomic.Bool
@@ -50,8 +50,9 @@ func startAPI(ctx context.Context, group *sync.WaitGroup, store *postgres.Store,
 		})
 	}
 	providers := provider.DisabledFromEnv().Catalog()
-	app := api.App{Auth: login, Profiles: profiles, Sessions: sessions, Providers: providers, Ready: apiReady.Load, Shutdown: ctx, Worker: client, Updates: updates}
+	app := api.App{History: transcripts, Auth: login, Profiles: profiles, Sessions: sessions, Providers: providers, Ready: apiReady.Load, Shutdown: ctx, Worker: client, Updates: updates}
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /internal/history/{id}", app.WriteHistory)
 	mux.HandleFunc("POST /internal/turns/{id}", turns.Handler(store, monitor.Record))
 	mux.Handle("/", app.Handler())
 	return roleServer{monitor.Handler(withDatabaseProbe(mux, store.Ping)), listen}, nil

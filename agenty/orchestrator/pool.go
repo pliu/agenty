@@ -14,6 +14,7 @@ import (
 )
 
 type controllerPool struct {
+	deleteHistory func(context.Context, string) error
 	lifetime      context.Context
 	subscriptions chan session.WorkSubscription
 	factory       *kubernetes.Factory
@@ -54,7 +55,7 @@ func (p controllerPool) serve(parent context.Context, shard int, synced func()) 
 	}
 	sessions := session.NewLifecycle(scoped)
 	sessions.OnTransition = p.monitor.Transition
-	reconciler := controller.Reconciler{Sessions: sessions, Check: scoped.Check, Runtime: workers, StartupTimeout: p.timeout, Sender: p.client}
+	reconciler := controller.Reconciler{DeleteHistory: p.deleteHistory, Sessions: sessions, Check: scoped.Check, Runtime: workers, StartupTimeout: p.timeout, Sender: p.client}
 	// Publish only after the fence and informer are ready. The listener
 	// schedules the initial scan once LISTEN has succeeded.
 	select {

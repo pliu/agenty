@@ -109,32 +109,6 @@ export async function listen(id, signal, { onSnapshot, onEvent, onConnection, on
   }
 }
 
-export async function stoppedHistory(id, signal) {
-  let requested = false, renewed = false;
-  for (let attempt = 0; attempt < 90; attempt++) {
-    signal.throwIfAborted();
-    try {
-      if (!requested) {
-        await request(sessionURL(id) + "/history", { method: "POST", signal });
-        requested = true;
-      }
-      return await snapshot(id, signal);
-    } catch (error) {
-      if (signal.aborted) throw error;
-      // The previous reader can expire between admission and the snapshot.
-      // POST checks the session is still stopped. Never loop on a conflict.
-      if (requested && !renewed && error.status === 409) {
-        requested = false;
-        renewed = true;
-        continue;
-      }
-      if (![502, 503, 504].includes(error.status)) throw error;
-      await new Promise(resolve => setTimeout(resolve, 1000));
-    }
-  }
-  throw Error("History reader timed out. Try again.");
-}
-
 // Own selection, cancellation and retries together. Runs can change without
 // the selected session changing during recovery.
 export function conversation(callbacks) {
@@ -158,14 +132,14 @@ export function conversation(callbacks) {
   }
   async function history(session) {
     close();
-    const reader = active = start(session);
+    const request = active = start(session);
     try {
-      const transcript = await stoppedHistory(session.id, reader.signal);
-      if (active === reader) callbacks.onSnapshot(transcript);
+      const transcript = await snapshot(session.id, request.signal);
+      if (active === request) callbacks.onSnapshot(transcript);
     } catch (error) {
-      if (!reader.signal.aborted) throw error;
+      if (!request.signal.aborted) throw error;
     } finally {
-      if (active === reader) active = undefined;
+      if (active === request) active = undefined;
     }
   }
   return { select, history, close };

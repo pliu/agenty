@@ -116,7 +116,7 @@ func TestIsolation(t *testing.T) {
 	profileRequest(t, a, "GET", path, "", 200)
 	for method, paths := range map[string][]string{
 		"GET":   {"", "/messages", "/events", "/requests", "/runs"},
-		"POST":  {"/stop", "/start", "/history", "/delete", "/messages", "/interrupt", "/runs", "/requests/123"},
+		"POST":  {"/stop", "/start", "/delete", "/messages", "/interrupt", "/runs", "/requests/123"},
 		"PATCH": {""},
 	} {
 		for _, suffix := range paths {

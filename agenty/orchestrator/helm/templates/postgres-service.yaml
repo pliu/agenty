@@ -1,11 +1,14 @@
+{{- range $base, $db := dict .Release.Name .Values (printf "%s-history" .Release.Name) .Values.history }}
+---
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ .Release.Name }}-postgres
+  name: {{ $base }}-postgres
 spec:
   clusterIP: None
   selector:
-    app.kubernetes.io/instance: {{ .Release.Name }}-postgres
+    app.kubernetes.io/instance: {{ $base }}-postgres
   ports:
     - name: postgres
       port: 5432
+{{- end }}

@@ -53,14 +53,11 @@ func (r *Reconciler) refresh(ctx context.Context, ref runtime.WorkerRef) (observ
 // An unrecognized lifetime requires a durable proof before it can be removed.
 func (r *Reconciler) observeLive(ctx context.Context, s session.ReconcileState, ref runtime.WorkerRef) (observation, error) {
 	obs, err := r.refresh(ctx, ref)
-	if err != nil || obs.identity != otherRun || ref.Reader {
+	if err != nil || obs.identity != otherRun {
 		return obs, err
 	}
 	other := obs.other
-	known := other.Reader && other.Verified && other.UID != ""
-	if !known {
-		known, err = r.Sessions.Obsolete(ctx, s, other.RunID, other.UID, other.Verified)
-	}
+	known, err := r.Sessions.Obsolete(ctx, s, other.RunID, other.UID, other.Verified)
 	if known {
 		obs.identity = obsolete
 	}
@@ -69,11 +66,6 @@ func (r *Reconciler) observeLive(ctx context.Context, s session.ReconcileState, 
 
 func workerRef(s session.ReconcileState) runtime.WorkerRef {
 	ref := runtime.WorkerRef{ID: s.ID, ResourceKey: s.ResourceKey, RunID: s.Run.ID, WorkerID: s.Run.WorkerID, Provider: s.Provider}
-	if s.Reader.ID != "" {
-		ref.Reader = true
-		ref.RunID = s.Reader.ID
-		ref.WorkerID = s.Reader.WorkerID
-	}
 	return ref
 }
 

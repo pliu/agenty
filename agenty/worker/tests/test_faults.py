@@ -12,9 +12,8 @@ from agenty_worker.__main__ import termination_message
 from agenty_worker.agents.base import ProviderRefused
 from agenty_worker.agents.rpc import JsonRPC
 from agenty_worker.agents.usage import CodexUsage
-from agenty_worker.history import History
+from agenty_worker.history import MemoryHistory, HistoryUnavailable
 from agenty_worker.metrics import TurnMetrics
-from agenty_worker.reader import create_reader
 from agenty_worker.server import create_app
 from agenty_worker.worker import Worker
 
@@ -23,10 +22,7 @@ class FaultTests(unittest.IsolatedAsyncioTestCase):
     def worker(self, **options):
         root = TemporaryDirectory()
         self.addCleanup(root.cleanup)
-        self.source = Path(root.name) / "history.sqlite3"
-        history = History(self.source)
-        self.addCleanup(history.close)
-        return Worker("codex", None, history, state_dir=self.source.parent, **options)
+        return Worker("codex", None, MemoryHistory(), state_dir=Path(root.name), **options)
 
     async def test_history_failure_retires_provider(self):
         for one_shot in (False, True):
@@ -34,9 +30,9 @@ class FaultTests(unittest.IsolatedAsyncioTestCase):
 
             async def provider():
                 worker.ready()
-                worker.start_turn("task")
-                worker.history.db.execute("PRAGMA query_only=ON")
-                worker.complete("completed", answer="reply")
+                await worker.admit("task")
+                worker.history.finish = AsyncMock(side_effect=HistoryUnavailable)
+                await worker.complete("completed", answer="reply")
 
             worker.agent.run = provider
             await worker.run()
@@ -74,24 +70,8 @@ class FaultTests(unittest.IsolatedAsyncioTestCase):
             await rpc.respond(3, "request", {})
         self.assertEqual(rpc.write.await_args.args[0]["error"]["code"], -32603)
 
-    async def test_read_only_snapshot_and_interactive_shutdown(self):
+    def test_provider_state_and_termination(self):
         worker = self.worker()
-        worker.ready()
-        worker.start_turn("prompt")
-        worker.complete("completed", answer="answer")
-        before = worker.history.snapshot()
-        reader = create_reader(self.source, "uid")
-        reader.freeze()
-        for uid, status in [("old", 409), ("uid", 200)]:
-            req = make_mocked_request("GET", "/messages", headers={"Agenty-Worker-UID": uid}, app=reader)
-            if status == 409:
-                from aiohttp import web
-                with self.assertRaises(web.HTTPConflict):
-                    await reader._handle(req)
-            else:
-                response = await reader._handle(req)
-                self.assertIn("answer", response.text)
-        self.assertEqual(worker.history.snapshot(), before)
         self.assertEqual(termination_message(worker), "interrupted")
         self.assertEqual(termination_message(None), "startup_failed")
         worker.save_provider_session("first")
@@ -103,7 +83,7 @@ class FaultTests(unittest.IsolatedAsyncioTestCase):
         worker.ready()
 
         async def send(_):
-            worker.complete("completed", answer="answer")
+            await worker.complete("completed", answer="answer")
             raise RuntimeError("late failure")
 
         worker.agent.send = send
@@ -134,23 +114,23 @@ class FaultTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(termination_message(worker), protocol["idle"])
         worker = self.worker(one_shot=True, run_id="run")
         worker.ready()
-        while worker.history.event_id < protocol["receipt"]["turn_id"] - 1:
-            worker.emit("tool", {})
-        worker.start_turn("task")
-        worker.complete("completed", answer="x" * (300 * 1024))
+        worker.history.admit = AsyncMock(return_value={**protocol["receipt"], "dispatch": True})
+        worker.history.finish = AsyncMock()
+        await worker.admit("task")
+        await worker.complete("completed", answer="x" * (300 * 1024))
         self.assertEqual(termination_message(worker), protocol["exit"])
         frame = worker.stream.events[-1][1].decode()
         self.assertEqual(json.loads(frame.split("data: ")[1]), protocol["oversized"])
 
-    def test_optional_notifications_and_required_turn_identity(self):
+    async def test_optional_notifications_and_required_turn_identity(self):
         worker = self.worker()
         worker.ready()
-        worker.start_turn("hello")
+        await worker.admit("hello")
         agent = worker.agent
-        agent.notification("turn/started", {"turn": {"id": "a"}})
+        await agent.notification("turn/started", {"turn": {"id": "a"}})
         for kind in ("item/started", "item/completed", "model/rerouted",
                      "item/agentMessage/delta", "serverRequest/resolved"):
-            agent.notification(kind, {})
+            await agent.notification(kind, {})
         self.assertEqual(worker.state, "running")
         with self.assertRaises(ValueError):
-            agent.notification("turn/completed", {"turn": {"status": "completed"}})
+            await agent.notification("turn/completed", {"turn": {"status": "completed"}})

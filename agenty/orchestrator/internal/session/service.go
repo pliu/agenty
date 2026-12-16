@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -145,31 +144,4 @@ func (s *Service) SetTitle(ctx context.Context, id, title string, onlyIfEmpty bo
 
 func (s *Service) Summary(ctx context.Context, id string) (Summary, error) {
 	return s.store.Summary(ctx, id)
-}
-
-var ErrNoHistory = errors.New("no session volume was created")
-var ErrReaderExpiring = errors.New("history reader is shutting down")
-
-// RequestHistory schedules a read-only worker. Multiple clients share a
-// bounded access window. Only the controller can publish its endpoint.
-func (s *Service) RequestHistory(ctx context.Context, id string) (Session, error) {
-	result, err := s.update(ctx, id, func(item *Session) {
-		if item.State == StateStopped && item.VolumeID != "" && item.Reader.ID == "" {
-			item.Reader = Reader{ID: newID(), Until: time.Now().UTC().Add(90 * time.Second).Format(time.RFC3339Nano)}
-		}
-	})
-	if err != nil {
-		return Session{}, err
-	}
-	if result.State != StateStopped {
-		return Session{}, ErrBusy
-	}
-	if result.VolumeID == "" {
-		return Session{}, ErrNoHistory
-	}
-	until, _ := time.Parse(time.RFC3339Nano, result.Reader.Until)
-	if time.Until(until) < time.Second {
-		return Session{}, ErrReaderExpiring
-	}
-	return result, nil
 }

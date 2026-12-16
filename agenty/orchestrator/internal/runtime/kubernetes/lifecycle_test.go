@@ -146,7 +146,22 @@ func TestOneShotReusesClaimAndDeletesItOnlyWithSession(t *testing.T) {
 	}
 	reconcile() // Delete the replacement pod.
 	reconcile() // Delete the claim.
-	reconcile() // Remove the session record.
+	outage := errors.New("history unavailable")
+	reconciler.DeleteHistory = func(context.Context, string) error { return outage }
+	deleting, err := s.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reconciler.Reconcile(ctx, deleting.ReconcileState); !errors.Is(err, outage) {
+		t.Fatal("expected history cleanup failure", err)
+	}
+	reconciler.DeleteHistory = func(_ context.Context, target string) error {
+		if target != id {
+			t.Fatal("wrong transcript", target)
+		}
+		return nil
+	}
+	reconcile() // The controller must retry cleanup before removing the session.
 	if _, err := app.claims.Get(ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("session claim remains: %v", err)
 	}
@@ -247,7 +262,7 @@ func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { re
 func testOwnership(ctx context.Context, _ string) error { return ctx.Err() }
 
 func testSpec(s session.ReconcileState) runtime.WorkerSpec {
-	return runtime.WorkerSpec{WorkerRef: runtime.WorkerRef{ID: s.ID, Provider: s.Provider, ResourceKey: s.ResourceKey, RunID: s.Run.ID, WorkerID: s.Run.WorkerID, Reader: s.Reader.ID != ""}, Mode: s.Mode, Policy: s.Policy, Model: s.Model}
+	return runtime.WorkerSpec{WorkerRef: runtime.WorkerRef{ID: s.ID, Provider: s.Provider, ResourceKey: s.ResourceKey, RunID: s.Run.ID, WorkerID: s.Run.WorkerID}, Mode: s.Mode, Policy: s.Policy, Model: s.Model}
 }
 
 func testVolume(s session.ReconcileState) runtime.VolumeRef {

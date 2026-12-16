@@ -11,21 +11,18 @@ from tempfile import TemporaryDirectory
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
 
 from .agents.codex import CodexAgent
-from .history import History
+from .history import MemoryHistory
 from .worker import Worker
 
 
-async def initialize_codex(root):
-    worker = Worker("codex", None, History(root / "smoke.sqlite3"))
+async def initialize_codex():
+    worker = Worker("codex", None, MemoryHistory())
     agent = worker.agent
     if not isinstance(agent, CodexAgent):
         raise RuntimeError("Codex adapter missing")
-    try:
-        async with asyncio.timeout(15):
-            async with agent.rpc.connect("codex", "app-server"):
-                await agent.initialize()
-    finally:
-        worker.history.close()
+    async with asyncio.timeout(15):
+        async with agent.rpc.connect("codex", "app-server"):
+            await agent.initialize()
 
 
 def main():
@@ -41,7 +38,7 @@ def main():
         for flag in ("--permission-mode", "--resume", "--output-format"):
             if flag not in help_text:
                 raise RuntimeError(f"Claude CLI missing {flag}")
-        asyncio.run(initialize_codex(root))
+        asyncio.run(initialize_codex())
         print(json.dumps(versions))
         Path("cli-versions.json").write_text(json.dumps(versions) + "\n")
 

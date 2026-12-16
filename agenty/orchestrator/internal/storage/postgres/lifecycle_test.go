@@ -157,11 +157,9 @@ func TestLifecycleProjectionPreservesIndependentWrites(t *testing.T) {
 	state.Reason = "stopped"
 	state.RestartCount, state.StartupFailures = 3, 2
 	state.RecoveryStarted = "2026-01-01T00:00:00Z"
-	reader := session.Reader{ID: "reader", WorkerID: "reader-pod", Address: "reader:8080", Until: "2026-01-01T01:03:00Z"}
-	if err = svc.PublishReader(ctx, state, reader); err != nil {
-		t.Fatal(err)
+	if ok, err := testdb.Controller(db).SaveObservation(ctx, state); err != nil || !ok {
+		t.Fatal(ok, err)
 	}
-	state.Reader = reader
 	state.Revision++
 	actual, err := svc.GetForReconcile(ctx, item.ID)
 	if err != nil || actual != state {

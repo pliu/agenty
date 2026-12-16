@@ -21,7 +21,7 @@ The image starts `python -I -m agenty_worker` by default. Configure the worker p
 | `WORKER_POLICY` | [`ask` or `bypass`](#tool-policies) |
 | `WORKER_MODE` | `interactive` (default) or `one-shot` |
 | `WORKER_STATE_DIR` | Session PVC mount. The coordinator uses `/state` for the workspace and provider state. |
-| `WORKER_HISTORY_PATH` | SQLite file, defaults to `~/.local/state/agenty/history.sqlite3` in the worker's home |
+| `WORKER_HISTORY_URL` | Internal API endpoint for saving turns. Requires `WORKER_RUN_ID` and `WORKER_POD_UID`. Omit for standalone use. |
 
 The [image](Dockerfile) runs as a non-root user in `/workspace`. Set the pod's `workingDir` to use another checkout. If `WORKER_STATE_DIR` is set, the worker changes to `$WORKER_STATE_DIR/workspace` on startup.
 
@@ -47,13 +47,13 @@ Keep this endpoint internal. Standalone workers require `WORKER_TOKEN` unless `W
 | `GET /healthz` | Returns `200` once the agent process is ready, or `503` otherwise |
 | `GET /session` | Returns the selected provider and current state |
 | `GET /events` | Server-sent events. Open with `?after=<cursor>` and reconnect with `Last-Event-ID` |
-| `GET /messages` | Returns `messages`, approval and question `requests`, and the snapshot's `through_event_id` |
+| `GET /messages` | Returns the live checkpoint with `requests`, `last_admitted`, `turn_id` and `through_event_id`. Standalone workers also include `messages`. |
 | `POST /messages` | Starts a turn with `{"text":"..."}` and returns its `turn_id`. Returns `409` while a turn is active and `413` for JSON bodies over 1 MiB |
 | `GET /requests` | Lists pending approvals and questions |
 | `POST /requests/{id}` | Replies with `{"allow":true}` or `{"answers":{"<question id>":["<answer>"]}}` |
 | `POST /interrupt` | Send `{"run_id":"…","turn_id":7}` for the visible turn. A stale target or explicit provider refusal returns 409. Standalone workers without a run ID accept just `turn_id`. |
 
-Set a unique `Idempotency-Key` of up to 128 bytes per interactive turn. Retrying the same key and text returns the original receipt, including after restart. The optional `Agenty-Run-ID` header prevents new work from reaching a replacement run.
+Set a unique `Idempotency-Key` of up to 128 bytes per interactive turn. Retrying the same key and text returns the original receipt, including after restart when using coordinator history. The optional `Agenty-Run-ID` header prevents new work from reaching a replacement run.
 
 `POST /messages` returns a JSON `code` and `message` for HTTP 409 responses. The [shared contract](../contracts/worker.json) lists these codes.
 
@@ -69,16 +69,16 @@ A one-shot worker waits up to 90 seconds for its first prompt. The coordinator r
 
 ### Stream a conversation
 
-1. Load `GET /messages` and render the snapshot.
+1. Load `GET /api/sessions/{id}/messages` through the coordinator or `GET /messages` on a standalone worker. Render the snapshot.
 2. Open `/events?after=<through_event_id>`. Use `turn_id` to match live text and approvals to the transcript.
-3. Reload the snapshot and reconnect with its new cursor if an oversized event triggers `snapshot.required` or the stream returns `409` after cursor expiry or worker replacement.
+3. Reload the snapshot and reconnect with its new cursor if you receive `snapshot.required`, a successful `turn.completed` without a `result` field, or a `409` after cursor expiry or worker replacement.
+
+Intermediate text travels as `text.delta` events. The worker splits oversized text into smaller events and marks oversized tool events as `truncated`. Deltas are available only on the live stream and in its bounded replay buffer. A snapshot cannot restore them after replay expires. Treat event IDs as opaque strings. Each worker process starts a new stream.
 
 ## Worker termination
 
-A provider transport timeout or persistent history failure retires the worker. Codex RPCs have a single 30-second deadline covering the write and reply. The worker never automatically repeats an uncertain provider request. The termination message records the outcome. A one-shot worker that accepted a prompt adds a second line, `admitted=<turn_id>`, so the controller can recover the receipt if the HTTP response was lost.
+A provider transport timeout or persistent history failure retires the worker. If the provider fails to acknowledge an interrupt while the turn is still active, the worker retires the connection and returns HTTP 503. Codex RPCs have a single 30-second deadline covering the write and reply. The worker never automatically repeats an uncertain provider request. The termination message records the outcome. A one-shot worker that accepted a prompt adds a second line, `admitted=<turn_id>`, so the controller can recover the receipt if the HTTP response was lost.
 
 ## Transcript storage
 
-For standalone persistence, mount a writable volume and set `WORKER_HISTORY_PATH` to a file inside it, such as `/state/history.sqlite3`. Use one worker per database. The worker creates the current SQLite schema on first use. After an incompatible schema change, start with a fresh session volume. To resume the provider conversation, also preserve its files under `WORKER_STATE_DIR`.
-
-The worker saves prompts, interactive retry keys and approval responses immediately. The transcript stores a safe `failure` category for failed turns. Failed or interrupted turns retain streamed output in `partial_text` and omit provider errors from the answer. Large tool events send a `truncated` marker. If the provider fails to acknowledge an interrupt and the same turn is still active, the worker retires the connection and returns HTTP 503. The browser displays terminal notices and final responses. Event IDs may jump on restart so that stale clients reload their snapshots. It batches streamed text for up to 200 ms or 64 chunks. Snapshots, completion and shutdown flush pending text. See [restart behavior](../docs/ARCHITECTURE.md#what-survives-a-restart) for the lifetime of each kind of state.
+Managed workers wait for the coordinator to acknowledge each prompt and final outcome. Standalone workers keep messages and retry keys in memory until exit. In either mode, `WORKER_STATE_DIR` holds the workspace and native provider state used to resume the agent. See [restart behavior](../docs/ARCHITECTURE.md#what-survives-a-restart).

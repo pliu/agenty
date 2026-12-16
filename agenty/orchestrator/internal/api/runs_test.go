@@ -7,10 +7,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/controller"
+	"github.com/pliu/agenty/agenty/orchestrator/internal/history"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/runtime"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/testdb"
@@ -148,6 +150,9 @@ func TestQueuedRunSurvivesRestartAndLostAcknowledgment(t *testing.T) {
 	if get().Run.Address != "127.0.0.1:8080" {
 		t.Fatal("worker endpoint not persisted")
 	}
+	app.History = historyDatabase(t)
+	write := historyWriter(t, app, sess.ID)
+	var admitted int64
 	var attempts int
 	app.Worker.Transport.RegisterProtocol("http", roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		attempts++
@@ -158,10 +163,20 @@ func TestQueuedRunSurvivesRestartAndLostAcknowledgment(t *testing.T) {
 		if req.Header.Get("Idempotency-Key") != run.ID || req.Header.Get("Agenty-Worker-UID") != "pod-a" || input.Text != "private prompt" {
 			t.Fatal("dispatch changed across retries")
 		}
+		// A worker calls back while the controller holds the admission lock.
+		receipt := write(history.Write{RunID: run.ID, WorkerID: "pod-a", Key: run.ID, Attempt: strconv.Itoa(attempts), Prompt: input.Text}, 200)
 		if attempts == 1 {
+			if !receipt.Dispatch {
+				t.Fatal("first prompt was not dispatched")
+			}
+			admitted = receipt.TurnID
 			return nil, io.ErrUnexpectedEOF
 		}
-		return &http.Response{StatusCode: 202, Body: io.NopCloser(strings.NewReader(`{"turn_id":17}`))}, nil
+		if receipt.Dispatch || receipt.TurnID != admitted {
+			t.Fatal("retried prompt dispatched twice")
+		}
+		body, _ := json.Marshal(receipt)
+		return &http.Response{StatusCode: 202, Body: io.NopCloser(strings.NewReader(string(body)))}, nil
 	}))
 
 	if err := reconciler.Reconcile(ctx, get().ReconcileState); err == nil {
@@ -171,7 +186,7 @@ func TestQueuedRunSurvivesRestartAndLostAcknowledgment(t *testing.T) {
 		t.Fatal(err)
 	}
 	current := get()
-	if current.Run.Pending != "" || current.Run.TurnID != 17 || current.Run.Status != "running" {
+	if current.Run.Pending != "" || current.Run.TurnID != admitted || current.Run.Status != "running" {
 		t.Fatal("missing worker acknowledgment")
 	}
 	current.Run.Finish("completed")
@@ -188,7 +203,7 @@ func TestQueuedRunSurvivesRestartAndLostAcknowledgment(t *testing.T) {
 		t.Fatal(err)
 	}
 	runs, err := app.Sessions.Runs(ctx, sess.ID)
-	if err != nil || len(runs) != 2 || runs[1].TurnID != 17 || runs[1].FinishedAt == "" {
+	if err != nil || len(runs) != 2 || runs[1].TurnID != admitted || runs[1].FinishedAt == "" {
 		t.Fatalf("run history: %+v %v", runs, err)
 	}
 	deleting, err := app.Sessions.MarkDeleting(ctx, sess.ID)

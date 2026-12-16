@@ -123,12 +123,3 @@ func (a *App) rename(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonResponse(w, http.StatusOK, sess.Summary())
 }
-
-func (a *App) history(w http.ResponseWriter, r *http.Request) {
-	s, err := a.Sessions.RequestHistory(r.Context(), r.PathValue("id"))
-	if err != nil {
-		requestError(w, err)
-		return
-	}
-	jsonResponse(w, http.StatusAccepted, map[string]string{"until": s.Reader.Until})
-}

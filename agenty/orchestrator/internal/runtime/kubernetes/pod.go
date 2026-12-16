@@ -10,7 +10,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
-const readerLabel = "agenty.local/reader"
 const resourceKey = "agenty.local/creation-id"
 const runLabel = "agenty.local/run"
 const shardLabel = "agenty.local/shard"
@@ -35,7 +34,7 @@ func (a *Runtime) workerPod(sess runtime.WorkerSpec) (*core.Pod, error) {
 				FieldRef: &core.ObjectFieldSelector{FieldPath: "metadata.uid"},
 			}},
 			{Name: "WORKER_STATE_DIR", Value: "/state"},
-			{Name: "WORKER_HISTORY_PATH", Value: "/state/history.sqlite3"},
+			{Name: "WORKER_HISTORY_URL", Value: "http://" + a.config.CoordinatorService + "/internal/history/" + sess.ID},
 			{Name: "WORKER_ALLOW_UNAUTHENTICATED", Value: "true"},
 		},
 		VolumeMounts: []core.VolumeMount{{Name: "session-state", MountPath: "/state"}},
@@ -68,16 +67,6 @@ func (a *Runtime) workerPod(sess runtime.WorkerSpec) (*core.Pod, error) {
 	}
 
 	pod.Labels[runLabel] = sess.RunID
-	if sess.Reader {
-		pod.Labels[readerLabel] = "true"
-		pod.Spec.ActiveDeadlineSeconds = ptr(int64(90))
-		pod.Spec.Volumes[0].PersistentVolumeClaim.ReadOnly = true
-		c := &pod.Spec.Containers[0]
-		c.VolumeMounts[0].ReadOnly = true
-		c.Command = []string{"python", "-I", "-m", "agenty_worker.reader"}
-		c.Env = []core.EnvVar{{Name: "WORKER_RUN_ID", Value: sess.RunID}, {Name: "WORKER_POD_UID", ValueFrom: &core.EnvVarSource{FieldRef: &core.ObjectFieldSelector{FieldPath: "metadata.uid"}}}}
-		return pod, nil
-	}
 	if spec, ok := providers[sess.Provider]; ok && !a.config.Disabled[sess.Provider] {
 		spec.configure(a.config, pod)
 		return pod, nil

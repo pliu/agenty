@@ -30,7 +30,7 @@ const DefaultPoolSize = 10
 
 func Open(dsn string) (*Store, error) { return OpenWithLimit(dsn, DefaultPoolSize) }
 
-func OpenWithLimit(dsn string, limit int) (*Store, error) {
+func openPool(dsn string, limit int, ddl string) (*sql.DB, error) {
 	if limit < 1 {
 		return nil, errors.New("database connection limit must be positive")
 	}
@@ -43,10 +43,20 @@ func OpenWithLimit(dsn string, limit int) (*Store, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	// PostgreSQL runs the multi-statement schema in one implicit transaction.
-	if _, err := db.ExecContext(ctx, strings.ReplaceAll(schema, "@shard_count@", strconv.Itoa(session.ShardCount))); err != nil {
+	if _, err := db.ExecContext(ctx, ddl); err != nil {
 		db.Close()
 		return nil, err
 	}
+	return db, nil
+}
+
+func OpenWithLimit(dsn string, limit int) (*Store, error) {
+	db, err := openPool(dsn, limit, strings.ReplaceAll(schema, "@shard_count@", strconv.Itoa(session.ShardCount)))
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	// PostgreSQL NOTIFY channels span all schemas in a database.
 	var suffix string
 	if err := db.QueryRowContext(ctx, `SELECT CASE WHEN current_schema()='public' THEN '' ELSE '_'||current_schema()::regnamespace::oid::text END`).Scan(&suffix); err != nil {

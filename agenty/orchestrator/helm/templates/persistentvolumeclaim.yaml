@@ -1,14 +1,16 @@
-{{- $name := .Release.Name }}
-{{- if not .Values.storage.existingClaim }}
+{{- range $base, $db := dict .Release.Name .Values (printf "%s-history" .Release.Name) .Values.history }}
+{{- if not $db.storage.existingClaim }}
+---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   annotations:
     helm.sh/resource-policy: keep
-  name: {{ $name }}-state
+  name: {{ $base }}-state
 spec:
   accessModes: ["ReadWriteOnce"]
   resources:
     requests:
-      storage: {{ .Values.storage.size | quote }}
+      storage: {{ $db.storage.size | quote }}
+{{- end }}
 {{- end }}

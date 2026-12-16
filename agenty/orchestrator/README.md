@@ -27,9 +27,11 @@ The [Go API types](api/v1alpha1/agentprofile_types.go) define the profile schema
 
 [Helm installs CRDs on first install](https://helm.sh/docs/chart_best_practices/custom_resource_definitions/) and leaves them in place on uninstall. Make applies the schema before every release. For direct Helm upgrades, run `kubectl apply --server-side -f agenty/orchestrator/helm/crds` and wait for `kubectl wait --for=condition=Established crd/agentprofiles.agenty.local` first.
 
-**Uninstalling the release** retains the PostgreSQL claim, password Secret and worker session claims. Worker pods have an owner reference to the API Service, so uninstalling the release or replacing that Service removes those pods. Reinstall under the same name in the same namespace to recover the sessions. Interactive sessions whose target is still running may restart. Delete sessions before uninstalling to remove their workspaces. Destroying kind resets all in-cluster state.
+**Uninstalling the release** retains both PostgreSQL claims, their password Secrets and worker session claims. Worker pods have an owner reference to the API Service, so uninstalling the release or replacing that Service removes those pods. Reinstall under the same name in the same namespace to recover the sessions. Interactive sessions whose target is still running may restart. Delete sessions before uninstalling to remove their workspaces. Destroying kind resets all in-cluster state.
 
-The chart installs a single PostgreSQL 17 StatefulSet and generates its password once per release. PostgreSQL owns the state PVC. Coordinators use the internal Service and libpq environment variables. For local development set `DATABASE_URL` to a PostgreSQL URL. Startup creates the current schema on an empty database and reuses matching schemas on restart. Agenty does not migrate older PostgreSQL or worker SQLite schemas. Use fresh storage after incompatible changes. A kind reset deletes all in-cluster data.
+The chart installs two PostgreSQL 17 StatefulSets. Each has a Service, password Secret and dedicated PVC. Configure the control instance with `postgres` and `storage` and the history instance with `history.postgres` and `history.storage`. The default claims request 1 GiB and 5 GiB respectively. When reusing storage, pair each `storage.existingClaim` with its matching `postgres.existingSecret`.
+
+For local development set `DATABASE_URL` and `HISTORY_DATABASE_URL` to separate PostgreSQL URLs. Startup initializes empty databases and reuses compatible schemas.
 
 ## Session API
 
@@ -42,14 +44,13 @@ Use the [signed-in browser session](../docs/AUTH.md#login-flow) and send the con
 | `POST /api/sessions` | Create an interactive session with `provider`, optional `profile` (defaults to `interactive-developer`), `model` and `title`. Supply an `Idempotency-Key` to retry session creation. |
 | `GET /api/sessions` | List your visible sessions, titles, modes and statuses. |
 | `GET /api/sessions/events` | Subscribe to server-sent events. Each connection receives a `snapshot` and permitted `profiles` followed by `session` updates, `removed` IDs and new `profiles` lists when launch rules change. |
-| `POST /api/sessions/{id}/history` | Request read-only history when `history_available` is true. HTTP 202 returns the access deadline in `until`. Retry HTTP 503 after `Retry-After` while the previous reader shuts down. |
-| `GET /api/sessions/{id}/messages` | Fetch a worker snapshot. After a history request, retry HTTP 503 using `Retry-After` while the reader starts. |
+| `GET /api/sessions/{id}/messages` | Read saved messages for ready, stopped or failed sessions. Ready sessions include pending requests and a live event cursor. |
 | `GET /api/sessions/{id}/runs` | List run metadata and outcomes, newest first. |
 | `GET /api/sessions/{id}` | Get the session and its latest run. Wait for `ready` before sending interactive messages. |
 | `PATCH /api/sessions/{id}` | Update the session's title. |
 | `POST /api/sessions/{id}/start` | Restart an interactive session. |
 | `POST /api/sessions/{id}/stop` | Stop the worker and retain the PVC. The old `DELETE /api/sessions/{id}` stop alias now returns 405. Use the explicit stop or delete endpoint. |
-| `POST /api/sessions/{id}/delete` | Permanently delete the session and its PVC. |
+| `POST /api/sessions/{id}/delete` | Permanently delete the session, transcript and workspace PVC. |
 
 For live chat, prefix the [worker API](../worker/README.md#worker-api) paths `/messages`, `/events`, `/requests`, `/requests/{request}` and `/interrupt` with `/api/sessions/{id}`. For example, send decisions to `POST /api/sessions/{id}/requests/{request}`.
 

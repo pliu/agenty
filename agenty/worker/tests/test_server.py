@@ -14,14 +14,14 @@ from tests.worker_case import WorkerCase
 class ServerTests(WorkerCase):
     async def test_interrupt_timeout_retires_provider(self):
         self.worker.ready()
-        turn = self.worker.start_turn("task")
+        turn, _ = await self.worker.admit("task")
         self.worker.agent.interrupt = AsyncMock(side_effect=TimeoutError)
         self.worker.run = AsyncMock()
         async with TestClient(TestServer(create_app(self.worker, ""))) as client:
             response = await client.post("/interrupt", json={"run_id": "", "turn_id": turn})
             self.assertEqual(response.status, 503)
             self.assertEqual((await client.get("/healthz")).status, 503)
-            self.assertEqual(self.history.turn(turn)["status"], "failed")
+            self.assertEqual(self.history.turns[turn]["status"], "failed")
             self.assertTrue(self.worker.finished.is_set())
 
     def test_policy_contract(self):
@@ -50,7 +50,7 @@ class ServerTests(WorkerCase):
             ]:
                 if code == "turn_conflict":
                     self.worker.ready()
-                    self.worker.start_turn("first", "used")
+                    await self.worker.admit("first", "used")
                 response = await client.post("/messages", json={"text": "next"}, headers=headers)
                 self.assertEqual(response.status, 409)
                 self.assertEqual((await response.json())["code"], code)
@@ -131,9 +131,9 @@ class ServerTests(WorkerCase):
         worker = Worker("codex", None, self.history, run_id="new")
         worker.ready()
         worker.run = AsyncMock()
-        first = worker.start_turn("first")
-        worker.complete("completed", answer="ok")
-        second = worker.start_turn("second")
+        first, _ = await worker.admit("first")
+        await worker.complete("completed", answer="ok")
+        second, _ = await worker.admit("second")
         worker.agent.interrupt = AsyncMock(return_value=True)
         async with TestClient(TestServer(create_app(worker, ""))) as client:
             for run, turn, code in [("new", first, 409), ("old", second, 409), ("new", second, 202)]:
@@ -148,21 +148,21 @@ class ServerTests(WorkerCase):
         worker = Worker("codex", None, self.history)
         worker.ready()
         worker.run = AsyncMock()
-        turn = worker.start_turn("task")
-        worker.agent.notification("turn/started", {"turn": {"id": "remote"}})
+        turn, _ = await worker.admit("task")
+        await worker.agent.notification("turn/started", {"turn": {"id": "remote"}})
         worker.agent.rpc.call = AsyncMock(side_effect=[ProviderRefused("busy"), None])
         async with TestClient(TestServer(create_app(worker, ""))) as client:
             for status, state in [(409, "running"), (503, "failed")]:
                 response = await client.post("/interrupt", json={"run_id": "", "turn_id": turn})
                 self.assertEqual(response.status, status)
-                self.assertEqual(self.history.turn(turn)["status"], state)
+                self.assertEqual(self.history.turns[turn]["status"], state)
 
     async def test_claude_interrupt_connection_failure(self):
         from claude_agent_sdk import CLIConnectionError
 
         self.worker.ready()
         self.worker.run = AsyncMock()
-        turn = self.worker.start_turn("task")
+        turn, _ = await self.worker.admit("task")
         self.worker.agent.client = AsyncMock()
         self.worker.agent.client.interrupt.side_effect = CLIConnectionError("offline")
         async with TestClient(TestServer(create_app(self.worker, ""))) as client:
@@ -174,11 +174,11 @@ class ServerTests(WorkerCase):
         worker = self.worker
         worker.ready()
         worker.run = AsyncMock()
-        turn = worker.start_turn("task")
+        turn, _ = await worker.admit("task")
 
         async def interrupt():
-            worker.complete("completed")
-            worker.start_turn("new")
+            await worker.complete("completed")
+            await worker.admit("new")
             raise ConnectionError
 
         worker.agent.interrupt = interrupt

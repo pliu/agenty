@@ -9,6 +9,7 @@ from aiohttp import web
 
 from .events import CursorExpired
 from .inputs import UnknownRequest
+from .history import HistoryUnavailable
 from .worker import AgentRejected, TurnConflict, WorkerUnavailable
 
 
@@ -99,6 +100,8 @@ def create_app(worker, token, *, pod_uid=None):
             raise web.HTTPBadRequest(text="Expected nonempty text")
         try:
             turn_id = await worker.submit(text, key, expected_run=request.headers.get("Agenty-Run-ID"))
+        except HistoryUnavailable:
+            raise web.HTTPServiceUnavailable(text="Conversation history unavailable")
         except TurnConflict as error:
             headers = {"Retry-After": "1"} if isinstance(error, WorkerUnavailable) else None
             return web.json_response({"code": error.code, "message": str(error)}, status=409, headers=headers)
@@ -116,6 +119,8 @@ def create_app(worker, token, *, pod_uid=None):
             interrupted = await worker.interrupt(target.get("run_id", ""), target.get("turn_id"))
         except WorkerUnavailable as error:
             raise web.HTTPServiceUnavailable(text=str(error)) from error
+        except HistoryUnavailable:
+            raise web.HTTPServiceUnavailable(text="Conversation history unavailable")
         except TurnConflict as error:
             raise web.HTTPConflict(text=str(error)) from error
         if not interrupted:

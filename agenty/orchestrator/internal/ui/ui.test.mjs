@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { create, submit, action } from "./api.js";
 import { state, currentSession, updateSessions, sessionCost, terminalNotice, firstTitle, failures, questionAnswers } from "./state.js";
 import { submissions, submissionFor, retryKey, setAccount } from "./submissions.js";
-import { listen, stoppedHistory } from "./streams.js";
+import { listen } from "./streams.js";
 
 test("the UI sends the selected profile without permission overrides", async t => {
   t.mock.method(globalThis, "fetch", async (path, options) => {
@@ -311,23 +311,7 @@ test("worker stream failures report a reconnect or redirect to sign in", async t
   assert.deepEqual(redirects, ["/agenty/"]);
 });
 
-test("stopped history renews an expired reader at most once", async t => {
-  t.mock.method(globalThis, "setTimeout", callback => queueMicrotask(callback));
-  for (const status of [200, 409]) {
-    const codes = [202, 503, 409, 202, status];
-    const paths = [];
-    t.mock.method(globalThis, "fetch", async path => {
-      paths.push(path.split("/").pop());
-      return Response.json({}, { status: codes.shift() });
-    });
-    const result = stoppedHistory("s", new AbortController().signal);
-    if (status === 200) await result;
-    else await assert.rejects(result, {status: 409});
-    assert.deepEqual(paths, ["history", "messages", "messages", "history", "messages"]);
-  }
-});
-
-test("failed sessions can be stopped to access preserved history", async t => {
+test("failed and stopped sessions can display history", async t => {
   const elements = {};
   const previous = { selected: state.selected, sessions: state.sessions };
   globalThis.window = {};
@@ -344,8 +328,8 @@ test("failed sessions can be stopped to access preserved history", async t => {
   state.sessions = [{id: "failed", state: "failed", provider: "codex"}];
   updateControls();
   assert.equal(elements.stop.hidden, false);
-  assert.equal(elements.history.hidden, true);
-  Object.assign(state.sessions[0], {state: "stopped", history_available: true});
+  assert.equal(elements.history.hidden, false);
+  Object.assign(state.sessions[0], {state: "stopped"});
   updateControls();
   assert.equal(elements.stop.hidden, true);
   assert.equal(elements.history.hidden, false);

@@ -44,17 +44,15 @@ func (s *Store) write(ctx context.Context, next session.ReconcileState, title st
 			return false, err
 		}
 	}
-	// The revision owns lifecycle and reader fields. Titles and accounting
+	// The revision owns lifecycle fields. Titles and accounting
 	// advance independently. Only fill an empty title.
 	result, err := tx.ExecContext(ctx, `UPDATE sessions SET
         state=$1, desired_state=$2, reason=$3, claim_uid=$4, run_id=$5,
         restart_count=$6, startup_failures=$7, recovery_started=$8,
-        reader_id=$9, reader_uid=$10, reader_address=$11, reader_until=$12,
-        title=CASE WHEN title='' THEN $13 ELSE title END,
-        revision=revision+1 WHERE id=$14 AND revision=$15`,
+        title=CASE WHEN title='' THEN $9 ELSE title END,
+        revision=revision+1 WHERE id=$10 AND revision=$11`,
 		next.State, next.DesiredState, next.Reason, next.VolumeID, next.Run.ID,
 		next.RestartCount, next.StartupFailures, next.RecoveryStarted,
-		next.Reader.ID, next.Reader.WorkerID, next.Reader.Address, next.Reader.Until,
 		title, next.ID, next.Revision)
 	if err != nil {
 		return false, err

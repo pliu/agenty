@@ -3,6 +3,7 @@
 import asyncio
 from collections import deque
 import json
+from uuid import uuid4
 
 
 class CursorExpired(Exception):
@@ -10,28 +11,44 @@ class CursorExpired(Exception):
 
 
 class EventStream:
-    def __init__(self, history):
-        self.history = history
+    def __init__(self):
+        self.epoch = uuid4().hex
+        self.sequence = 0
         self.events = deque()
         self.event_bytes = 0
         self.subscribers = set()
 
-    def publish(self, kind, data, *, request_key=None):
-        event_id = self.history.event_id + 1
-        frame = f"id: {event_id}\nevent: {kind}\ndata: {json.dumps(data)}\n\n".encode()
+    @property
+    def cursor(self):
+        return f"{self.epoch}:{self.sequence}"
+
+    def publish(self, kind, data):
+        event_id = self.sequence + 1
+
+        def encode(event, payload):
+            return f"id: {self.epoch}:{event_id}\nevent: {event}\ndata: {json.dumps(payload)}\n\n".encode()
+
+        frame = encode(kind, data)
         if len(frame) > 256 * 1024:
+            if kind == "text.delta":
+                # Snapshots omit progress. Even a JSON-escaped surrogate pair
+                # (12 bytes per character) fits within the frame limit this way.
+                text = data["text"]
+                size = 16 * 1024
+                for start in range(0, len(text), size):
+                    self.publish(kind, {**data, "text": text[start:start + size]})
+                return
             if kind == "turn.completed":
                 status = {key: data[key] for key in ("status", "turn_id", "failure") if key in data}
-                frame = f"id: {event_id}\nevent: {kind}\ndata: {json.dumps(status)}\n\n".encode()
+                frame = encode(kind, status)
             elif kind == "tool":
-                frame = f"id: {event_id}\nevent: tool\ndata: {{\"truncated\":true}}\n\n".encode()
-            elif kind in {"turn.started", "input.requested", "text.delta"}:
+                frame = encode(kind, {"truncated": True})
+            elif kind in {"turn.started", "input.requested"}:
                 # The snapshot retains the full prompt or approval details.
-                frame = f"id: {event_id}\nevent: snapshot.required\ndata: {{}}\n\n".encode()
+                frame = encode("snapshot.required", {})
             else:
-                frame = (f"id: {event_id}\nevent: agent.error\n"
-                         'data: {"message":"Agent event exceeded the stream size limit"}\n\n').encode()
-        self.history.record(event_id, kind, data, request_key=request_key)
+                frame = encode("agent.error", {"message": "Agent event exceeded the stream size limit"})
+        self.sequence = event_id
         self.events.append((event_id, frame))
         self.event_bytes += len(frame)
         while len(self.events) > 512 or self.event_bytes > 1024 * 1024:
@@ -44,9 +61,14 @@ class EventStream:
                 queue.put_nowait(frame)
 
     def subscribe(self, after=None):
-        oldest = self.events[0][0] if self.events else self.history.event_id + 1
-        cursor = oldest - 1 if after is None else int(after)
-        if cursor < oldest - 1 or cursor > self.history.event_id:
+        oldest = self.events[0][0] if self.events else self.sequence + 1
+        cursor = oldest - 1
+        if after is not None:
+            epoch, _, position = str(after).partition(":")
+            if epoch != self.epoch:
+                raise CursorExpired
+            cursor = int(position)
+        if cursor < oldest - 1 or cursor > self.sequence:
             raise CursorExpired
         # Capture replay and register the subscriber without yielding.
         replay = [frame for event_id, frame in self.events if event_id > cursor]

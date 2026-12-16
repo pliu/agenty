@@ -1,4 +1,6 @@
-{{- $name := printf "%s-postgres" .Release.Name }}
+{{- range $base, $db := dict .Release.Name .Values (printf "%s-history" .Release.Name) .Values.history }}
+{{- $name := printf "%s-postgres" $base }}
+---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -24,8 +26,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: postgres
-          image: {{ .Values.postgres.image | quote }}
-          args: ["postgres", "-c", "max_connections={{ .Values.postgres.maxConnections | int }}"]
+          image: {{ $db.postgres.image | quote }}
+          args: ["postgres", "-c", "max_connections={{ $db.postgres.maxConnections | int }}"]
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
@@ -38,7 +40,7 @@ spec:
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "agenty-coordinator.postgresSecret" . }}
+                  name: {{ include "agenty-coordinator.postgresSecret" (dict "config" $db "name" $base) }}
                   key: password
             - name: PGDATA
               value: /var/lib/postgresql/data/pgdata
@@ -55,4 +57,5 @@ spec:
       volumes:
         - name: state
           persistentVolumeClaim:
-            claimName: {{ .Values.storage.existingClaim | default (printf "%s-state" .Release.Name) }}
+            claimName: {{ $db.storage.existingClaim | default (printf "%s-state" $base) }}
+{{- end }}

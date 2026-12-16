@@ -87,18 +87,6 @@ func TestProviderCredentialsAreIsolated(t *testing.T) {
 	}
 }
 
-func TestHistoryPodHasNoAgentOrCredentials(t *testing.T) {
-	s := session.ReconcileState{ID: "s", Provider: "claude", Run: session.Run{ID: "view"}, Reader: session.Reader{ID: "view"}}
-	pod, err := (&Runtime{}).workerPod(testSpec(s))
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := pod.Spec.Containers[0]
-	if !c.VolumeMounts[0].ReadOnly || !pod.Spec.Volumes[0].PersistentVolumeClaim.ReadOnly || len(pod.Spec.Volumes) != 1 || len(pod.Spec.InitContainers) != 0 || len(c.Env) != 2 || *pod.Spec.AutomountServiceAccountToken || *pod.Spec.ActiveDeadlineSeconds != 90 || c.Command[3] != "agenty_worker.reader" {
-		t.Fatal(pod.Spec)
-	}
-}
-
 func TestCatalogMatchesRuntime(t *testing.T) {
 	t.Setenv("POD_NAMESPACE", "test")
 	t.Setenv("CLAUDE_SECRET_NAME", "secret")

@@ -1,7 +1,6 @@
 import asyncio
 import json
 from pathlib import Path
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -10,17 +9,14 @@ from aiohttp.test_utils import TestServer
 from claude_agent_sdk import AssistantMessage, ResultMessage, ToolResultBlock, ToolUseBlock
 
 from agenty_worker.agents import PROVIDERS
-from agenty_worker.history import History
+from agenty_worker.history import MemoryHistory
 from agenty_worker.metrics import Reporter
 from agenty_worker.worker import Worker
 
 
 class MetricsTests(unittest.IsolatedAsyncioTestCase):
     def worker(self, provider="codex", **kwargs):
-        state = TemporaryDirectory()
-        self.addCleanup(state.cleanup)
-        history = History(Path(state.name) / "test.db")
-        self.addCleanup(history.close)
+        history = MemoryHistory()
         worker = Worker(provider, kwargs.pop("model", None), history, **kwargs)
         worker.ready()
         return worker
@@ -33,16 +29,16 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sorted(set(_TOOLS.values()) | {"other"}), contract["tools"])
         self.assertEqual(sorted(set(ERRORS) | {"other"}), contract["errors"])
         worker = self.worker(model="gpt-6.2-sol")
-        worker.start_turn("private")
+        await worker.admit("private")
         agent = worker.agent
-        agent.notification("turn/started", {"turn": {"id": "t"}})
+        await agent.notification("turn/started", {"turn": {"id": "t"}})
         counts = {"inputTokens": 11, "cachedInputTokens": 2, "cacheWriteInputTokens": 1,
                   "outputTokens": 4, "reasoningOutputTokens": 1}
-        agent.notification("thread/tokenUsage/updated", {
+        await agent.notification("thread/tokenUsage/updated", {
             "turnId": "t", "tokenUsage": {"total": counts, "last": counts}})
         worker.metrics.tool_start("tool", "commandExecution")
         worker.metrics.tool_end("tool", "completed")
-        agent.notification("error", {"error": {"codexErrorInfo": "rateLimitExceeded"}})
+        await agent.notification("error", {"error": {"codexErrorInfo": "rateLimitExceeded"}})
         for outcome in contract["outcomes"]:
             reports = []
             worker.reporter.submit = reports.append
@@ -51,7 +47,7 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(report, dict(contract["report"], outcome=outcome))
     async def test_parallel_approvals_report_tool_outcome_without_content(self):
         worker = self.worker()
-        worker.start_turn("private")
+        await worker.admit("private")
         worker.metrics.tool_start("id", "Bash")
         tasks = [asyncio.create_task(worker.ask("approval", {})) for _ in range(2)]
         await asyncio.sleep(0)
@@ -62,7 +58,7 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         worker.metrics.tool_end("id", "completed")
         reports = []
         worker.reporter.submit = reports.append
-        worker.complete("completed", answer="secret")
+        await worker.complete("completed", answer="secret")
         report, = reports
         self.assertEqual(report["tools"], [{"tool": "shell", "outcome": "completed"}])
         self.assertNotIn("secret", json.dumps(report))
@@ -71,40 +67,40 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         worker = self.worker(model="gpt-test")
         agent = worker.agent
         agent.thread_id = "thread"
-        worker.start_turn("hello")
-        agent.notification("turn/started", {"turn": {"id": "a"}})
-        def usage(total, last):
-            agent.notification("thread/tokenUsage/updated", {
+        await worker.admit("hello")
+        await agent.notification("turn/started", {"turn": {"id": "a"}})
+        async def usage(total, last):
+            await agent.notification("thread/tokenUsage/updated", {
                 "turnId": agent.turn_id, "tokenUsage": {"total": total, "last": last},
             })
         for _ in range(2):
-            usage({"inputTokens": 1050, "cachedInputTokens": 12, "outputTokens": 20, "reasoningOutputTokens": 8},
+            await usage({"inputTokens": 1050, "cachedInputTokens": 12, "outputTokens": 20, "reasoningOutputTokens": 8},
                   {"inputTokens": 50, "cachedInputTokens": 12, "outputTokens": 20, "reasoningOutputTokens": 8})
-        agent.notification("model/rerouted", {"turnId": "a", "toModel": "gpt-next"})
-        usage({"inputTokens": 1070, "cachedInputTokens": 12, "outputTokens": 23, "reasoningOutputTokens": 8}, {})
-        agent.notification("item/started", {"item": {"id": "x", "type": "commandExecution"}})
-        agent.notification("item/completed", {"item": {"id": "x", "type": "commandExecution", "exitCode": 1}})
-        agent.notification("error", {"error": {"codexErrorInfo": "rateLimitExceeded"}})
-        agent.notification("turn/completed", {"turn": {"id": "a", "status": "completed"}})
+        await agent.notification("model/rerouted", {"turnId": "a", "toModel": "gpt-next"})
+        await usage({"inputTokens": 1070, "cachedInputTokens": 12, "outputTokens": 23, "reasoningOutputTokens": 8}, {})
+        await agent.notification("item/started", {"item": {"id": "x", "type": "commandExecution"}})
+        await agent.notification("item/completed", {"item": {"id": "x", "type": "commandExecution", "exitCode": 1}})
+        await agent.notification("error", {"error": {"codexErrorInfo": "rateLimitExceeded"}})
+        await agent.notification("turn/completed", {"turn": {"id": "a", "status": "completed"}})
         self.assertEqual(worker.metrics.tokens, {
             "gpt-test": {"input": 38, "cache_read": 12, "output": 12, "reasoning": 8},
             "gpt-next": {"input": 20, "output": 3},
         })
         self.assertEqual(worker.metrics.tools[0]["outcome"], "failed")
         self.assertEqual(worker.metrics.errors, {"rate_limit"})
-        worker.start_turn("next")
-        agent.notification("turn/started", {"turn": {"id": "b"}})
-        usage({"inputTokens": 1073, "cachedInputTokens": 12, "outputTokens": 23, "reasoningOutputTokens": 8}, {})
+        await worker.admit("next")
+        await agent.notification("turn/started", {"turn": {"id": "b"}})
+        await usage({"inputTokens": 1073, "cachedInputTokens": 12, "outputTokens": 23, "reasoningOutputTokens": 8}, {})
         self.assertEqual(worker.metrics.tokens, {"gpt-test": {"input": 3}})
 
     async def test_codex_missing_usage_and_explicit_zero(self):
         for last, expected in [({}, {}), ({"inputTokens": 0, "outputTokens": 0},
                                           {"gpt-test": {"input": 0, "output": 0}})]:
             worker = self.worker(model="gpt-test")
-            worker.start_turn("task")
+            await worker.admit("task")
             agent = worker.agent
-            agent.notification("turn/started", {"turn": {"id": "t"}})
-            agent.notification("thread/tokenUsage/updated", {
+            await agent.notification("turn/started", {"turn": {"id": "t"}})
+            await agent.notification("thread/tokenUsage/updated", {
                 "turnId": "t", "tokenUsage": {"total": last, "last": last},
             })
             self.assertEqual(worker.metrics.report(1, "completed")["tokens"], expected)
@@ -114,7 +110,7 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         reports = []
         async def messages():
             for i in range(2):
-                worker.start_turn("private")
+                await worker.admit("private")
                 for key in ("a", "b"):
                     yield AssistantMessage(model="claude-test", message_id="same",
                                            usage={"input_tokens": 3, "output_tokens": 10},
@@ -149,8 +145,8 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         async with TestServer(app) as server:
             worker = self.worker(one_shot=True, run_id="run")
             worker.reporter = Reporter(str(server.make_url("/reports")), "run", "pod")
-            turn = worker.start_turn("private prompt")
-            worker.complete("completed", answer="private reply")
+            turn, _ = await worker.admit("private prompt")
+            await worker.complete("completed", answer="private reply")
             self.assertTrue(worker.finished.is_set())
             await worker.reporter.close()
         self.assertEqual(len(requests), 2)
@@ -188,19 +184,6 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         reporter.task.cancel()
         await asyncio.gather(reporter.task, return_exceptions=True)
 
-    async def test_recovered_turn_flags_gap_on_restart(self):
-        with TemporaryDirectory() as root:
-            path = Path(root) / "history.db"
-            worker = Worker("codex", None, History(path))
-            worker.start_turn("unfinished")
-            worker.history.close()
-            recovered = Worker("codex", None, History(path))
-            self.assertTrue(recovered.reporter.delivery_gap)
-            recovered.history.close()
-            clean = Worker("codex", None, History(path))
-            self.assertFalse(clean.reporter.delivery_gap)
-            clean.history.close()
-
     async def test_codex_malformed_observations_preserve_baseline(self):
         from agenty_worker.agents.usage import CodexUsage
         from agenty_worker.metrics import TurnMetrics
@@ -221,20 +204,20 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         reports = []
         worker.reporter.url = "mock"
         worker.reporter.submit = reports.append
-        worker.start_turn("hi")
+        await worker.admit("hi")
         notify = worker.agent.notification
-        notify("turn/started", {"turn": {"id": "first"}})
-        notify("turn/completed", {"turn": {"id": "first", "status": "completed"}})
+        await notify("turn/started", {"turn": {"id": "first"}})
+        await notify("turn/completed", {"turn": {"id": "first", "status": "completed"}})
         self.assertEqual(worker.state, "ready")
         counts = {"inputTokens": 10, "outputTokens": 2}
         late = {"turnId": "first", "tokenUsage": {"total": counts, "last": counts}}
-        notify("thread/tokenUsage/updated", late)
-        worker.start_turn("second")
+        await notify("thread/tokenUsage/updated", late)
+        await worker.admit("second")
         self.assertEqual(len(reports), 1)
-        notify("thread/tokenUsage/updated", late)
+        await notify("thread/tokenUsage/updated", late)
         self.assertEqual(worker.metrics.tokens, {})
-        notify("turn/started", {"turn": {"id": "second"}})
-        notify("thread/tokenUsage/updated", late)
+        await notify("turn/started", {"turn": {"id": "second"}})
+        await notify("thread/tokenUsage/updated", late)
         worker.reports.flush()
         self.assertEqual(len(reports), 1)
         self.assertEqual(reports[0]["tokens"], {"gpt-test": {"input": 10, "output": 2}})
@@ -259,21 +242,21 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         worker.reporter.submit = reports.append
         notify = worker.agent.notification
 
-        def usage(turn, total, last):
-            notify("thread/tokenUsage/updated", {"turnId": turn, "tokenUsage": {
+        async def usage(turn, total, last):
+            await notify("thread/tokenUsage/updated", {"turnId": turn, "tokenUsage": {
                 "total": {"inputTokens": total}, "last": {"inputTokens": last},
             }})
 
-        worker.start_turn("first")
-        notify("turn/started", {"turn": {"id": "a"}})
-        usage("a", 100, 100)
-        notify("turn/completed", {"turn": {"id": "a", "status": "completed"}})
-        worker.start_turn("second")
-        notify("turn/started", {"turn": {"id": "b"}})
-        notify("model/rerouted", {"turnId": "b", "toModel": "astra"})
-        usage("a", 120, 20)
-        usage("b", 130, 10)
-        notify("turn/completed", {"turn": {"id": "b", "status": "completed"}})
+        await worker.admit("first")
+        await notify("turn/started", {"turn": {"id": "a"}})
+        await usage("a", 100, 100)
+        await notify("turn/completed", {"turn": {"id": "a", "status": "completed"}})
+        await worker.admit("second")
+        await notify("turn/started", {"turn": {"id": "b"}})
+        await notify("model/rerouted", {"turnId": "b", "toModel": "astra"})
+        await usage("a", 120, 20)
+        await usage("b", 130, 10)
+        await notify("turn/completed", {"turn": {"id": "b", "status": "completed"}})
         worker.reports.flush()
         self.assertTrue(reports[1]["usage_partial"])
         self.assertEqual([r["tokens"] for r in reports], [{"sol": {"input": 100}}, {"astra": {"input": 10}}])
@@ -283,20 +266,20 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         reports = []
         worker.reporter.submit = reports.append
         notify = worker.agent.notification
-        worker.start_turn("first")
-        notify("turn/started", {"turn": {"id": "a"}})
-        notify("thread/tokenUsage/updated", {"turnId": "a", "tokenUsage": {
+        await worker.admit("first")
+        await notify("turn/started", {"turn": {"id": "a"}})
+        await notify("thread/tokenUsage/updated", {"turnId": "a", "tokenUsage": {
             "total": {"inputTokens": 100}, "last": {"inputTokens": 100}}})
-        notify("turn/completed", {"turn": {"id": "a", "status": "completed"}})
+        await notify("turn/completed", {"turn": {"id": "a", "status": "completed"}})
         await asyncio.sleep(0.3)
         self.assertEqual(len(reports), 1)
-        notify("thread/tokenUsage/updated", {"turnId": "a", "tokenUsage": {
+        await notify("thread/tokenUsage/updated", {"turnId": "a", "tokenUsage": {
             "total": {"inputTokens": 120}, "last": {"inputTokens": 20}}})
-        worker.start_turn("second")
-        notify("turn/started", {"turn": {"id": "b"}})
-        notify("thread/tokenUsage/updated", {"turnId": "b", "tokenUsage": {
+        await worker.admit("second")
+        await notify("turn/started", {"turn": {"id": "b"}})
+        await notify("thread/tokenUsage/updated", {"turnId": "b", "tokenUsage": {
             "total": {"inputTokens": 130}, "last": {"inputTokens": 10}}})
-        notify("turn/completed", {"turn": {"id": "b", "status": "completed"}})
+        await notify("turn/completed", {"turn": {"id": "b", "status": "completed"}})
         worker.reports.flush()
         self.assertTrue(reports[1]["usage_partial"])
         self.assertEqual(reports[0]["tokens"], {"sol": {"input": 100}})

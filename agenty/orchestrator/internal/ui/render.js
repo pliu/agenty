@@ -35,7 +35,7 @@ export function updateControls() {
   element("status").textContent = session
     ? [session.profile, provider, session.model, "Interactive", policy, session.state, sessionCost(session), session.reason].filter(Boolean).join(" · ")
     : "";
-  element("history").hidden = !session?.history_available;
+  element("history").hidden = !restartable;
   element("start").hidden = !restartable;
   element("stop").hidden = !session || ["stopping", "stopped", "deleting"].includes(session.state);
   element("delete").hidden = !session || session.state === "deleting";

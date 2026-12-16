@@ -62,7 +62,6 @@ class Inputs:
             raise UnknownRequest("No pending request with that ID")
         item, future = pending
         response = validate_answer(item, body)
-        # Persist the answer before releasing the provider.
         self._emit("input.resolved", {
             "id": request_id, "turn_id": item["turn_id"], "status": "answered", "response": response,
         })

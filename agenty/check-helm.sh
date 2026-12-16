@@ -23,9 +23,16 @@ set -- fixture agenty/orchestrator/helm --include-crds \
     --set-string auth.issuer=https://login.example.org \
     --set-string auth.existingSecret=agenty-oidc \
     --set-string profiles.second.displayName=Second
-rendered=$(helm template "$@" --set-string 'profiles.second.allowedGroups[0]=team-a')
+rendered=$(helm template "$@" \
+    --set-string history.storage.existingClaim=history-data \
+    --set-string history.postgres.existingSecret=history-auth \
+    --set-string 'profiles.second.allowedGroups[0]=team-a')
 test "$(printf '%s\n' "$rendered" | grep -c '^kind: AgentProfile$')" -eq 2
 printf '%s\n' "$rendered" | grep -q '^kind: CustomResourceDefinition$'
+test "$(printf '%s\n' "$rendered" | grep -c '^kind: StatefulSet$')" -eq 2
+for field in 'claimName: fixture-state' 'claimName: history-data' 'name: history-auth' 'value: fixture-history-postgres'; do
+    printf '%s\n' "$rendered" | grep -qF "$field"
+done
 if helm template "$@" >/dev/null 2>&1; then
     echo "Expected Helm to reject a profile without allowedGroups" >&2
     exit 1
