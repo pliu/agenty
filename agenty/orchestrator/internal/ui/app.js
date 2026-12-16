@@ -1,14 +1,15 @@
 import * as api from "./api.js";
 import { setAccount } from "./submissions.js";
 import { conversation, watchSessions } from "./streams.js";
-import { state, currentSession, providerName, firstTitle, updateSessions } from "./state.js";
+import { state, currentSession, providerName, updateSessions } from "./state.js";
 import {
-  clearTranscript, element, renderMessage, renderProviders, renderRequest,
+  clearTranscript, element, renderMessage, renderProfiles, renderProviders, renderRequest,
   renderSessions, renderTranscript, showError, updateControls,
 } from "./render.js";
 
 const stream = conversation({
   onSnapshot(snapshot) {
+    showError("", "history");
     clearTranscript();
     state.turn = snapshot.messages.find(item => item.status === "running")?.turn_id ?? null;
     renderTranscript(snapshot.messages);
@@ -17,18 +18,25 @@ const stream = conversation({
   onEvent: acceptEvent,
   onClose() {
     state.turn = null;
-    if (element("error").textContent === "Connecting to worker…") showError();
+    showError("", "stream");
+    showError("", "history");
     element("requests").replaceChildren();
   },
   onConnection(online) {
     state.connected = online;
-    if (online && element("error").textContent === "Connecting to worker…") showError();
+    if (online) showError("", "stream");
     updateControls();
   },
   onError(error, live) {
-    showError(live ? "Connecting to worker…" : "Could not load history. " + error.message);
+    if (live) showError("Connecting to worker…", "stream");
+    else showError("Could not load history. " + error.message, "history");
   },
 });
+
+element("retry-history").onclick = () => {
+  stream.close();
+  syncSelection();
+};
 
 function syncSelection() {
   renderSessions();
@@ -97,17 +105,20 @@ function acceptEvent(event, data) {
 
 element("create").onsubmit = async event => {
   event.preventDefault();
-  const button = element("create").querySelector("button");
-  button.disabled = true;
+  if (event.currentTarget.querySelector("button").disabled) return;
+  state.creating = true;
+  updateControls();
   try {
     const session = await api.create({
       profile: element("profile").value, provider: element("provider").value, model: element("model").value,
     }, chooseNew);
+    if (!state.sessions.some(item => item.id === session.id)) updateSessions("session", session);
     location.hash = session.id;
   } catch (error) {
     showError(error.message);
   } finally {
-    button.disabled = false;
+    state.creating = false;
+    updateControls();
   }
 };
 
@@ -132,14 +143,6 @@ element("compose").onsubmit = async event => {
       prompt.value = "";
       showError();
     }
-    if (!session.title) {
-      const title = firstTitle(text);
-      try {
-        await api.rename(id, title, true);
-      } catch {
-        if (state.selected === id) showError("Message sent. Could not save the session title.");
-      }
-    }
   } catch (error) {
     if (state.selected === id) showError(error.message);
   } finally {
@@ -155,8 +158,9 @@ element("rename").onclick = async () => {
   if (!title) return;
   try {
     await api.rename(session.id, title);
+    if (state.selected === session.id) showError();
   } catch (error) {
-    showError(error.message);
+    if (state.selected === session.id) showError(error.message);
   }
 };
 
@@ -211,16 +215,6 @@ async function signIn() {
   }
   window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
   window.addEventListener("focus", checkAccount);
-  const emptyMessage = element("empty").textContent;
-  function renderProfiles(profiles) {
-    const picker = element("profile");
-    const selected = picker.value;
-    picker.replaceChildren(...profiles.map(p => new Option(p.name, p.id)));
-    if (profiles.some(p => p.id === selected)) picker.value = selected;
-    element("create").hidden = !profiles.length;
-    element("empty").textContent = profiles.length ? emptyMessage
-      : "Your account has no agent profiles. Contact your administrator.";
-  }
   renderProfiles(user.profiles);
   window.addEventListener("hashchange", selectSession);
   selectSession();
@@ -239,10 +233,10 @@ async function loadProviders(delay = 1000) {
   try {
     const providers = await api.providers();
     state.providers = new Map(providers.map(({ id, name }) => [id, name]));
-    if (element("error").textContent.startsWith("Unable to load providers.")) showError();
+    showError("", "providers");
     renderProviders();
   } catch (error) {
-    showError("Unable to load providers. " + error.message);
+    showError("Unable to load providers. " + error.message, "providers");
     setTimeout(() => loadProviders(Math.min(15000, delay * 2)), delay);
   }
 }

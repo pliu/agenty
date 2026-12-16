@@ -33,7 +33,7 @@ Choose **Sign in** and use a [local account](../kind/README.md#shared-login-with
 
 Use **Stop session** to release the worker and **Start** to resume. Signing out leaves the worker running.
 
-The sidebar uses the first prompt as a title until you rename the session. The [cost estimate](docs/METRICS.md#session-cost) remains available while the worker is stopped. Select a stopped or failed session to read saved messages. The worker stays off until you choose **Start**. **Delete** permanently removes the session, workspace and history.
+The coordinator uses the first saved prompt as the default title. You can rename the session at any time. The [cost estimate](docs/METRICS.md#session-cost) remains available while the worker is stopped. Select a stopped or failed session to read saved messages. If the read fails, choose **Retry loading history**. The worker stays off until you choose **Start**. **Delete** permanently removes the session, workspace and history.
 
 ## Documentation
 

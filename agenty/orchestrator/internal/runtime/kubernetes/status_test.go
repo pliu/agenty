@@ -53,7 +53,7 @@ func TestInteractiveWorkerExitObservations(t *testing.T) {
 				informer: cache.NewSharedIndexInformer(&cache.ListWatch{}, &core.Pod{}, 0, cache.Indexers{}),
 			}
 			r := controller.Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(testdb.Controller(db)), Runtime: workers}
-			if err := r.Reconcile(ctx, s.ReconcileState); err != nil {
+			if _, err := r.Step(ctx, s.ReconcileState, false); err != nil {
 				t.Fatal(err)
 			}
 			current, err := service.Get(ctx, s.ID)

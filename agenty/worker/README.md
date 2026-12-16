@@ -45,15 +45,14 @@ Keep this endpoint internal. Workers require `WORKER_TOKEN` unless `WORKER_ALLOW
 | Method and path | Purpose |
 | --- | --- |
 | `GET /healthz` | Returns `200` once the agent process is ready, or `503` otherwise |
-| `GET /session` | Returns the selected provider and current state |
 | `GET /events` | Server-sent events. Open with `?after=<cursor>` and reconnect with `Last-Event-ID` |
 | `GET /messages` | Returns the live checkpoint with `requests`, `last_admitted`, `turn_id` and `through_event_id`. |
-| `POST /messages` | Starts a turn with `{"text":"..."}` and returns its `turn_id`. Returns `409` while a turn is active and `413` for JSON bodies over 1 MiB |
+| `POST /messages` | Send `{"text":"..."}`. An accepted message returns `202` and a positive integer `turn_id`. Blank text or an embedded NUL returns `400`. A new prompt during an active turn returns `409`. JSON bodies over 1 MiB return `413`. |
 | `GET /requests` | Lists pending approvals and questions |
 | `POST /requests/{id}` | Replies with `{"allow":true}` or `{"answers":{"<question id>":["<answer>"]}}` |
 | `POST /interrupt` | Send `{"run_id":"…","turn_id":7}` for the visible turn. A stale target or explicit provider refusal returns 409. |
 
-Set a unique `Idempotency-Key` of up to 128 bytes per interactive turn. Retrying the same key and text returns the original receipt, including after restart. The optional `Agenty-Run-ID` header prevents new work from reaching a replacement run.
+Set a unique `Idempotency-Key` of up to 128 bytes per interactive turn. Retry the same key and text to recover a receipt. A running receipt requires the worker to have accepted that turn. A replacement reports an unfinished turn from the previous run as interrupted. The optional `Agenty-Run-ID` header prevents new work from reaching a replacement run.
 
 `POST /messages` returns a JSON `code` and `message` for HTTP 409 responses. The [shared contract](../contracts/worker.json) lists these codes.
 
@@ -65,7 +64,7 @@ Set a unique `Idempotency-Key` of up to 128 bytes per interactive turn. Retrying
 | `turn_conflict` | The key was reused for different text or a one-shot run already has a turn. |
 | `turn_ended` | A previous turn failed, was interrupted or was cancelled. Check `turn_id`, `status` and history before submitting a new turn. |
 
-A one-shot worker waits up to 90 seconds for its first prompt. The coordinator reports a delivery failure if the worker exits idle with a pending prompt. For coordinator retries, see [one-shot dispatch](../docs/ARCHITECTURE.md#one-shot-dispatch).
+A one-shot worker starts a 90-second idle timer and suspends it during admission. The coordinator reports a delivery failure if the worker exits idle with a pending prompt. For coordinator retries, see [one-shot dispatch](../docs/ARCHITECTURE.md#one-shot-dispatch).
 
 ### Stream a conversation
 
@@ -77,8 +76,12 @@ Intermediate text travels as `text.delta` events. The worker splits oversized te
 
 ## Worker termination
 
-A provider transport timeout or persistent history failure retires the worker. If the provider fails to acknowledge an interrupt while the turn is still active, the worker retires the connection and returns HTTP 503. Codex RPCs have a single 30-second deadline covering the write and reply. The worker never automatically repeats an uncertain provider request. The termination message records the outcome. A one-shot worker that accepted a prompt adds a second line, `admitted=<turn_id>`, so the controller can recover the receipt if the HTTP response was lost.
+An unacknowledged provider start can leave delivery uncertain. The worker retires in that case. A matching Codex start event confirms acceptance even if the RPC reply is late. Late delivery errors stay with the original turn. If the provider fails to acknowledge an interrupt while the turn is still active, the worker retires the connection and returns HTTP 503. Codex RPCs have a single 30-second deadline covering the write and reply. The worker never automatically repeats an uncertain provider request. The termination message records the outcome. A one-shot worker that accepted a prompt adds a second line, `admitted=<turn_id>`, so the controller can recover the receipt if the HTTP response was lost.
 
 ## Transcript storage
 
-The worker waits for the coordinator to acknowledge each prompt and final outcome. Only the coordinator serves saved messages. `WORKER_STATE_DIR` holds the workspace and native provider state used to resume the agent. See [restart behavior](../docs/ARCHITECTURE.md#what-survives-a-restart).
+The worker waits for the coordinator to acknowledge each prompt and final outcome. During graceful shutdown it waits for any pending final write. An unfinished turn without a result is recorded as interrupted. Provider answers containing NUL use the replacement character (`U+FFFD`) in storage and the final event.
+
+A temporary receipt lookup failure returns `503` and leaves the active turn running. An uncertain history write or a confirmed change of worker identity retires the worker.
+
+Only the coordinator serves saved messages. `WORKER_STATE_DIR` holds the workspace and native provider state used to resume the agent. See [restart behavior](../docs/ARCHITECTURE.md#what-survives-a-restart).

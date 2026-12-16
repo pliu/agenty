@@ -32,22 +32,17 @@ func (r *Reconciler) check(ctx context.Context, id string) error {
 	return r.Check(ctx, id)
 }
 
-func (r *Reconciler) Reconcile(ctx context.Context, s session.ReconcileState) error {
-	_, err := r.Step(ctx, s, false)
-	return err
-}
-
 // Only stable observations and initial dispatch can use a cached pod.
 // Adoption, teardown, recovery and dispatch retries require a live read.
 func (r *Reconciler) Step(ctx context.Context, s session.ReconcileState, live bool) (time.Duration, error) {
 	ref := workerRef(s)
-	if !live && ref.WorkerID != "" && s.Run.Status != session.RunDispatching && (s.State == session.StateReady || s.State == session.StateStarting) {
+	if !live && ref.WorkerID != "" && s.Run.Status != session.RunDispatching && s.State == session.StateReady {
 		w, err := r.Runtime.Observe(ctx, ref)
 		obs, err := classify(ref, w, err)
 		if err != nil {
 			return 0, err
 		}
-		if obs.identity == current {
+		if obs.identity == current && obs.worker.State == runtime.Ready {
 			d := decide(s, obs, time.Now(), r.StartupTimeout)
 			if d.action == noChange || d.action == sendPrompt {
 				return r.execute(ctx, s, obs, d)
@@ -75,8 +70,12 @@ func (r *Reconciler) execute(ctx context.Context, s session.ReconcileState, obs 
 	case recordWorker:
 		return 0, svc.Observe(ctx, s, string(w.State), w.Reason, w.ID, w.Address, d.failure)
 	case waitForReady:
+		s.LostReadiness(w.UnreadySince)
 		return d.recheck, svc.Observe(ctx, s, s.State, s.Reason, w.ID, "", d.failure)
 	case recoverWorker:
+		if !w.UnreadySince.IsZero() {
+			s.LostReadiness(w.UnreadySince)
+		}
 		return 0, svc.Interrupt(ctx, s, w.ID, d.observedAt)
 	case retireWorker:
 		return 0, svc.Retire(ctx, s, d.outcome, d.reason, w.ID, d.failure)
@@ -118,10 +117,11 @@ func (r *Reconciler) execute(ctx context.Context, s session.ReconcileState, obs 
 		}
 		// Keep the deleting session until both stores are clean. This step
 		// is safe to repeat after an outage or a controller handoff.
-		if r.DeleteHistory != nil {
-			if err := r.DeleteHistory(ctx, s.ID); err != nil {
-				return 0, err
-			}
+		if r.DeleteHistory == nil {
+			return 0, errors.New("history cleanup is not configured")
+		}
+		if err := r.DeleteHistory(ctx, s.ID); err != nil {
+			return 0, err
 		}
 		return 0, svc.Remove(ctx, s)
 	case provision:

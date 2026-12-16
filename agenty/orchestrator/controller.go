@@ -29,6 +29,7 @@ func startController(ctx context.Context, group *sync.WaitGroup, store *postgres
 	})
 
 	store.OnOperation = monitor.Storage
+	transcripts.OnOperation = monitor.Storage
 	var controllerReady, workOnline atomic.Bool
 	config, err := kubernetes.ConfigFromEnv()
 	if err != nil {

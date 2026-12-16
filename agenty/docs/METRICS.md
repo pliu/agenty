@@ -48,7 +48,7 @@ Claude reports cumulative usage by model. The first turn after resuming uses ded
 | `agenty_worker_recovery_duration_seconds` | Observed interruption to replacement readiness, including retry delays across controller handoffs. |
 | `agenty_reconcile_queue_depth` | Sessions queued or waiting for a shared reconciliation slot. Delayed retries and active work are excluded. |
 | `agenty_reconcile_duration_seconds`, `agenty_reconcile_errors_total`, `agenty_reconcile_retries_total` | Processing time, failed attempts and retries processed. |
-| `agenty_storage_operation_duration_seconds`, `agenty_storage_errors_total` | Store latency and unexpected failures by operation. The `dispatch` operation counts database and lock time. Time spent waiting on worker HTTP and worker rejections are excluded from database latency and error counts. |
+| `agenty_storage_operation_duration_seconds`, `agenty_storage_errors_total` | Store latency and unexpected failures by operation. The API reports `history_apply` for turn writes and receipt lookups and `history_list` for transcript reads. Controllers report `history_delete`. Expected receipt conflicts do not increment the error counter. The `dispatch` operation counts database and lock time. Time spent waiting on worker HTTP and worker rejections are excluded from database latency and error counts. |
 | `agenty_http_requests_total`, `agenty_http_request_duration_seconds` | Requests by route pattern and response code, latency by route. Closed event streams count as requests and are excluded from latency. |
 | `agenty_sse_connections` | Open coordinator and proxied worker event streams. |
 

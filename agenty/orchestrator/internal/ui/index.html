@@ -17,6 +17,7 @@
   <aside hidden id="sidebar">
     <a class="brand" href="/agenty/">Agenty</a>
     <div id="account"><strong id="user"></strong><button id="logout" type="button">Sign out</button></div>
+    <p id="profile-status" role="status" hidden></p>
     <form id="create">
       <label for="profile">Agent profile</label>
       <select id="profile" required></select>
@@ -42,6 +43,7 @@
     </header>
     <p id="connection-status" role="status" hidden>Reconnecting to the coordinator…</p>
     <p id="error" role="alert" hidden></p>
+    <button type="button" id="retry-history" hidden>Retry loading history</button>
     <section id="conversation" aria-label="Transcript">
       <p id="empty">Create a Claude or Codex session to start a conversation.</p>
       <div id="messages"></div>

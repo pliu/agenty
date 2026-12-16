@@ -64,7 +64,7 @@ func TestCompletedOneShotRetainsVolume(t *testing.T) {
 	r := Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(store), Runtime: workers}
 	reconcile := func() {
 		t.Helper()
-		if err := r.Reconcile(t.Context(), store.current); err != nil {
+		if _, err := r.Step(t.Context(), store.current, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -90,7 +90,7 @@ func TestLostWorkerNeverReplaysPrompt(t *testing.T) {
 		workers := &memoryRuntime{volume: "saved"}
 		r := Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(store), Runtime: workers}
 		for range 4 {
-			if err := r.Reconcile(t.Context(), store.current); err != nil {
+			if _, err := r.Step(t.Context(), store.current, false); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -115,7 +115,7 @@ func TestRecoveryWaitsForPodAndBacksOffRepeatedFailures(t *testing.T) {
 	r := Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(store), Runtime: workers}
 	reconcile := func() {
 		t.Helper()
-		if err := r.Reconcile(t.Context(), store.current); err != nil {
+		if _, err := r.Step(t.Context(), store.current, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -151,12 +151,12 @@ func TestLateStartupCleansUpWithoutAdoptingReadyWorker(t *testing.T) {
 	st := &record{current: s}
 	rt := &memoryRuntime{worker: &runtime.Worker{ID: "pod", State: session.StateStarting}, volume: "state"}
 	r := Reconciler{Check: testOwnership, Runtime: rt, Sessions: session.NewLifecycle(st)}
-	if err := r.Reconcile(t.Context(), s); err != nil {
+	if _, err := r.Step(t.Context(), s, false); err != nil {
 		t.Fatal(err)
 	}
 	rt.worker.State = session.StateReady
 	for range 2 {
-		if err := r.Reconcile(t.Context(), st.current); err != nil {
+		if _, err := r.Step(t.Context(), st.current, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -171,7 +171,7 @@ func TestUnreadyInteractiveWorkerRecovers(t *testing.T) {
 	st := &record{current: s}
 	rt := &memoryRuntime{worker: &runtime.Worker{ID: "pod", State: session.StateStarting, UnreadySince: time.Now().Add(-time.Minute)}}
 	r := Reconciler{Check: testOwnership, Runtime: rt, Sessions: session.NewLifecycle(st)}
-	if err := r.Reconcile(t.Context(), s); err != nil {
+	if _, err := r.Step(t.Context(), s, false); err != nil {
 		t.Fatal(err)
 	}
 	if st.current.State != session.StateRecovering || st.current.Run.Address != "" || st.current.RecoveryStarted == "" {
@@ -186,7 +186,7 @@ func TestIdleBeforeDeliveryIsFailure(t *testing.T) {
 	rt := &memoryRuntime{worker: &runtime.Worker{ID: "pod", State: session.StateFailed, Outcome: session.RunIdle, Exited: true}}
 	r := Reconciler{Check: testOwnership, Runtime: rt, Sessions: session.NewLifecycle(st)}
 	for range 3 {
-		if err := r.Reconcile(t.Context(), st.current); err != nil {
+		if _, err := r.Step(t.Context(), st.current, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -196,7 +196,11 @@ func TestIdleBeforeDeliveryIsFailure(t *testing.T) {
 }
 
 func (st *record) WithAdmission(_ context.Context, _ string, admit func(session.Admission) (session.Receipt, error)) error {
-	_, err := admit(st.current.Admission())
+	receipt, err := admit(st.current.Admission())
+	if err == nil && receipt.TurnID != 0 {
+		st.current.Run.TurnID, st.current.Run.Status, st.current.Run.Pending = receipt.TurnID, receipt.Status, ""
+		st.current.Revision++
+	}
 	return err
 }
 
@@ -215,7 +219,7 @@ func TestScanOverridesStaleReady(t *testing.T) {
 	rt := &staleReady{}
 	rt.worker = &runtime.Worker{State: runtime.Ready, ID: "old", Address: "old:8080"}
 	r := Reconciler{Runtime: rt, Sessions: session.NewLifecycle(st), Check: testOwnership}
-	if err := r.Reconcile(t.Context(), s); err != nil || st.current.State != session.StateReady {
+	if _, err := r.Step(t.Context(), s, false); err != nil || st.current.State != session.StateReady {
 		t.Fatal(err, st.current)
 	}
 	if _, err := r.Step(t.Context(), s, true); err != nil || st.current.State != session.StateRecovering || st.current.Run.Address != "" {

@@ -1,8 +1,8 @@
 // A retry recovers the receipt for an outstanding submission. Only an
 // explicit new send may start work after a terminal failure.
-export const submissions = new Map();
+const submissions = new Map();
 
-export function submissionFor(id, text) {
+function submissionFor(id, text) {
   if (!submissions.has(id)) submissions.set(id, new Map());
   const pending = submissions.get(id);
   if (!pending.has(text)) pending.set(text, { key: crypto.randomUUID() });
@@ -42,10 +42,6 @@ async function prepare(id, text, chooseNew) {
       JSON.stringify({ ...outstanding(id), [submission.digest]: submission.key }));
   } catch { /* In-memory only. */ }
   return { key: submission.key, retry };
-}
-
-export async function retryKey(id, text, chooseNew) {
-  return (await prepare(id, text, chooseNew)).key;
 }
 
 export function clearRetry(id, key) {

@@ -17,11 +17,15 @@ var schema string
 
 var _ session.APIStore = (*Store)(nil)
 
-type Store struct {
+type operations struct {
 	// Configure before sharing the pool. Storage does not depend on Prometheus.
 	OnOperation func(string, time.Duration, error)
-	db          *sql.DB
-	dsn         string
+}
+
+type Store struct {
+	operations
+	db  *sql.DB
+	dsn string
 
 	channelSuffix string
 }
@@ -40,6 +44,9 @@ func openPool(dsn string, limit int, ddl string) (*sql.DB, error) {
 	}
 	db.SetMaxOpenConns(limit)
 	db.SetMaxIdleConns(4)
+	if ddl == "" {
+		return db, nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	// PostgreSQL runs the multi-statement schema in one implicit transaction.
@@ -66,7 +73,7 @@ func OpenWithLimit(dsn string, limit int) (*Store, error) {
 	return &Store{db: db, dsn: dsn, channelSuffix: suffix}, nil
 }
 
-func (s *Store) measure(op string, start time.Time, err *error) {
+func (s *operations) measure(op string, start time.Time, err *error) {
 	if s.OnOperation != nil {
 		s.OnOperation(op, time.Since(start), *err)
 	}

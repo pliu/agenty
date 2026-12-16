@@ -20,13 +20,15 @@ class CodexAgent(Agent):
         super().__init__(worker, model)
         self.thread_id = None
         self.usage = CodexUsage()
-        self.usage_turn = None
         self.rpc = JsonRPC(self.notification, self.handle_request)
-        self.turn_id = None
         self.started_ids = set()
         self.streamed_message_ids = set()
         self.final_answer = None
         self.unphased_answer = None
+
+    @property
+    def turn_id(self):
+        return self.worker.turn.provider_id if self.worker.turn_id is not None else None
 
     async def initialize(self):
         await self.rpc.call("initialize", {
@@ -80,19 +82,19 @@ class CodexAgent(Agent):
                 raise ValueError("Missing provider turn identity")
         if not self.current_event(method, params):
             return
-        metrics = self.worker.metrics
+        metrics = self.worker.turn.metrics
         if method == "turn/started":
             metrics.model = self.model or "unknown"
             metrics.usage_partial = self.usage.uncertain
             self.usage = CodexUsage(self.usage)
-            self.usage_turn = self.turn_id = params["turn"]["id"]
+            self.worker.turn.provider_id = params["turn"]["id"]
             self.started_ids.add(self.turn_id)
             self.worker.save_provider_session(self.thread_id)
         elif method == "model/rerouted" and params.get("turnId") == self.turn_id and isinstance(params.get("toModel"), str):
             metrics.model = params["toModel"]
         elif method == "thread/tokenUsage/updated":
             grace = self.worker.turn_id is None and not metrics.finalized
-            if params["turnId"] == self.turn_id or (grace and params["turnId"] == self.usage_turn):
+            if params["turnId"] == self.turn_id or (grace and params["turnId"] == self.worker.turn.provider_id):
                 self.usage.update(params.get("tokenUsage"), metrics)
             elif self.turn_id:
                 # A stale delta could otherwise be billed to the new model.
@@ -107,7 +109,6 @@ class CodexAgent(Agent):
                 raise ValueError("Invalid provider turn outcome")
             if params["turn"].get("error"):
                 metrics.errors.add(codex_error(params["turn"]["error"]))
-            self.turn_id = None
             self.streamed_message_ids.clear()
             turn = params["turn"]
             answer = self.final_answer
@@ -181,25 +182,18 @@ class CodexAgent(Agent):
             pass
 
     async def send(self, text):
-        local_id = self.worker.turn_id
+        submission = self.worker.turn
         try:
             reply = await self.rpc.call("turn/start", {
                 "threadId": self.thread_id, "input": [{"type": "text", "text": text}],
             })
         except TimeoutError:
             # A notification can establish acceptance before the RPC reply.
-            if self.worker.turn_id == local_id and self.turn_id is None:
-                self.worker.metrics.errors.add("timeout")
-                await self.worker.fail_provider()
-                raise
-            return
-        except OSError:
-            if self.worker.turn_id == local_id:
-                await self.worker.fail_provider()
+            if submission.provider_id is not None:
+                return
             raise
 
-        # A fast turn can already be complete when this coroutine resumes.
-        if self.worker.turn_id != local_id:
+        if self.worker.turn is not submission or submission.status is not None:
             return
         turn = reply.get("turn") if isinstance(reply, dict) else None
         remote_id = turn.get("id") if isinstance(turn, dict) else None
@@ -209,7 +203,6 @@ class CodexAgent(Agent):
             await self.notification("turn/started", {"turn": turn})
             if self.turn_id == remote_id:
                 return
-        await self.worker.fail_provider()
         raise ConnectionError("Invalid Codex turn identity")
 
     async def interrupt(self):

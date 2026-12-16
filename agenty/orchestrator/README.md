@@ -31,7 +31,7 @@ The [Go API types](api/v1alpha1/agentprofile_types.go) define the profile schema
 
 The chart installs two PostgreSQL 17 StatefulSets. Each has a Service, password Secret and dedicated PVC. Configure the control instance with `postgres` and `storage` and the history instance with `history.postgres` and `history.storage`. The default claims request 1 GiB and 5 GiB respectively. When reusing storage, pair each `storage.existingClaim` with its matching `postgres.existingSecret`.
 
-For local development set `DATABASE_URL` and `HISTORY_DATABASE_URL` to separate PostgreSQL URLs. Startup initializes empty databases and reuses compatible schemas.
+For local development set `DATABASE_URL` and `HISTORY_DATABASE_URL` to separate PostgreSQL URLs. Both roles initialize the control schema. The API also waits for history PostgreSQL and initializes its schema. The controller connects to history PostgreSQL on demand for deletion. It can start, stop and recover workers during a history outage. Deletion stays pending until cleanup succeeds.
 
 ## Session API
 
@@ -39,11 +39,11 @@ Use the [signed-in browser session](../docs/AUTH.md#login-flow) and send the con
 
 | Method and path | Action |
 | --- | --- |
-| `GET /api/me` | Get the signed-in account and permitted agent profiles. |
+| `GET /api/me` | Get the signed-in account and permitted agent profiles. See [profile availability](../docs/AUTH.md#managing-agent-profiles) for the meaning of `null` and `[]`. |
 | `GET /api/providers` | List configured provider IDs and display names. Registration does not check credential validity. |
 | `POST /api/sessions` | Create an interactive session with `provider`, optional `profile` (defaults to `interactive-developer`), `model` and `title`. Supply an `Idempotency-Key` to retry session creation. |
 | `GET /api/sessions` | List your visible sessions, titles, modes and statuses. |
-| `GET /api/sessions/events` | Subscribe to server-sent events. Each connection receives a `snapshot` and permitted `profiles` followed by `session` updates, `removed` IDs and new `profiles` lists when launch rules change. |
+| `GET /api/sessions/events` | Subscribe to server-sent events. Each connection receives a `snapshot` and permitted `profiles` followed by `session` updates, `removed` IDs and new `profiles` values on changes, outages and recovery. |
 | `GET /api/sessions/{id}/messages` | Read saved messages for ready, stopped or failed sessions. Ready sessions include pending requests and a live event cursor. |
 | `GET /api/sessions/{id}/runs` | List run metadata and outcomes, newest first. |
 | `GET /api/sessions/{id}` | Get the session and its latest run. Wait for `ready` before sending interactive messages. |
@@ -54,4 +54,4 @@ Use the [signed-in browser session](../docs/AUTH.md#login-flow) and send the con
 
 For live chat, prefix the [worker API](../worker/README.md#worker-api) paths `/messages`, `/events`, `/requests`, `/requests/{request}` and `/interrupt` with `/api/sessions/{id}`. For example, send decisions to `POST /api/sessions/{id}/requests/{request}`.
 
-Interactive messages accept JSON bodies up to **1 MiB** (1,048,576 bytes), including field names and JSON escaping. Oversized prompts return HTTP 413. The [one-shot lifecycle](../docs/ARCHITECTURE.md#one-shot-dispatch) remains internal until a profile authorizes it.
+Interactive messages accept JSON bodies up to **1 MiB** (1,048,576 bytes), including field names and JSON escaping. Oversized prompts return HTTP 413. An embedded NUL returns HTTP 400. The proxy allows 45 seconds for response headers, covering provider delivery and history writes. A valid submission receipt is HTTP 202 with a positive integer `turn_id`. Retry uncertain submissions with the same key. The [one-shot lifecycle](../docs/ARCHITECTURE.md#one-shot-dispatch) remains internal until a profile authorizes it.

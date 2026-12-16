@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { create, submit, action } from "./api.js";
-import { state, currentSession, updateSessions, sessionCost, terminalNotice, firstTitle, failures, questionAnswers } from "./state.js";
-import { submissions, submissionFor, retryKey, setAccount } from "./submissions.js";
+import { state, currentSession, updateSessions, sessionCost, terminalNotice, failures, questionAnswers } from "./state.js";
+import { sendWithReceipt, setAccount } from "./submissions.js";
 import { conversation, listen } from "./streams.js";
 
 test("the UI sends the selected profile without permission overrides", async t => {
@@ -19,19 +19,29 @@ test("the UI sends the selected profile without permission overrides", async t =
   assert.equal(session.id, "new");
 });
 
-test("session changes preserve drafts and retry keys until removal", () => {
+async function lostKey(id, text) {
+  let key;
+  await assert.rejects(sendWithReceipt(id, text, async value => {
+    key = value;
+    throw Error("lost response");
+  }), /lost response/);
+  return key;
+}
+
+test("session changes preserve drafts and retry keys until removal", async () => {
   state.selected = "a";
   updateSessions("snapshot", [{ id: "a", state: "starting" }]);
   state.drafts.set("a", "prompt");
-  const first = submissionFor("a", "prompt");
+  const first = await lostKey("a", "prompt");
   updateSessions("session", { id: "a", state: "ready" });
   assert.equal(currentSession().state, "ready");
-  assert.equal(submissionFor("a", "prompt").key, first.key);
-  assert.notEqual(submissionFor("a", "different").key, first.key);
+  assert.equal(await lostKey("a", "prompt"), first);
+  assert.notEqual(await lostKey("a", "different"), first);
   updateSessions("removed", "a");
   assert.equal(currentSession(), undefined);
   assert.equal(state.drafts.size, 0);
-  assert.equal(submissions.size, 0);
+  assert.notEqual(await lostKey("a", "prompt"), first);
+  updateSessions("removed", "a");
 });
 
 test("a worker stream starts after the transcript cursor and decodes split frames", async t => {
@@ -80,7 +90,7 @@ test("ambiguous creation and prompt retries keep the original key", async t => {
   t.mock.method(globalThis, "fetch", async (url, options) => {
     calls.push({url, ...options});
     if (calls.length % 2 === 1) throw Error("lost response");
-    return Response.json({id: "new"});
+    return url.endsWith("/messages") ? Response.json({turn_id: 1}, {status: 202}) : Response.json({id: "new"});
   });
   const chat = {id: "chat", mode: "interactive", run: {id: "worker"}};
   for (const op of [() => create({provider:"codex"}), () => submit(chat,"hi")]) {
@@ -102,12 +112,13 @@ test("ambiguous creation and prompt retries keep the original key", async t => {
 
 test("a missing snapshot entry hides drafts but keeps ambiguous receipts", async () => {
   state.drafts.set("deleted","task");
-  const key = await retryKey("deleted","task");
+  const key = await lostKey("deleted","task");
   updateSessions("snapshot",[]);
   assert.equal(state.drafts.has("deleted"),false);
-  assert.equal(await retryKey("deleted","task"), key);
+  assert.equal(await lostKey("deleted","task"), key);
   updateSessions("removed", "deleted");
-  assert.equal(submissions.has("deleted"),false);
+  assert.notEqual(await lostKey("deleted", "task"), key);
+  updateSessions("removed", "deleted");
 });
 
 test("failed, interrupted and empty replies have safe notices", () => {
@@ -115,12 +126,6 @@ test("failed, interrupted and empty replies have safe notices", () => {
   assert.match(terminalNotice({status:"interrupted"}),/interrupted/);
   assert.match(terminalNotice({status:"completed"}),/No final answer/);
   assert.doesNotMatch(terminalNotice({status:"failed",failure:"sensitive"}),/sensitive/);
-});
-
-test("automatic titles follow the shared Unicode length limit", () => {
-  const fixture = new URL("../../../contracts/worker.json", import.meta.url);
-  const { max_title_runes: limit } = JSON.parse(readFileSync(fixture, "utf8"));
-  assert.equal(firstTitle(" 🚀".repeat(limit)), ("🚀 ").repeat(limit / 2));
 });
 
 test("a reload recovers a retry key without storing the prompt", async t => {
@@ -131,16 +136,17 @@ test("a reload recovers a retry key without storing the prompt", async t => {
   };
   Object.defineProperty(globalThis, "sessionStorage", {value: storage, configurable: true});
   t.after(() => { delete globalThis.sessionStorage; });
+  setAccount("reload");
   const session = {id: "reload", mode: "interactive", run: {id: "old"}};
   const keys = [];
   t.mock.method(globalThis, "fetch", async (_url, options) => {
     keys.push(options.headers["Idempotency-Key"]);
     if (keys.length === 1) throw Error("lost response");
-    return Response.json({turn_id: 11});
+    return Response.json({turn_id: 11}, {status: 202});
   });
   await assert.rejects(submit(session, "private prompt"));
   updateSessions("snapshot", []);
-  submissions.clear();
+  setAccount("reload");
   assert.doesNotMatch(JSON.stringify(storage), /private prompt/);
   updateSessions("snapshot", [session]);
   await submit({...session, run: {id: "new"}}, "private prompt");
@@ -168,10 +174,10 @@ test("a terminal receipt keeps the draft and allows an intentional new send", as
 
 test("intervening requests do not abandon ambiguous receipts", async t => {
   const keys = [];
-  t.mock.method(globalThis, "fetch", async (_, opts) => {
+  t.mock.method(globalThis, "fetch", async (url, opts) => {
     keys.push(opts.headers["Idempotency-Key"]);
     if (keys.length % 3 === 1) throw Error("lost response");
-    return Response.json({ id: "ok" });
+    return url.endsWith("/messages") ? Response.json({turn_id: 2}, {status: 202}) : Response.json({id: "ok"});
   });
   for (const send of [
     model => create({ provider: "codex", model }),
@@ -271,19 +277,19 @@ test("a new login only recovers retries from the same account", async t => {
   };
   t.after(() => { globalThis.sessionStorage = original; });
   setAccount("alice");
-  const key = await retryKey("create", "same request");
+  const key = await lostKey("create", "same request");
   setAccount("bob");
-  assert.notEqual(await retryKey("create", "same request"), key);
+  assert.notEqual(await lostKey("create", "same request"), key);
   setAccount("alice");
-  assert.equal(await retryKey("create", "same request"), key);
+  assert.equal(await lostKey("create", "same request"), key);
 });
 
 test("only a first definite rejection clears an outstanding request", async t => {
   const keys = [];
-  const outcomes = [403, 503, 409, 200];
+  const outcomes = [403, 503, 409, 202];
   t.mock.method(globalThis, "fetch", async (_, options) => {
     keys.push(options.headers["Idempotency-Key"]);
-    return Response.json({}, {status: outcomes.shift()});
+    return Response.json({turn_id: 1}, {status: outcomes.shift()});
   });
   const send = () => submit({id: "rejected", run: {id: "run"}}, "hello");
   for (let i = 0; i < 3; i++) await assert.rejects(send);
@@ -343,4 +349,83 @@ test("a late history response cannot replace the next selection", async t => {
   view.select({id: "s", state: "starting"});
   finish(Response.json({messages: []}));
   await new Promise(setImmediate);
+});
+
+test("only a complete 202 receipt releases the prompt retry key", async t => {
+  const keys = [];
+  const outcomes = [
+    new Response("", {status: 202}),
+    new Response('{"turn_id":', {status: 202}),
+    Response.json({turn_id: 1}),
+    ...[null, 0, -1, 1.5, "1"].map(turn_id => Response.json({turn_id}, {status: 202})),
+  ];
+  t.mock.method(globalThis, "fetch", async (_, options) => {
+    keys.push(options.headers["Idempotency-Key"]);
+    return outcomes.shift() ?? Response.json({turn_id: 1}, {status: 202});
+  });
+  const send = () => submit({id: "receipt"}, "hello");
+  while (outcomes.length) await assert.rejects(send(), /unconfirmed/);
+  await send();
+  assert.equal(new Set(keys).size, 1);
+  await send();
+  assert.notEqual(keys.at(-1), keys[0]);
+});
+
+test("a failed history load can retry the same selection and then stays cached", async t => {
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async () =>
+    ++reads === 1 ? new Response("offline", {status: 503}) : Response.json({messages: []}));
+  const events = [];
+  const view = conversation({
+    onError: error => events.push(error.status), onSnapshot: () => events.push("loaded"),
+    onClose() {}, onConnection() {}, onEvent: assert.fail,
+  });
+  for (let i = 0; i < 3; i++) {
+    view.select({id: "s", state: "stopped"});
+    await new Promise(setImmediate);
+  }
+  assert.equal(reads, 2);
+  assert.deepEqual(events, [503, "loaded"]);
+});
+
+test("profile outages and provider refreshes respect an in-flight launch", async t => {
+  const elements = new Map();
+  function element(id) {
+    if (!elements.has(id)) elements.set(id, {
+      querySelector: selector => element(id + selector),
+      replaceChildren() {},
+    });
+    return elements.get(id);
+  }
+  globalThis.window = {};
+  globalThis.document = { getElementById: element };
+  globalThis.Option = class {};
+  t.after(() => {
+    delete globalThis.window;
+    delete globalThis.document;
+    delete globalThis.Option;
+    state.creating = false;
+    state.providers.clear();
+    state.profiles = null;
+  });
+  const { renderProfiles, showError, updateControls } = await import("./render.js");
+  renderProfiles(null);
+  assert.match(element("profile-status").textContent, /temporarily unavailable/);
+  assert.equal(element("create").hidden, true);
+  renderProfiles([]);
+  assert.match(element("profile-status").textContent, /no agent profiles/);
+  state.creating = true;
+  state.providers.set("claude", "Claude");
+  renderProfiles([{name: "Interactive", id: "interactive"}]);
+  assert.equal(element("profile-status").hidden, true);
+  const button = element("create").querySelector("button");
+  assert.equal(button.disabled, true);
+  state.creating = false;
+  updateControls();
+  assert.equal(button.disabled, false);
+  showError("Delivery unconfirmed");
+  showError("Reconnecting", "stream");
+  showError("", "stream");
+  assert.equal(element("error").textContent, "Delivery unconfirmed");
+  showError();
 });

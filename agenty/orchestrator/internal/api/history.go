@@ -1,9 +1,11 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -15,6 +17,11 @@ import (
 )
 
 func validWrite(v history.Write) bool {
+	for _, s := range []string{v.RunID, v.WorkerID, v.Attempt, v.Key, v.Prompt, v.Failure, v.Reply} {
+		if strings.ContainsRune(s, 0) {
+			return false
+		}
+	}
 	if v.RunID == "" || v.WorkerID == "" {
 		return false
 	}
@@ -46,11 +53,13 @@ func (a *App) WriteHistory(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid turn", 400)
 		return
 	}
+	var interactive bool
 	receipt, err := a.History.Apply(r.Context(), id, v, func() error {
 		route, err := a.Sessions.Route(r.Context(), id)
 		if err != nil {
 			return err
 		}
+		interactive = route.Mode == session.ModeInteractive
 		if route.RunID != v.RunID || route.Worker.WorkerID != v.WorkerID || (route.State != session.StateReady && route.State != session.StateStopping) {
 			return session.ErrNotFound
 		}
@@ -67,6 +76,15 @@ func (a *App) WriteHistory(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		http.Error(w, "History unavailable", 503)
 	default:
+		// Keep this optional update outside the history transaction. One-shot
+		// dispatch already holds the control row and assigns a title at submission.
+		if interactive && receipt.First && receipt.Dispatch {
+			ctx, cancel := context.WithTimeout(r.Context(), 300*time.Millisecond)
+			defer cancel()
+			if _, err := a.Sessions.SetTitle(ctx, id, session.PromptTitle(v.Prompt), true); err != nil {
+				log.Printf("Could not set default title for session %s: %v", id, err)
+			}
+		}
 		jsonResponse(w, 200, receipt)
 	}
 }

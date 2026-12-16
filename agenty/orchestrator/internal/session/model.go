@@ -2,7 +2,6 @@ package session
 
 import (
 	"errors"
-	"slices"
 )
 
 const (
@@ -102,7 +101,6 @@ const (
 func ActiveStates() []string {
 	return []string{StateStarting, StateRecovering, StateStopping, StateDeleting, StateReady}
 }
-func (s ReconcileState) Active() bool { return slices.Contains(ActiveStates(), s.State) }
 
 func (session *ReconcileState) start() {
 	session.DesiredState = DesiredRunning

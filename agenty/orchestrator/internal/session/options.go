@@ -23,6 +23,12 @@ const (
 
 var ErrInvalidOptions = errors.New("invalid session options")
 
+// PromptTitle derives a default session title from its first prompt.
+func PromptTitle(text string) string {
+	title := []rune(strings.Join(strings.Fields(text), " "))
+	return string(title[:min(len(title), MaxTitleRunes)])
+}
+
 func validTitle(title string) bool {
 	return utf8.RuneCountInString(title) <= MaxTitleRunes && !strings.ContainsRune(title, 0)
 }

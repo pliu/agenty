@@ -30,6 +30,7 @@ rendered=$(helm template "$@" \
 test "$(printf '%s\n' "$rendered" | grep -c '^kind: AgentProfile$')" -eq 2
 printf '%s\n' "$rendered" | grep -q '^kind: CustomResourceDefinition$'
 test "$(printf '%s\n' "$rendered" | grep -c '^kind: StatefulSet$')" -eq 2
+test "$(printf '%s\n' "$rendered" | grep -c 'name: wait-for-history$')" -eq 1
 for field in 'claimName: fixture-state' 'claimName: history-data' 'name: history-auth' 'value: fixture-history-postgres'; do
     printf '%s\n' "$rendered" | grep -qF "$field"
 done

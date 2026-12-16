@@ -7,14 +7,23 @@ import (
 
 const maxStartupFailures = 5
 
+// LostReadiness ends a continuous healthy interval. The grace period
+// suspends routing and cannot count towards resetting the crash backoff.
+func (s *ReconcileState) LostReadiness(at time.Time) {
+	if ready, err := time.Parse(time.RFC3339Nano, s.Run.ReadyAt); err == nil && at.Sub(ready) >= time.Minute {
+		s.RestartCount = 0
+	}
+	s.Run.ReadyAt = ""
+}
+
 // interrupted computes the complete transition at the observation time.
 // Permanent setup failures go directly to Retire, outside the crash budget.
 func (s ReconcileState) interrupted(at time.Time) ReconcileState {
 	stamp := at.UTC().Format(time.RFC3339Nano)
-	if s.Run.ReadyAt == "" {
+	if s.Run.ReadyAt == "" && s.State != StateReady {
 		s.StartupFailures++
-	} else if ready, err := time.Parse(time.RFC3339Nano, s.Run.ReadyAt); err == nil && at.Sub(ready) >= time.Minute {
-		s.RestartCount = 0
+	} else {
+		s.LostReadiness(at)
 	}
 	if s.StartupFailures >= maxStartupFailures {
 		s.State, s.DesiredState = StateStopping, DesiredStopped

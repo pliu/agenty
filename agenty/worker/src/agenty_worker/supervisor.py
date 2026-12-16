@@ -17,7 +17,7 @@ class Supervisor:
             if one_shot:
                 self.idle_timer = asyncio.get_running_loop().call_later(90, self.finish, "idle")
 
-    def admitted(self):
+    def cancel_idle(self):
         if self.idle_timer is not None:
             self.idle_timer.cancel()
             self.idle_timer = None
@@ -25,7 +25,7 @@ class Supervisor:
     def finish(self, outcome):
         if self.finished.is_set():
             return
-        self.admitted()
+        self.cancel_idle()
         self.online = False
         self.outcome = outcome
         self.finished.set()

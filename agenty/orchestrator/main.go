@@ -79,7 +79,11 @@ func run(role string) error {
 	if err != nil {
 		return err
 	}
-	transcripts, err := postgres.OpenHistory(historyURL, historyLimit)
+	openHistory, start := postgres.OpenHistory, startAPI
+	if role == "controller" {
+		openHistory, start = postgres.OpenHistoryForCleanup, startController
+	}
+	transcripts, err := openHistory(historyURL, historyLimit)
 	if err != nil {
 		return err
 	}
@@ -88,10 +92,6 @@ func run(role string) error {
 	defer client.Transport.CloseIdleConnections()
 	var group sync.WaitGroup
 	defer func() { stop(); group.Wait() }()
-	start := startAPI
-	if role == "controller" {
-		start = startController
-	}
 	app, err := start(ctx, &group, store, transcripts, client)
 	if err != nil {
 		return err

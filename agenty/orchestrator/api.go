@@ -22,6 +22,7 @@ import (
 func startAPI(ctx context.Context, group *sync.WaitGroup, store *postgres.Store, transcripts *postgres.Transcripts, client *worker.Client) (roleServer, error) {
 	monitor := metrics.NewAPI()
 	store.OnOperation = monitor.Storage
+	transcripts.OnOperation = monitor.Storage
 	var apiReady atomic.Bool
 	source, err := profilekube.New(os.Getenv("POD_NAMESPACE"))
 	if err != nil {

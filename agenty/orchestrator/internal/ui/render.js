@@ -20,13 +20,34 @@ function node(tag, text, className) {
   return result;
 }
 
-export function showError(message = "") {
+const errors = new Map();
+
+export function showError(message = "", source = "action") {
+  if (message) errors.set(source, message);
+  else errors.delete(source);
   const box = element("error");
-  box.textContent = message;
-  box.hidden = !message;
+  box.textContent = [...errors.values()].join(" ");
+  box.hidden = !errors.size;
+  element("retry-history").hidden = !errors.has("history");
+}
+
+export function renderProfiles(profiles) {
+  state.profiles = profiles;
+  const picker = element("profile");
+  const selected = picker.value;
+  picker.replaceChildren(...(profiles ?? []).map(p => new Option(p.name, p.id)));
+  if (profiles?.some(p => p.id === selected)) picker.value = selected;
+  const status = element("profile-status");
+  status.hidden = Boolean(profiles?.length);
+  status.textContent = profiles == null
+    ? "Agent profiles are temporarily unavailable. Retrying…"
+    : "Your account has no agent profiles. Contact your administrator.";
+  updateControls();
 }
 
 export function updateControls() {
+  element("create").hidden = !state.profiles?.length;
+  element("create").querySelector("button").disabled = state.creating || !state.providers.size || !state.profiles?.length;
   const session = currentSession();
   const restartable = ["stopped", "failed"].includes(session?.state);
   element("title").textContent = session ? session.title || providerName(session.provider) : "Choose a session";
@@ -42,7 +63,7 @@ export function updateControls() {
   element("interrupt").hidden = !session || session.state !== "ready" || state.turn === null;
   element("compose").hidden = session?.state !== "ready";
   element("compose").querySelector("button").disabled = state.sending.has(state.selected) || !state.connected || state.turn !== null;
-  element("empty").hidden = Boolean(session);
+  element("empty").hidden = Boolean(session) || !state.profiles?.length;
 }
 
 export function renderSessions() {
@@ -156,6 +177,5 @@ export function clearTranscript() {
 export function renderProviders() {
   const options = Array.from(state.providers, ([id, name]) => new Option(name, id));
   element("provider").replaceChildren(...options);
-  element("create").querySelector("button").disabled = options.length === 0;
   renderSessions();
 }

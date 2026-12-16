@@ -88,7 +88,7 @@ class FaultTests(unittest.IsolatedAsyncioTestCase):
             raise RuntimeError("late failure")
 
         worker.agent.send = send
-        with self.assertLogs(level="ERROR"):
+        with self.assertNoLogs(level="ERROR"):
             self.assertEqual(await worker.submit("hello"), worker.last_admitted)
 
     def test_inconsistent_usage_does_not_advance_baseline(self):

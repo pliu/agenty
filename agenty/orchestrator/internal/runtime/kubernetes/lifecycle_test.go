@@ -76,7 +76,7 @@ func TestOneShotReusesClaimAndDeletesItOnlyWithSession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := reconciler.Reconcile(ctx, current.ReconcileState); err != nil {
+		if _, err := reconciler.Step(ctx, current.ReconcileState, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -152,7 +152,7 @@ func TestOneShotReusesClaimAndDeletesItOnlyWithSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := reconciler.Reconcile(ctx, deleting.ReconcileState); !errors.Is(err, outage) {
+	if _, err := reconciler.Step(ctx, deleting.ReconcileState, false); !errors.Is(err, outage) {
 		t.Fatal("expected history cleanup failure", err)
 	}
 	reconciler.DeleteHistory = func(_ context.Context, target string) error {
@@ -186,7 +186,7 @@ func TestRestartRejectsLostOrReplacedClaim(t *testing.T) {
 	}
 	clientHTTP := worker.New()
 	defer clientHTTP.Transport.CloseIdleConnections()
-	reconciler := controller.Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(testdb.Controller(db)), Runtime: app, Sender: clientHTTP}
+	reconciler := controller.Reconciler{Check: testOwnership, DeleteHistory: func(context.Context, string) error { return nil }, Sessions: session.NewLifecycle(testdb.Controller(db)), Runtime: app, Sender: clientHTTP}
 	sess, err := s.Create(ctx, session.Options{Provider: "claude", Mode: session.ModeInteractive}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -196,7 +196,7 @@ func TestRestartRejectsLostOrReplacedClaim(t *testing.T) {
 	if _, err := app.claims.Create(ctx, claim, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := reconciler.Reconcile(ctx, sess.ReconcileState); err != nil {
+	if _, err := reconciler.Step(ctx, sess.ReconcileState, false); err != nil {
 		t.Fatal(err)
 	}
 	current, err := s.Get(ctx, sess.ID)
@@ -218,7 +218,7 @@ func TestRestartRejectsLostOrReplacedClaim(t *testing.T) {
 			if stopping.State == session.StateStopped {
 				break
 			}
-			if err := reconciler.Reconcile(ctx, stopping.ReconcileState); err != nil {
+			if _, err := reconciler.Step(ctx, stopping.ReconcileState, false); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -232,7 +232,7 @@ func TestRestartRejectsLostOrReplacedClaim(t *testing.T) {
 		if err != nil || start.State != session.StateStarting {
 			t.Fatalf("restart: %+v, %v", start, err)
 		}
-		if err := reconciler.Reconcile(ctx, start.ReconcileState); err != nil {
+		if _, err := reconciler.Step(ctx, start.ReconcileState, false); err != nil {
 			t.Fatal(err)
 		}
 		sess, err = s.Get(ctx, sess.ID)
@@ -247,7 +247,7 @@ func TestRestartRejectsLostOrReplacedClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := reconciler.Reconcile(ctx, deleting.ReconcileState); err != nil {
+	if _, err := reconciler.Step(ctx, deleting.ReconcileState, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := app.claims.Get(ctx, claim.Name, metav1.GetOptions{}); err != nil {
@@ -283,7 +283,7 @@ func TestDeleteBlockedByLostClaimLabel(t *testing.T) {
 	}
 	c := lifecycleClient().CoreV1()
 	rt := &Runtime{config: Config{Namespace: "test"}, claims: c.PersistentVolumeClaims("test"), pods: c.Pods("test")}
-	r := controller.Reconciler{Runtime: rt, Check: testOwnership, Sessions: session.NewLifecycle(testdb.Controller(db))}
+	r := controller.Reconciler{DeleteHistory: func(context.Context, string) error { return nil }, Runtime: rt, Check: testOwnership, Sessions: session.NewLifecycle(testdb.Controller(db))}
 	claim := rt.workerClaim(testVolume(s.ReconcileState))
 	delete(claim.Labels, managedLabel)
 	claim, err = rt.claims.Create(ctx, claim, metav1.CreateOptions{})
@@ -309,7 +309,7 @@ func TestDeleteBlockedByLostClaimLabel(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if err := r.Reconcile(ctx, blocked.ReconcileState); err != nil {
+		if _, err := r.Step(ctx, blocked.ReconcileState, false); err != nil {
 			t.Fatal(err)
 		}
 	}

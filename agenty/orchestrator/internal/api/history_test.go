@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/history"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
@@ -48,6 +50,19 @@ func TestHistoryAcrossRuns(t *testing.T) {
 	db := database(t, testdb.URL(t))
 	svc := testdb.Both(db, db)
 	store := historyDatabase(t)
+	ops := map[string]int{}
+	store.OnOperation = func(name string, _ time.Duration, err error) {
+		if err == nil {
+			ops[name]++
+		}
+	}
+	t.Cleanup(func() {
+		for _, name := range []string{"history_apply", "history_list", "history_delete"} {
+			if ops[name] == 0 {
+				t.Errorf("missing operation %s", name)
+			}
+		}
+	})
 	app := &App{Sessions: svc.Service, History: store}
 	s, err := svc.Create(ctx, session.Options{Provider: "codex", Mode: session.ModeInteractive}, "")
 	if err != nil {
@@ -79,6 +94,13 @@ func TestHistoryAcrossRuns(t *testing.T) {
 	if !first.Dispatch || first.TurnID == 0 || write(v, 200) != first {
 		t.Fatal("lost admission receipt")
 	}
+	if current, err := svc.Get(ctx, s.ID); err != nil || current.Title != "hello" {
+		t.Fatal(current.Title, err)
+	}
+	if _, err := svc.SetTitle(ctx, s.ID, "manual", false); err != nil {
+		t.Fatal(err)
+	}
+	write(v, 200)
 	v.Attempt = "2"
 	if retry := write(v, 200); retry.Dispatch || retry.TurnID != first.TurnID {
 		t.Fatal(retry)
@@ -97,6 +119,9 @@ func TestHistoryAcrossRuns(t *testing.T) {
 	write(v, 409)
 	v.RunID = next.Run.ID
 	second := write(v, 200)
+	if current, err := svc.Get(ctx, s.ID); err != nil || current.Title != "manual" {
+		t.Fatal(current.Title, err)
+	}
 	if !second.Interrupted || !second.Dispatch {
 		t.Fatal(second)
 	}
@@ -139,5 +164,23 @@ func TestSnapshotExcludesEventsAfterCheckpoint(t *testing.T) {
 	stopped := transcript(turns, "run", worker.Checkpoint{})
 	if stopped[3].Text != "in replay" || stopped[5].Status != "interrupted" {
 		t.Fatal(stopped)
+	}
+}
+
+func TestHistoryRejectsNUL(t *testing.T) {
+	for _, v := range []history.Write{
+		{Attempt: "a", Key: "k", Prompt: "bad\x00text"},
+		{TurnID: 1, Status: "completed", Reply: "bad\x00text"},
+	} {
+		v.RunID, v.WorkerID = "run", "pod"
+		if validWrite(v) {
+			t.Fatal("accepted NUL")
+		}
+	}
+}
+
+func TestAutomaticTitleUsesUnicodeCharacters(t *testing.T) {
+	if got := session.PromptTitle(" \t a \n" + strings.Repeat("🐈", 90)); got != "a "+strings.Repeat("🐈", 78) {
+		t.Fatal(got)
 	}
 }

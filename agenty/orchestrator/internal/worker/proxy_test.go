@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 )
@@ -34,6 +35,25 @@ func TestProxyRoutesToResolvedWorker(t *testing.T) {
 	rec := httptest.NewRecorder()
 	client.Proxy(rec, req, session.Endpoint{Address: "worker:8080", WorkerID: "current"}, "/events", "")
 	if rec.Code != 200 || rec.Header().Get("Set-Cookie") != "" || rec.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatal(rec.Code)
+	}
+}
+
+func TestProxyWaitsForTerminalRejection(t *testing.T) {
+	client := New()
+	defer client.Transport.CloseIdleConnections()
+	if client.Transport.ResponseHeaderTimeout <= 43*time.Second {
+		t.Fatal("proxy may time out before worker finishes its history writes")
+	}
+	client.Transport.ResponseHeaderTimeout = 500 * time.Millisecond
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(20 * time.Millisecond)
+		w.WriteHeader(http.StatusConflict)
+	}))
+	defer server.Close()
+	rec := httptest.NewRecorder()
+	client.Proxy(rec, httptest.NewRequest("POST", "/messages", nil), session.Endpoint{Address: server.Listener.Addr().String()}, "/messages", "run")
+	if rec.Code != http.StatusConflict {
 		t.Fatal(rec.Code)
 	}
 }

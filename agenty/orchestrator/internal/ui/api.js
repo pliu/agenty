@@ -56,17 +56,23 @@ export async function create({ profile, provider, model }, chooseNew) {
 }
 
 export async function submit(session, text, chooseNew) {
-  return sendWithReceipt(session.id, text, key => post(
-    sessionURL(session.id) + "/messages", { text }, key, session.run?.id), chooseNew);
+  return sendWithReceipt(session.id, text, async key => {
+    const response = await post(sessionURL(session.id) + "/messages", { text }, key, session.run?.id);
+    const receipt = await response.json().catch(() => null);
+    if (response.status !== 202 || !Number.isSafeInteger(receipt?.turn_id) || receipt.turn_id <= 0) {
+      throw new Error("Delivery unconfirmed. Retry this message to check its receipt.");
+    }
+    return receipt;
+  }, chooseNew);
 }
 
 export function answer(id, requestID, response) {
   return post(sessionURL(id) + "/requests/" + encodeURIComponent(requestID), response);
 }
 
-export function rename(id, title, onlyIfEmpty = false) {
+export function rename(id, title) {
   return request(sessionURL(id), {
-    method: "PATCH", body: JSON.stringify({ title, only_if_empty: onlyIfEmpty }),
+    method: "PATCH", body: JSON.stringify({ title }),
   });
 }
 

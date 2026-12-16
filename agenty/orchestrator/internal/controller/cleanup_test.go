@@ -33,7 +33,7 @@ func TestCleanupRetiresEarlierFinishedWorker(t *testing.T) {
 		rt := &oldRun{}
 		r := Reconciler{Sessions: session.NewLifecycle(&oldStore{}), Runtime: rt, Check: testOwnership}
 		s := session.ReconcileState{ID: "s", ResourceKey: "test", Mode: session.ModeInteractive, Run: session.Run{ID: "B"}, State: state, DesiredState: session.DesiredStopped}
-		err := r.Reconcile(t.Context(), s)
+		_, err := r.Step(t.Context(), s, false)
 		if err != nil || rt.stopped != "A-pod" {
 			t.Errorf("%s: stopped=%q err=%v", state, rt.stopped, err)
 		}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	_ "embed"
 	"errors"
+	"time"
 
 	"github.com/pliu/agenty/agenty/orchestrator/internal/history"
 )
@@ -13,17 +14,30 @@ import (
 var historySchema string
 
 // Transcripts uses an independent database connection pool and schema.
-type Transcripts struct{ db *sql.DB }
+type Transcripts struct {
+	operations
+	db *sql.DB
+}
 
 func OpenHistory(dsn string, limit int) (*Transcripts, error) {
+	return openHistory(dsn, limit, historySchema)
+}
+
+// OpenHistoryForCleanup leaves initialization to the API. Only a deletion
+// needs a connection, and it must be retried if the database is unavailable.
+func OpenHistoryForCleanup(dsn string, limit int) (*Transcripts, error) {
+	return openHistory(dsn, limit, "")
+}
+
+func openHistory(dsn string, limit int, ddl string) (*Transcripts, error) {
 	if dsn == "" {
 		return nil, errors.New("set HISTORY_DATABASE_URL")
 	}
-	db, err := openPool(dsn, limit, historySchema)
+	db, err := openPool(dsn, limit, ddl)
 	if err != nil {
 		return nil, err
 	}
-	return &Transcripts{db}, nil
+	return &Transcripts{db: db}, nil
 }
 
 func (s *Transcripts) Close() error { return s.db.Close() }
@@ -45,16 +59,17 @@ func (s *Transcripts) change(ctx context.Context, id string, fn func(*sql.Tx) er
 	return tx.Commit()
 }
 
-func (s *Transcripts) DeleteHistory(ctx context.Context, id string) error {
+func (s *Transcripts) DeleteHistory(ctx context.Context, id string) (err error) {
+	defer s.measure("history_delete", time.Now(), &err)
 	return s.change(ctx, id, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, "DELETE FROM turns WHERE session_id=$1", id)
 		return err
 	})
 }
 
-func (s *Transcripts) Apply(ctx context.Context, id string, w history.Write, check func() error) (history.Receipt, error) {
-	var r history.Receipt
-	err := s.change(ctx, id, func(tx *sql.Tx) error {
+func (s *Transcripts) Apply(ctx context.Context, id string, w history.Write, check func() error) (r history.Receipt, err error) {
+	defer s.measure("history_apply", time.Now(), &err)
+	err = s.change(ctx, id, func(tx *sql.Tx) error {
 		if err := check(); err != nil {
 			return err
 		}
@@ -75,8 +90,9 @@ func (s *Transcripts) Apply(ctx context.Context, id string, w history.Write, che
 
 func admit(ctx context.Context, tx *sql.Tx, id string, w history.Write, r *history.Receipt) error {
 	var matches, sameRun, sameAttempt bool
-	err := tx.QueryRowContext(ctx, `SELECT id,status,prompt=$3,run_id=$4,attempt=$5,recovered FROM turns
- WHERE session_id=$1 AND request_key=$2`, id, w.Key, w.Prompt, w.RunID, w.Attempt).Scan(&r.TurnID, &r.Status, &matches, &sameRun, &sameAttempt, &r.Interrupted)
+	err := tx.QueryRowContext(ctx, `SELECT id,status,prompt=$3,run_id=$4,attempt=$5,recovered,
+ id=(SELECT min(id) FROM turns WHERE session_id=$1) FROM turns
+ WHERE session_id=$1 AND request_key=$2`, id, w.Key, w.Prompt, w.RunID, w.Attempt).Scan(&r.TurnID, &r.Status, &matches, &sameRun, &sameAttempt, &r.Interrupted, &r.First)
 	if err == nil {
 		if !matches {
 			return history.ErrConflict
@@ -94,6 +110,8 @@ func admit(ctx context.Context, tx *sql.Tx, id string, w history.Write, r *histo
 		return nil
 	}
 	// Once a new worker admits a turn, a previous run can no longer complete.
+	// The RETURNING subquery sees the pre-insert snapshot. Concurrent
+	// admissions for this session are serialized by change.
 	r.Status, r.Dispatch = "running", true
 	return tx.QueryRowContext(ctx, `WITH stale AS (
     UPDATE turns SET status='interrupted'
@@ -101,16 +119,16 @@ func admit(ctx context.Context, tx *sql.Tx, id string, w history.Write, r *histo
  )
  INSERT INTO turns(session_id,run_id,request_key,attempt,prompt,recovered)
  VALUES($1,$2,$3,$4,$5,EXISTS(SELECT FROM stale))
- ON CONFLICT DO NOTHING RETURNING id,recovered`, id, w.RunID, w.Key, w.Attempt, w.Prompt).Scan(&r.TurnID, &r.Interrupted)
+ ON CONFLICT DO NOTHING RETURNING id,recovered,NOT EXISTS(SELECT FROM turns WHERE session_id=$1)`, id, w.RunID, w.Key, w.Attempt, w.Prompt).Scan(&r.TurnID, &r.Interrupted, &r.First)
 }
 
-func (s *Transcripts) List(ctx context.Context, id string) ([]history.Turn, error) {
+func (s *Transcripts) List(ctx context.Context, id string) (turns []history.Turn, err error) {
+	defer s.measure("history_list", time.Now(), &err)
 	rows, err := s.db.QueryContext(ctx, "SELECT id,run_id,prompt,reply,status,failure,started_at FROM turns WHERE session_id=$1 ORDER BY id", id)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var turns []history.Turn
 	for rows.Next() {
 		var t history.Turn
 		if err = rows.Scan(&t.ID, &t.RunID, &t.Prompt, &t.Reply, &t.Status, &t.Failure, &t.Started); err != nil {

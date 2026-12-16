@@ -42,6 +42,8 @@ kubectl -n agenty get agentprofiles
 
 Each API replica [lists and watches](https://kubernetes.io/docs/reference/using-api/api-concepts/#efficient-detection-of-changes) all profiles in its namespace. Restrict write access to trusted administrators. The first successful list makes the replica ready. Each relist replaces the launch rules before the next watch connects. A failed sync disables new launches until recovery. The API sends updated profile choices over the session stream without interrupting chats. Replicas learn about edits asynchronously. Group membership refreshes at login.
 
+After initial sync, `GET /api/me` and the `profiles` event use `null` while the watch is unavailable. The UI shows a temporary outage and keeps existing sessions accessible. An empty list (`[]`) means the catalog is current and the account has no eligible profiles. A successful relist updates the picker automatically.
+
 **A profile controls creation.** PostgreSQL records the owner's issuer and subject, profile ID, identity type, mode and tool policy when the session is created. The allowed groups decide who may launch a new session. An existing session keeps its recorded permissions across stops, restarts, pod replacements and new logins by its owner.
 
 For example, removing a developer from the launch group prevents new launches after their next sign-in. They can still read, restart or delete their own sessions. Editing, deleting or reusing a profile name has the same scope. Profile deletion cannot revoke an existing session. The current API has no separate administrative revocation operation for a session.

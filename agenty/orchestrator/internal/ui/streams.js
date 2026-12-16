@@ -72,7 +72,7 @@ export async function listen(id, signal, { onSnapshot, onEvent, onConnection, on
         const transcript = await snapshot(id, signal);
         if (signal.aborted) break;
         onSnapshot(transcript);
-        if (!live) return;
+        if (!live) return true;
         cursor = String(transcript.through_event_id);
       }
       const response = await request(base + "/events", { signal, headers: { "Last-Event-ID": cursor } });
@@ -100,7 +100,7 @@ export async function listen(id, signal, { onSnapshot, onEvent, onConnection, on
         onError(error, live);
         if (!live || error.status === 401) {
           onConnection(false);
-          return;
+          return false;
         }
       }
     }
@@ -121,13 +121,16 @@ export function conversation(callbacks) {
     callbacks.onConnection(false);
   }
   function select(session) {
-    if (active && (active.id !== session?.id || active.run !== session?.run?.id ||
+    if (active && (active.failed || active.id !== session?.id || active.run !== session?.run?.id ||
         active.state !== session?.state)) close();
     if (active || !["ready", "stopped", "failed"].includes(session?.state)) return;
     // Retain the selection after a single history read so metadata updates do
     // not reload the transcript. A new run or state gets its own request.
     active = Object.assign(new AbortController(), { id: session.id, run: session.run?.id, state: session.state });
-    listen(session.id, active.signal, callbacks, session.state === "ready");
+    const selection = active;
+    listen(session.id, selection.signal, callbacks, session.state === "ready").then(loaded => {
+      selection.failed = !loaded;
+    });
   }
   return { select, close };
 }

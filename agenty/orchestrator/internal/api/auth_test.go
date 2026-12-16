@@ -203,6 +203,9 @@ func TestDynamicProfiles(t *testing.T) {
 	profileRequest(t, owner, "GET", path, "", 200)
 	profileRequest(t, other, "GET", path, "", 404)
 	c.Replace(nil)
+	if info := profileRequest(t, owner, "GET", "/api/me", "", 200); !strings.Contains(info, `"profiles":null`) {
+		t.Fatal(info)
+	}
 	profileRequest(t, owner, "GET", path, "", 200)
 	profileRequest(t, owner, "POST", base, create, 503)
 	profileRequest(t, owner, "POST", path+"/stop", "", 202)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/pliu/agenty/agenty/orchestrator/internal/history"
 	"github.com/pliu/agenty/agenty/orchestrator/internal/session"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -19,7 +20,7 @@ func (m *API) Created(provider, mode string) {
 
 func (m *common) Storage(op string, elapsed time.Duration, err error) {
 	m.storage.WithLabelValues(op).Observe(elapsed.Seconds())
-	if err != nil && !errors.Is(err, session.ErrNotFound) && !errors.Is(err, context.Canceled) && !errors.Is(err, session.ErrIdempotencyConflict) {
+	if err != nil && !errors.Is(err, session.ErrNotFound) && !errors.Is(err, context.Canceled) && !errors.Is(err, session.ErrIdempotencyConflict) && !errors.Is(err, history.ErrConflict) {
 		m.storageErrors.WithLabelValues(op).Inc()
 	}
 }

@@ -65,6 +65,9 @@ func (s *Snapshot) Lookup(id string) (Policy, bool) {
 }
 
 func (s *Snapshot) Allowed(u Principal) []Description {
+	if !s.Available() {
+		return nil
+	}
 	out := []Description{}
 	for _, id := range s.order {
 		if p := s.byID[id]; p.Allows(u) {

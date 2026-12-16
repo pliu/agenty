@@ -144,7 +144,7 @@ func TestQueuedRunSurvivesRestartAndLostAcknowledgment(t *testing.T) {
 		t.Fatal("lost pending run")
 	}
 	reconciler := controller.Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(testdb.Controller(database(t, dsn))), Sender: app.Worker, Runtime: readyWorker{}}
-	if err := reconciler.Reconcile(ctx, get().ReconcileState); err != nil {
+	if _, err := reconciler.Step(ctx, get().ReconcileState, false); err != nil {
 		t.Fatal(err)
 	}
 	if get().Run.Address != "127.0.0.1:8080" {
@@ -179,10 +179,10 @@ func TestQueuedRunSurvivesRestartAndLostAcknowledgment(t *testing.T) {
 		return &http.Response{StatusCode: 202, Body: io.NopCloser(strings.NewReader(string(body)))}, nil
 	}))
 
-	if err := reconciler.Reconcile(ctx, get().ReconcileState); err == nil {
+	if _, err := reconciler.Step(ctx, get().ReconcileState, false); err == nil {
 		t.Fatal("expected lost acknowledgment")
 	}
-	if err := reconciler.Reconcile(ctx, get().ReconcileState); err != nil {
+	if _, err := reconciler.Step(ctx, get().ReconcileState, false); err != nil {
 		t.Fatal(err)
 	}
 	current := get()

@@ -8,11 +8,9 @@ export const state = {
   sending: new Set(),
   drafts: new Map(),
   providers: new Map(),
+  creating: false,
+  profiles: null,
 };
-
-export function firstTitle(text) {
-  return Array.from(text.trim().split(/\s+/).join(" ")).slice(0, 80).join("");
-}
 
 export function providerName(id) {
   return state.providers.get(id) ?? id;

@@ -105,7 +105,7 @@ func (a *Runtime) Observe(ctx context.Context, sess runtime.WorkerRef) (*runtime
 	if pod == nil || sess.WorkerID == "" || verifyPod(pod, sess) != nil {
 		return nil, nil
 	}
-	return a.describeWorker(ctx, sess, pod), nil
+	return describe(pod), nil
 }
 
 func (a *Runtime) Refresh(ctx context.Context, sess runtime.WorkerRef) (*runtime.Worker, error) {

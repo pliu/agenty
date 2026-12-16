@@ -5,12 +5,13 @@ from contextlib import suppress
 import logging
 
 from .agents import PROVIDERS
-from .agents.base import ProviderRefused, TurnStatus
+from .agents.base import ProviderRefused
 from .events import EventStream
 from .inputs import Inputs
-from .history import HistoryUnavailable, TurnConflict
-from .metrics import Reporter, TurnMetrics, TurnReports
+from .history import HistoryUnavailable, TurnConflict, WorkerChanged
+from .metrics import Reporter, TurnReports
 from .supervisor import Supervisor
+from .turn import Turn, TurnStatus
 
 
 class RunChanged(TurnConflict):
@@ -34,10 +35,9 @@ class Worker:
         self.state_dir = state_dir
         self.one_shot = one_shot
         self.run_id = run_id
-        self.metrics = TurnMetrics()
+        self.turn = Turn()
         self.reporter = reporter or Reporter(None, run_id, None)
         self._lock = asyncio.Lock()
-        self._last_result = None
         if policy is None:
             policy = "bypass" if one_shot else "ask"
         if policy not in {"ask", "bypass"}:
@@ -51,10 +51,20 @@ class Worker:
         self.reports = TurnReports(lambda report: self.reporter.submit(report))
         self.agent = PROVIDERS[provider](self, model)
         self.history = history
-        self.last_admitted = 0
-        self.turn_id = None
         self.stream = EventStream()
         self._inputs = Inputs(self.emit)
+
+    @property
+    def turn_id(self):
+        return self.turn.active_id
+
+    @property
+    def last_admitted(self):
+        return self.turn.id or 0
+
+    @property
+    def metrics(self):
+        return self.turn.metrics
 
     def health(self):
         return self.state, self.supervisor.online or self.outcome in {"completed", "failed", "idle"}
@@ -124,71 +134,90 @@ class Worker:
             key = self.run_id
         async with self._lock:
             lookup = stale or self.state != "ready"
+            if not lookup:
+                self.supervisor.cancel_idle()
             try:
                 receipt = await self.history.admit(self.run_id, text, key, lookup)
-            except HistoryUnavailable:
-                self.supervisor.storage_failed()
+                return self._accept(receipt, text, stale, lookup)
+            except HistoryUnavailable as exc:
+                if not lookup or isinstance(exc, WorkerChanged):
+                    self.supervisor.storage_failed()
                 raise
-            tid = receipt["turn_id"]
-            if not tid:
-                if stale:
-                    raise RunChanged("Run has changed")
-                raise WorkerUnavailable(f"Agent state is {self.state}")
-            if not receipt["dispatch"]:
-                if not self.one_shot and receipt["status"] in {"failed", "interrupted", "cancelled"}:
-                    raise AgentRejected(tid, receipt["status"])
-                return tid, False
-            if lookup or self.state != "ready":
-                raise WorkerUnavailable("Worker stopped during admission")
-            self.reports.flush()
-            if receipt.get("interrupted"):
-                self.reporter.delivery_gap = True
-            self.metrics = TurnMetrics()
-            self.last_admitted = self.turn_id = tid
-            self.supervisor.admitted()
-            self.emit("turn.started", {"run_id": self.run_id, "text": text})
-            return tid, True
+            finally:
+                if self.one_shot and not lookup and self.state == "ready":
+                    self.supervisor.ready(True)
+
+    def _accept(self, receipt, text, stale, lookup):
+        tid = receipt["turn_id"]
+        if not tid:
+            if stale:
+                raise RunChanged("Run has changed")
+            raise WorkerUnavailable(f"Agent state is {self.state}")
+        if not receipt["dispatch"]:
+            if receipt["status"] == "running" and self.last_admitted != tid:
+                raise WorkerUnavailable("Worker did not accept this turn")
+            if not self.one_shot and receipt["status"] in {"failed", "interrupted", "cancelled"}:
+                raise AgentRejected(tid, receipt["status"])
+            return tid, False
+        if lookup or self.state != "ready":
+            raise WorkerUnavailable("Worker stopped during admission")
+        self.reports.flush()
+        if receipt.get("interrupted"):
+            self.reporter.delivery_gap = True
+        self.turn = Turn(tid)
+        self.emit("turn.started", {"run_id": self.run_id, "text": text})
+        return tid, True
 
     def ready(self):
         self.emit("session.ready", {"provider": self.provider})
         self.supervisor.ready(self.one_shot)
 
-    async def _deliver(self, turn_id, text):
-        """Handle provider failures once, regardless of how admission was acknowledged."""
+    async def _deliver(self, turn: Turn, text):
         try:
             await self.agent.send(text)
         except (HistoryUnavailable, TurnConflict):
             raise
         except Exception as exc:
-            logging.exception("Agent rejected a message")
-            if self.turn_id == turn_id:
-                if isinstance(exc, TimeoutError):
-                    self.metrics.errors.add("timeout")
-                await self.complete("failed")
-            # A terminal event can win the race with the send response.
-            if not self.one_shot and self._last_result != (turn_id, "completed"):
-                raise AgentRejected(turn_id, "failed") from exc
+            # An older send may still be settling after the next turn starts.
+            if turn.completion is not None:
+                await asyncio.shield(turn.completion)
+            elif self.turn is turn:
+                logging.exception("Agent rejected a message")
+                if isinstance(exc, OSError):
+                    turn.metrics.errors.add("timeout" if isinstance(exc, TimeoutError) else "transport")
+                    await self.fail_provider()
+                else:
+                    await self.complete("failed")
+            if not self.one_shot and turn.status != "completed":
+                raise AgentRejected(turn.id, turn.status or "failed") from exc
 
     async def complete(self, status: TurnStatus, *, answer: str | None = None, usage_grace: float = 0):
-        tid = self.turn_id
-        async with self._lock:
-            if tid is None or tid != self.turn_id:
-                return
-            self._inputs.cancel_turn(tid)
-            result = {"status": status, "result": answer if status == "completed" else None}
-            if status == "failed":
-                result["failure"] = self.metrics.failure_category()
-            try:
-                await self.history.finish(self.run_id, tid, result)
-            except (HistoryUnavailable, TurnConflict):
-                self.supervisor.storage_failed()
-                raise
-            self.emit("turn.completed", result)
-            self._last_result = (tid, status)
-            self.reports.finish(self.metrics, tid, status, usage_grace)
-            self.turn_id = None
-            if self.one_shot:
-                self.supervisor.finish(status)
+        turn = self.turn
+        if turn.active_id is None:
+            return
+        # The first outcome wins. Cancelling a provider task must not cancel
+        # its bounded history write or let shutdown replace a completed answer.
+        if turn.completion is None:
+            self._inputs.cancel_turn(turn.id)
+            turn.completion = asyncio.create_task(self._persist(turn, status, answer, usage_grace))
+        await asyncio.shield(turn.completion)
+
+    async def _persist(self, turn, status, answer, usage_grace):
+        if isinstance(answer, str):
+            answer = answer.replace("\x00", "\ufffd")
+        result = {"status": status, "result": answer if status == "completed" else None}
+        if status == "failed":
+            result["failure"] = turn.metrics.failure_category()
+        try:
+            await self.history.finish(self.run_id, turn.id, result)
+        except (HistoryUnavailable, TurnConflict):
+            self.supervisor.storage_failed()
+            raise
+        self.emit("turn.completed", result)
+        turn.status = status
+        self.reports.finish(turn.metrics, turn.id, status, usage_grace)
+        if self.one_shot:
+            self.supervisor.finish(status)
 
     async def ask(self, kind, details):
         if self.policy == "bypass":
@@ -221,30 +250,34 @@ class Worker:
         if not dispatch:
             return turn_id
         if self.one_shot:
-            self.dispatch = asyncio.create_task(self._deliver(turn_id, text))
+            self.dispatch = asyncio.create_task(self._deliver(self.turn, text))
         else:
-            await self._deliver(turn_id, text)
+            await self._deliver(self.turn, text)
         return turn_id
 
     async def interrupt(self, run_id, turn_id):
         if run_id != self.run_id or type(turn_id) is not int or turn_id != self.turn_id:
             return False
-        if self.state != "running":
+        if self.state != "running" or self.turn.completion is not None:
             return False
         try:
             return await self.agent.interrupt()
         except ProviderRefused as exc:
-            if self.turn_id != turn_id:
+            if self.turn_id != turn_id or self.turn.completion is not None:
                 return False
             raise TurnConflict("Provider declined the interrupt") from exc
         except OSError as exc:
-            if self.turn_id != turn_id:
+            if self.turn_id != turn_id or self.turn.completion is not None:
                 return False
             self.metrics.errors.add("timeout" if isinstance(exc, TimeoutError) else "transport")
             await self.fail_provider()
             raise WorkerUnavailable("Provider did not acknowledge the interrupt") from exc
 
     async def shutdown(self, task):
+        # Let an already received result settle before cancelling its reader.
+        if self.turn.completion is not None:
+            with suppress(HistoryUnavailable, TurnConflict):
+                await asyncio.shield(self.turn.completion)
         task.cancel()
         if self.dispatch is not None:
             self.dispatch.cancel()
@@ -255,7 +288,8 @@ class Worker:
         finally:
             try:
                 if self.turn_id is not None:
-                    self.metrics.usage_partial = True
+                    if self.turn.completion is None:
+                        self.metrics.usage_partial = True
                     with suppress(HistoryUnavailable, TurnConflict):
                         await self.complete("interrupted")
                     if self.turn_id is not None:

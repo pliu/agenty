@@ -40,10 +40,6 @@ def create_app(worker, token, *, pod_uid=None):
         state, available = worker.health()
         return web.json_response({"state": state}, status=200 if available else 503)
 
-    @routes.get("/session")
-    async def session(_request):
-        return web.json_response({"provider": worker.provider, "state": worker.state})
-
     @routes.get("/events")
     async def events(request):
         try:
@@ -94,9 +90,9 @@ def create_app(worker, token, *, pod_uid=None):
     async def message(request):
         text = (await read_object(request)).get("text")
         key = request.headers.get("Idempotency-Key")
-        if key is not None and (not key.strip() or len(key.encode()) > MAX_KEY_BYTES):
+        if key is not None and (not key.strip() or "\x00" in key or len(key.encode()) > MAX_KEY_BYTES):
             raise web.HTTPBadRequest(text="Invalid idempotency key")
-        if not isinstance(text, str) or not text.strip():
+        if not isinstance(text, str) or not text.strip() or "\x00" in text:
             raise web.HTTPBadRequest(text="Expected nonempty text")
         try:
             turn_id = await worker.submit(text, key, expected_run=request.headers.get("Agenty-Run-ID"))

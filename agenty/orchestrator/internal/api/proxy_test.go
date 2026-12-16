@@ -46,7 +46,7 @@ func TestOtherReplicaProxiesByPersistedIdentity(t *testing.T) {
 	}
 	check("/requests", 409)
 	r := controller.Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(testdb.Controller(database(t, dsn))), Runtime: readyWorker{}}
-	if err := r.Reconcile(ctx, s.ReconcileState); err != nil {
+	if _, err := r.Step(ctx, s.ReconcileState, false); err != nil {
 		t.Fatal(err)
 	}
 	check("", 200)

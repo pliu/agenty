@@ -13,8 +13,8 @@ type Client struct{ Transport *http.Transport }
 func New() *Client {
 	return &Client{Transport: &http.Transport{
 		DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
-		// Allow the worker to report its 30-second provider RPC timeout.
-		ResponseHeaderTimeout: 35 * time.Second,
+		// Allow 30s for the provider plus admission and terminal history writes (6.5s each).
+		ResponseHeaderTimeout: 45 * time.Second,
 		IdleConnTimeout:       60 * time.Second,
 	}}
 }

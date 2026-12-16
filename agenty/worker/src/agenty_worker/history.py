@@ -11,6 +11,10 @@ class HistoryUnavailable(Exception):
     pass
 
 
+class WorkerChanged(HistoryUnavailable):
+    """The coordinator no longer recognizes this run or pod."""
+
+
 class TurnConflict(Exception):
     code = "turn_conflict"
 
@@ -35,6 +39,8 @@ class CoordinatorHistory:
                                     and type(receipt.get("dispatch")) is bool and "status" in receipt):
                                 return receipt
                             break
+                        if response.status == 409:
+                            raise WorkerChanged("Worker identity changed")
                         if response.status == 422:
                             raise TurnConflict("Conflicting turn receipt")
                         if 400 <= response.status < 500:

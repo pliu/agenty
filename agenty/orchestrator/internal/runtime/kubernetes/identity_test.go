@@ -92,7 +92,7 @@ func TestRunIdentityAndObsoleteCleanup(t *testing.T) {
 			}
 			h := &runHistory{runs: []session.Run{{ID: "old", WorkerID: "old-uid", FinishedAt: "done"}}}
 			r := controller.Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(h), Runtime: rt}
-			if err = r.Reconcile(ctx, s); err != nil {
+			if _, err = r.Step(ctx, s, false); err != nil {
 				t.Fatal(err)
 			}
 			_, err = rt.pods.Get(ctx, pod.Name, metav1.GetOptions{})
@@ -138,7 +138,7 @@ func TestLateCreationCleanup(t *testing.T) {
 				t.Fatal(err)
 			}
 			for range 2 {
-				if err = r.Reconcile(ctx, s); err != nil {
+				if _, err = r.Step(ctx, s, false); err != nil {
 					t.Fatal(err)
 				}
 			}

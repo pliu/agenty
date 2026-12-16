@@ -24,6 +24,18 @@ class ServerTests(WorkerCase):
             self.assertEqual(self.history.turns[turn]["status"], "failed")
             self.assertTrue(self.worker.finished.is_set())
 
+    async def test_nul_prompt_rejected_before_admission(self):
+        self.worker.run = AsyncMock()
+        self.worker.ready()
+        async with TestClient(TestServer(create_app(self.worker, ""))) as client:
+            response = await client.post("/messages", json={"text": "a\x00b"})
+            self.assertEqual(response.status, 400)
+            self.assertFalse(self.history.turns)
+            self.worker.agent.send = AsyncMock()
+            response = await client.post("/messages", json={"text": "valid"})
+            self.assertEqual(response.status, 202)
+            self.worker.agent.send.assert_awaited_once_with("valid")
+
     def test_policy_contract(self):
         fixture = Path(__file__).resolve().parents[2] / "contracts" / "worker.json"
         contract = json.loads(fixture.read_text())

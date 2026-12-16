@@ -43,8 +43,7 @@ func (s *Service) Submit(ctx context.Context, id, key, text string) (Run, error)
 		session.Run.Key, session.Run.Digest, session.Run.Pending = key, digest, text
 		session.Run.Status = RunQueued
 		if session.Title == "" {
-			title := []rune(strings.Join(strings.Fields(text), " "))
-			session.Title = string(title[:min(len(title), MaxTitleRunes)])
+			session.Title = PromptTitle(text)
 		}
 		ok, err := s.store.CompareAndSwap(ctx, session)
 		if err != nil {

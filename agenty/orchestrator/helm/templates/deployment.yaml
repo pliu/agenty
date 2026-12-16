@@ -39,9 +39,11 @@ spec:
         - name: wait-for-postgres
           image: {{ .Values.postgres.image | quote }}
           command: ["sh", "-ec", "until pg_isready -h {{ $name }}-postgres -U agenty; do sleep 2; done"]
+      {{- if not $controller }}
         - name: wait-for-history
           image: {{ .Values.history.postgres.image | quote }}
           command: ["sh", "-ec", "until pg_isready -h {{ $name }}-history-postgres -U agenty; do sleep 2; done"]
+      {{- end }}
       containers:
         - name: coordinator
           args: ["--role={{ $role }}"]

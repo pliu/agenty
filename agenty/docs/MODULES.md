@@ -4,7 +4,7 @@ Start with the [architecture](ARCHITECTURE.md) for request flow, persistence and
 
 ## Coordinator
 
-[main.go](../orchestrator/main.go) opens both database pools and manages HTTP shutdown and the database listener. [api.go](../orchestrator/api.go) wires authentication, profiles and session updates. [controller.go](../orchestrator/controller.go) wires leases, the Kubernetes runtime and controller readiness. [pool.go](../orchestrator/pool.go) creates and drains the watch, queue and subscriptions for each controller assignment. The coordinator is one Go module.
+[main.go](../orchestrator/main.go) configures the control and history pools for each role and manages HTTP shutdown and the database listener. [api.go](../orchestrator/api.go) wires authentication, profiles and session updates. [controller.go](../orchestrator/controller.go) wires leases, the Kubernetes runtime and controller readiness. [pool.go](../orchestrator/pool.go) creates and drains the watch, queue and subscriptions for each controller assignment. The coordinator is one Go module.
 
 | Package | Responsibility |
 | --- | --- |
@@ -38,6 +38,7 @@ The [worker package](../worker/src/agenty_worker) and [tests](../worker/tests) h
 | [`supervisor.py`](../worker/src/agenty_worker/supervisor.py) | Provider lifetime, availability and terminal outcomes independent of persistence. |
 | [`__main__.py`](../worker/src/agenty_worker/__main__.py) | Read environment settings, prepare the workspace, select the provider and report the final outcome. |
 | [server.py](../worker/src/agenty_worker/server.py) | aiohttp routes, request validation, optional bearer authentication, streaming responses and server shutdown. |
+| [turn.py](../worker/src/agenty_worker/turn.py) | The local turn ID, provider ID, metrics, completion task and terminal status shared by delivery and provider callbacks. |
 | [worker.py](../worker/src/agenty_worker/worker.py) | Turn admission, duplicate delivery, provider host callbacks and the interface used by the HTTP server. |
 | [inputs.py](../worker/src/agenty_worker/inputs.py) | Pending approval and question futures, answer validation, cancellation and resolution events. |
 | [metrics.py](../worker/src/agenty_worker/metrics.py) | Turn and tool outcomes, late usage, report ordering and bounded delivery. [agents/usage.py](../worker/src/agenty_worker/agents/usage.py) normalizes provider token usage and errors. |
@@ -50,11 +51,11 @@ The [worker package](../worker/src/agenty_worker) and [tests](../worker/tests) h
 
 The UI uses native ES modules and requires no build step. [app.js](../orchestrator/internal/ui/app.js) connects user actions to the other modules.
 
-- [api.js](../orchestrator/internal/ui/api.js) owns HTTP requests and URL construction.
+- [api.js](../orchestrator/internal/ui/api.js) owns HTTP requests, URL construction and validation of submission receipts.
 - [streams.js](../orchestrator/internal/ui/streams.js) loads conversation snapshots on selection and handles session updates, live events and reconnection.
-- [state.js](../orchestrator/internal/ui/state.js) tracks sessions, selection and drafts.
+- [state.js](../orchestrator/internal/ui/state.js) tracks sessions, selection, launch options and drafts.
 - [submissions.js](../orchestrator/internal/ui/submissions.js) owns retry keys and distinguishes terminal receipts from ambiguous failures.
-- [render.js](../orchestrator/internal/ui/render.js) updates the DOM, renders Markdown and builds approval forms.
+- [render.js](../orchestrator/internal/ui/render.js) updates the DOM, renders Markdown and approval forms, and manages control availability and error messages by source.
 
 ## Extension points
 

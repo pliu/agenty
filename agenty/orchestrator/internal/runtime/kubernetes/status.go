@@ -30,7 +30,7 @@ func describe(pod *core.Pod) *runtime.Worker {
 		worker.Address = net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(workerPort))
 	}
 	for _, condition := range pod.Status.Conditions {
-		if condition.Type == core.PodReady {
+		if condition.Type == core.PodReady && condition.Status != core.ConditionTrue {
 			worker.UnreadySince = condition.LastTransitionTime.Time
 		}
 	}

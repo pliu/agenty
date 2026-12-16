@@ -5,7 +5,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from agenty_worker.history import CoordinatorHistory, HistoryUnavailable
-from agenty_worker.worker import Worker
+from agenty_worker.worker import Worker, WorkerUnavailable
 
 
 class CoordinatorHistoryTests(unittest.IsolatedAsyncioTestCase):
@@ -55,3 +55,39 @@ class CoordinatorHistoryTests(unittest.IsolatedAsyncioTestCase):
             await self.worker.submit("hello", "key")
         self.worker.agent.send.assert_not_awaited()
         self.assertEqual(self.worker.outcome, "interrupted")
+
+    async def test_busy_lookup_outage_does_not_stop_the_turn(self):
+        receipt = dict(turn_id=13, status="running", dispatch=True)
+        self.responses = [
+            web.json_response(receipt), *[web.Response(status=503) for _ in range(3)],
+            web.json_response(dict(receipt, dispatch=False, status="completed")),
+        ]
+        await self.worker.submit("hello", "key")
+        with self.assertRaises(HistoryUnavailable):
+            await self.worker.submit("hello", "key")
+        await self.worker.complete("completed", answer="world")
+        self.assertEqual(self.worker.state, "ready")
+        self.worker.agent.send.assert_awaited_once_with("hello")
+
+    async def test_lost_admission_ack_cannot_confirm_an_unbound_turn(self):
+        self.responses = [
+            *[web.Response(status=503) for _ in range(3)],
+            web.json_response(dict(turn_id=13, status="running", dispatch=False)),
+        ]
+        with self.assertRaises(HistoryUnavailable):
+            await self.worker.submit("hello", "key")
+        with self.assertRaises(WorkerUnavailable):
+            await self.worker.submit("hello", "key")
+        self.worker.agent.send.assert_not_awaited()
+        self.assertTrue(self.requests[-1]["lookup_only"])
+
+    async def test_lost_completion_ack_retries_the_exact_answer(self):
+        receipt = dict(turn_id=13, status="running", dispatch=True)
+        self.responses = [
+            web.json_response(receipt), web.Response(status=503),
+            web.json_response(dict(receipt, dispatch=False, status="completed")),
+        ]
+        await self.worker.submit("hello", "key")
+        await self.worker.complete("completed", answer="world")
+        self.assertEqual(self.requests[-1], self.requests[-2])
+        self.assertEqual(self.requests[-1]["reply"], "world")

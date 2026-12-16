@@ -55,16 +55,16 @@ class ClaudeAgent(Agent):
                         self.worker.save_provider_session(session_id)
                 elif isinstance(message, (AssistantMessage, UserMessage)) and isinstance(message.content, list):
                     if isinstance(message, AssistantMessage):
-                        usage.assistant(self.worker.metrics, message)
+                        usage.assistant(self.worker.turn.metrics, message)
                     for block in message.content:
                         if isinstance(block, ToolUseBlock):
-                            self.worker.metrics.tool_start(block.id, block.name)
+                            self.worker.turn.metrics.tool_start(block.id, block.name)
                         elif isinstance(block, ToolResultBlock):
-                            self.worker.metrics.tool_end(block.tool_use_id, "failed" if block.is_error else "completed")
+                            self.worker.turn.metrics.tool_end(block.tool_use_id, "failed" if block.is_error else "completed")
                         if isinstance(block, (ToolUseBlock, ToolResultBlock)):
                             self.worker.emit("tool", {"type": type(block).__name__, "item": asdict(block)})
                 elif isinstance(message, ResultMessage):
-                    usage.result(self.worker.metrics, message)
+                    usage.result(self.worker.turn.metrics, message)
                     self.worker.save_provider_session(getattr(message, "session_id", None))
                     status = "failed" if message.is_error else "completed"
                     if getattr(message, "terminal_reason", None) in {"interrupted", "aborted_streaming", "aborted_tools"}:
@@ -88,13 +88,8 @@ class ClaudeAgent(Agent):
         return PermissionResultDeny(message="User declined the tool request")
 
     async def send(self, text):
-        try:
-            async with asyncio.timeout(30):
-                await self.client.query(text)
-        except TimeoutError:
-            self.worker.metrics.errors.add("timeout")
-            await self.worker.fail_provider()
-            raise
+        async with asyncio.timeout(30):
+            await self.client.query(text)
 
     async def interrupt(self):
         from claude_agent_sdk import ClaudeSDKError

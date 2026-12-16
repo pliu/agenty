@@ -90,7 +90,7 @@ func (s *Lifecycle) apply(ctx context.Context, session ReconcileState, state, re
 	switch state {
 	case StateReady:
 		session.StartupFailures = 0
-		if session.Run.ReadyAt == "" {
+		if session.Run.ReadyAt == "" && session.Run.Address != "" {
 			session.Run.ReadyAt = now()
 		}
 		if session.Run.Pending == "" {

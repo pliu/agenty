@@ -49,7 +49,7 @@ func TestStaleReadinessNeverDeletesHealthyWorker(t *testing.T) {
 			store := &readinessStore{current: s}
 			r := controller.Reconciler{Check: testOwnership, Sessions: session.NewLifecycle(store), Runtime: rt}
 			for range 2 {
-				if err := r.Reconcile(t.Context(), store.current); err != nil {
+				if _, err := r.Step(t.Context(), store.current, false); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -64,7 +64,8 @@ func TestStaleReadinessNeverDeletesHealthyWorker(t *testing.T) {
 func TestWorkerOwnershipAndCredentialDiagnostic(t *testing.T) {
 	svc := &core.Service{ObjectMeta: meta.ObjectMeta{Name: "app", Namespace: "test", UID: "owner"}}
 	event := &core.Event{ObjectMeta: meta.ObjectMeta{Name: "mount", Namespace: "test"}, InvolvedObject: core.ObjectReference{UID: "pod"}, Reason: "FailedMount", Message: "MountVolume.SetUp failed for volume \"codex-auth\": hostPath type check failed"}
-	client := fake.NewSimpleClientset(svc, event).CoreV1()
+	cluster := fake.NewSimpleClientset(svc, event)
+	client := cluster.CoreV1()
 	r := &Runtime{config: Config{Namespace: "test", CoordinatorService: "app"}, services: client.Services("test"), events: client.Events("test"), pods: client.Pods("test")}
 	s := session.ReconcileState{ID: "s", ResourceKey: "creation", Provider: "codex", State: session.StateStarting, Run: session.Run{ID: "run"}}
 	if _, err := r.Ensure(t.Context(), testSpec(s)); err != nil {
@@ -84,22 +85,21 @@ func TestWorkerOwnershipAndCredentialDiagnostic(t *testing.T) {
 	if _, err := r.pods.Update(t.Context(), p, meta.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	w, err := r.Refresh(t.Context(), testSpec(s).WorkerRef)
+	s.Run.WorkerID = "pod"
+	ref := testSpec(s).WorkerRef
+	r.informer = cache.NewSharedIndexInformer(&cache.ListWatch{}, &core.Pod{}, 0, cache.Indexers{})
+	if err := r.informer.GetStore().Add(p); err != nil {
+		t.Fatal(err)
+	}
+	cluster.ClearActions()
+	if cached, err := r.Observe(t.Context(), ref); err != nil || cached == nil || len(cluster.Actions()) != 0 {
+		t.Fatal(cached, err, cluster.Actions())
+	}
+	w, err := r.Refresh(t.Context(), ref)
+	if actions := cluster.Actions(); len(actions) != 2 || !actions[1].Matches("list", "events") {
+		t.Fatal(actions)
+	}
 	if err != nil || w.State != session.StateFailed || !strings.Contains(w.Reason, "auth.json") {
 		t.Fatal(w, err)
-	}
-}
-
-func TestWorkerUsesProviderDiagnostics(t *testing.T) {
-	client := fake.NewSimpleClientset()
-	r := &Runtime{events: client.CoreV1().Events("test")}
-	p := &core.Pod{}
-	p.UID = "uid"
-	p.Spec.NodeName = "worker"
-	p.Status.Phase = core.PodPending
-	ref := testSpec(session.ReconcileState{Provider: "codex"}).WorkerRef
-	r.describeWorker(t.Context(), ref, p)
-	if len(client.Actions()) != 1 {
-		t.Fatal(client.Actions())
 	}
 }

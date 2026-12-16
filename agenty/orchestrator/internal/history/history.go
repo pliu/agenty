@@ -25,6 +25,7 @@ type Write struct {
 }
 
 type Receipt struct {
+	First       bool   `json:"-"`
 	TurnID      int64  `json:"turn_id"`
 	Status      string `json:"status"`
 	Dispatch    bool   `json:"dispatch"`

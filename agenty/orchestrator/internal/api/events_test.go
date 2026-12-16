@@ -105,6 +105,8 @@ func TestSessionEventsSnapshotUpdatesAndRemoval(t *testing.T) {
 	}
 	check("removed", sess.ID)
 	app.Profiles.Replace(nil)
+	check("profiles", "null")
+	app.Profiles.Replace(profile.Set{})
 	check("profiles", "[]")
 	cancel()
 	select {
