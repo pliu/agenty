@@ -6,7 +6,7 @@ from pathlib import Path
 from aiohttp import web
 
 from .agents import PROVIDERS
-from .history import CoordinatorHistory, MemoryHistory
+from .history import CoordinatorHistory
 from .metrics import Reporter
 from .server import create_app
 from .worker import Worker
@@ -20,17 +20,17 @@ def configure():
     if not token and os.environ.get("WORKER_ALLOW_UNAUTHENTICATED") != "true":
         raise SystemExit("Set WORKER_TOKEN to the shared worker API token")
     history_url = os.getenv("WORKER_HISTORY_URL")
+    run_id = os.getenv("WORKER_RUN_ID")
+    pod_uid = os.getenv("WORKER_POD_UID")
+    if not (history_url and run_id and pod_uid):
+        raise SystemExit("Set WORKER_HISTORY_URL, WORKER_RUN_ID and WORKER_POD_UID")
+    history = CoordinatorHistory(history_url, pod_uid)
     state_dir = Path(os.environ["WORKER_STATE_DIR"]).resolve() if "WORKER_STATE_DIR" in os.environ else None
     if state_dir is not None:
         workspace = state_dir / "workspace"
         workspace.mkdir(mode=0o700, exist_ok=True)
         os.chdir(workspace)
         PROVIDERS[provider].prepare_state(state_dir)
-    run_id = os.getenv("WORKER_RUN_ID", "")
-    pod_uid = os.getenv("WORKER_POD_UID")
-    if history_url and not (run_id and pod_uid):
-        raise SystemExit("Coordinator history requires a worker and run ID")
-    history = CoordinatorHistory(history_url, pod_uid) if history_url else MemoryHistory()
     worker = Worker(
         provider, os.environ.get("AGENT_MODEL"), history,
         state_dir=state_dir, one_shot=os.environ.get("WORKER_MODE") == "one-shot",

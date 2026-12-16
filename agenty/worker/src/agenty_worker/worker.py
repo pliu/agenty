@@ -60,9 +60,12 @@ class Worker:
         return self.state, self.supervisor.online or self.outcome in {"completed", "failed", "idle"}
 
     def snapshot(self):
-        state = {"through_event_id": self.stream.cursor, "last_admitted": self.last_admitted,
-                 "turn_id": self.turn_id, "requests": [dict(item, status="pending") for item in self.pending_requests()]}
-        return state | self.history.snapshot()
+        return {
+            "through_event_id": self.stream.cursor,
+            "last_admitted": self.last_admitted,
+            "turn_id": self.turn_id,
+            "requests": [dict(item, status="pending") for item in self.pending_requests()],
+        }
 
     def subscribe(self, cursor):
         return self.stream.subscribe(cursor)

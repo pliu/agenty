@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { create, submit, action } from "./api.js";
 import { state, currentSession, updateSessions, sessionCost, terminalNotice, firstTitle, failures, questionAnswers } from "./state.js";
 import { submissions, submissionFor, retryKey, setAccount } from "./submissions.js";
-import { listen } from "./streams.js";
+import { conversation, listen } from "./streams.js";
 
 test("the UI sends the selected profile without permission overrides", async t => {
   t.mock.method(globalThis, "fetch", async (path, options) => {
@@ -311,26 +311,36 @@ test("worker stream failures report a reconnect or redirect to sign in", async t
   assert.deepEqual(redirects, ["/agenty/"]);
 });
 
-test("failed and stopped sessions can display history", async t => {
-  const elements = {};
-  const previous = { selected: state.selected, sessions: state.sessions };
-  globalThis.window = {};
-  globalThis.document = { getElementById(id) {
-    return elements[id] ??= { querySelector: () => ({}) };
-  } };
-  t.after(() => {
-    delete globalThis.document;
-    delete globalThis.window;
-    Object.assign(state, previous);
+test("stopped and failed sessions load once per selection without opening a stream", async t => {
+  const paths = [];
+  t.mock.method(globalThis, "fetch", async path => {
+    paths.push(path);
+    return Response.json({ messages: [] });
   });
-  const { updateControls } = await import("./render.js");
-  state.selected = "failed";
-  state.sessions = [{id: "failed", state: "failed", provider: "codex"}];
-  updateControls();
-  assert.equal(elements.stop.hidden, false);
-  assert.equal(elements.history.hidden, false);
-  Object.assign(state.sessions[0], {state: "stopped"});
-  updateControls();
-  assert.equal(elements.stop.hidden, true);
-  assert.equal(elements.history.hidden, false);
+  const snapshots = [];
+  const view = conversation({
+    onSnapshot: s => snapshots.push(s), onError: assert.fail, onEvent: assert.fail,
+    onClose() {}, onConnection(online) { assert.equal(online, false); },
+  });
+  for (const state of ["stopped", "failed"]) {
+    const session = {id: state, state};
+    view.select(session);
+    await new Promise(setImmediate);
+    view.select({...session, title: "renamed"});
+  }
+  assert.deepEqual(paths, ["/api/sessions/stopped/messages", "/api/sessions/failed/messages"]);
+  assert.equal(snapshots.length, 2);
+});
+
+test("a late history response cannot replace the next selection", async t => {
+  let finish;
+  t.mock.method(globalThis, "fetch", () => new Promise(resolve => { finish = resolve; }));
+  const view = conversation({
+    onSnapshot: assert.fail, onEvent: assert.fail, onError: assert.fail,
+    onClose() {}, onConnection() {},
+  });
+  view.select({id: "s", state: "stopped"});
+  view.select({id: "s", state: "starting"});
+  finish(Response.json({messages: []}));
+  await new Promise(setImmediate);
 });

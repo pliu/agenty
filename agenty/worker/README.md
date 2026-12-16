@@ -12,16 +12,16 @@ The image starts `python -I -m agenty_worker` by default. Configure the worker p
 | --- | --- |
 | `AGENT_PROVIDER` | `claude` or `codex` |
 | `AGENT_MODEL` | Optional provider model override |
-| `WORKER_TOKEN` | Shared bearer token for standalone workers |
+| `WORKER_TOKEN` | Shared token for direct worker API access |
 | `WORKER_ALLOW_UNAUTHENTICATED` | Set to `true` only for trusted local use without a worker token |
-| `WORKER_POD_UID` | Expected worker identity for requests carrying `Agenty-Worker-UID` |
+| `WORKER_POD_UID` | Required pod identity for history writes and requests carrying `Agenty-Worker-UID` |
 | `WORKER_PORT` | HTTP port, defaults to `8080` |
-| `WORKER_RUN_ID` | Coordinator-generated ID shared by turns during this worker lifetime |
-| `WORKER_METRICS_URL` | Internal turn report URL supplied by the coordinator. Leave unset for standalone workers. |
+| `WORKER_RUN_ID` | Required coordinator-generated ID shared by turns during this worker lifetime |
+| `WORKER_METRICS_URL` | Optional internal URL for best-effort usage reports. |
 | `WORKER_POLICY` | [`ask` or `bypass`](#tool-policies) |
 | `WORKER_MODE` | `interactive` (default) or `one-shot` |
 | `WORKER_STATE_DIR` | Session PVC mount. The coordinator uses `/state` for the workspace and provider state. |
-| `WORKER_HISTORY_URL` | Internal API endpoint for saving turns. Requires `WORKER_RUN_ID` and `WORKER_POD_UID`. Omit for standalone use. |
+| `WORKER_HISTORY_URL` | Required internal coordinator API endpoint for saving turns. |
 
 The [image](Dockerfile) runs as a non-root user in `/workspace`. Set the pod's `workingDir` to use another checkout. If `WORKER_STATE_DIR` is set, the worker changes to `$WORKER_STATE_DIR/workspace` on startup.
 
@@ -40,20 +40,20 @@ The adapters configure the equivalent of Claude Code’s `--dangerously-skip-per
 
 ## Worker API
 
-Keep this endpoint internal. Standalone workers require `WORKER_TOKEN` unless `WORKER_ALLOW_UNAUTHENTICATED=true`. When a token is set, send `Authorization: Bearer <worker token>` on every request except the health check. The [coordinator proxy](../orchestrator/README.md#session-api) strips browser authorization and cookies.
+Keep this endpoint internal. Workers require `WORKER_TOKEN` unless `WORKER_ALLOW_UNAUTHENTICATED=true`. When a token is set, send `Authorization: Bearer <worker token>` on every request except the health check. The [coordinator proxy](../orchestrator/README.md#session-api) strips browser authorization and cookies.
 
 | Method and path | Purpose |
 | --- | --- |
 | `GET /healthz` | Returns `200` once the agent process is ready, or `503` otherwise |
 | `GET /session` | Returns the selected provider and current state |
 | `GET /events` | Server-sent events. Open with `?after=<cursor>` and reconnect with `Last-Event-ID` |
-| `GET /messages` | Returns the live checkpoint with `requests`, `last_admitted`, `turn_id` and `through_event_id`. Standalone workers also include `messages`. |
+| `GET /messages` | Returns the live checkpoint with `requests`, `last_admitted`, `turn_id` and `through_event_id`. |
 | `POST /messages` | Starts a turn with `{"text":"..."}` and returns its `turn_id`. Returns `409` while a turn is active and `413` for JSON bodies over 1 MiB |
 | `GET /requests` | Lists pending approvals and questions |
 | `POST /requests/{id}` | Replies with `{"allow":true}` or `{"answers":{"<question id>":["<answer>"]}}` |
-| `POST /interrupt` | Send `{"run_id":"…","turn_id":7}` for the visible turn. A stale target or explicit provider refusal returns 409. Standalone workers without a run ID accept just `turn_id`. |
+| `POST /interrupt` | Send `{"run_id":"…","turn_id":7}` for the visible turn. A stale target or explicit provider refusal returns 409. |
 
-Set a unique `Idempotency-Key` of up to 128 bytes per interactive turn. Retrying the same key and text returns the original receipt, including after restart when using coordinator history. The optional `Agenty-Run-ID` header prevents new work from reaching a replacement run.
+Set a unique `Idempotency-Key` of up to 128 bytes per interactive turn. Retrying the same key and text returns the original receipt, including after restart. The optional `Agenty-Run-ID` header prevents new work from reaching a replacement run.
 
 `POST /messages` returns a JSON `code` and `message` for HTTP 409 responses. The [shared contract](../contracts/worker.json) lists these codes.
 
@@ -69,8 +69,8 @@ A one-shot worker waits up to 90 seconds for its first prompt. The coordinator r
 
 ### Stream a conversation
 
-1. Load `GET /api/sessions/{id}/messages` through the coordinator or `GET /messages` on a standalone worker. Render the snapshot.
-2. Open `/events?after=<through_event_id>`. Use `turn_id` to match live text and approvals to the transcript.
+1. Load `GET /api/sessions/{id}/messages` through the coordinator and render the snapshot. Stop here for a stopped or failed session.
+2. Open `/api/sessions/{id}/events?after=<through_event_id>`. Use `turn_id` to match live text and approvals to the transcript.
 3. Reload the snapshot and reconnect with its new cursor if you receive `snapshot.required`, a successful `turn.completed` without a `result` field, or a `409` after cursor expiry or worker replacement.
 
 Intermediate text travels as `text.delta` events. The worker splits oversized text into smaller events and marks oversized tool events as `truncated`. Deltas are available only on the live stream and in its bounded replay buffer. A snapshot cannot restore them after replay expires. Treat event IDs as opaque strings. Each worker process starts a new stream.
@@ -81,4 +81,4 @@ A provider transport timeout or persistent history failure retires the worker. I
 
 ## Transcript storage
 
-Managed workers wait for the coordinator to acknowledge each prompt and final outcome. Standalone workers keep messages and retry keys in memory until exit. In either mode, `WORKER_STATE_DIR` holds the workspace and native provider state used to resume the agent. See [restart behavior](../docs/ARCHITECTURE.md#what-survives-a-restart).
+The worker waits for the coordinator to acknowledge each prompt and final outcome. Only the coordinator serves saved messages. `WORKER_STATE_DIR` holds the workspace and native provider state used to resume the agent. See [restart behavior](../docs/ARCHITECTURE.md#what-survives-a-restart).

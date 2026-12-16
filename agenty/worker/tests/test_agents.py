@@ -68,7 +68,7 @@ class AgentTests(WorkerCase):
                     client = sdk.return_value.__aenter__.return_value
                     client.receive_messages = messages
                     await self.worker.agent.run()
-                self.assertEqual(self.history.snapshot()["messages"][-1]["status"], "interrupted")
+                self.assertEqual(self.history.turns[self.worker.last_admitted]["status"], "interrupted")
 
     async def test_codex_permissions_on_start_and_resume(self):
         for one_shot, policy, sandbox, approval in [
@@ -120,8 +120,8 @@ class AgentTests(WorkerCase):
             await notify("item/agentMessage/delta", {"turnId": status, "itemId": "i", "delta": "progress"})
             await notify("turn/completed", {"turn": {"id": status, "status": status, "error": {
                 "message": "private", "codexErrorInfo": "rateLimitExceeded"}}})
-            message = self.history.snapshot()["messages"][-1]
-            self.assertEqual(message["text"], "")
+            message = self.history.turns[worker.last_admitted]
+            self.assertFalse(message["result"])
             self.assertNotIn("partial_text", message)
             self.assertEqual(message["status"], status)
             self.assertNotIn("private", str(message))

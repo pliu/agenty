@@ -63,7 +63,7 @@ async function readEvents(response, signal, onEvent) {
   }
 }
 
-export async function listen(id, signal, { onSnapshot, onEvent, onConnection, onError }) {
+export async function listen(id, signal, { onSnapshot, onEvent, onConnection, onError }, live = true) {
   const base = sessionURL(id);
   let cursor;
   while (!signal.aborted) {
@@ -72,6 +72,7 @@ export async function listen(id, signal, { onSnapshot, onEvent, onConnection, on
         const transcript = await snapshot(id, signal);
         if (signal.aborted) break;
         onSnapshot(transcript);
+        if (!live) return;
         cursor = String(transcript.through_event_id);
       }
       const response = await request(base + "/events", { signal, headers: { "Last-Event-ID": cursor } });
@@ -96,8 +97,8 @@ export async function listen(id, signal, { onSnapshot, onEvent, onConnection, on
       if (error.status === 409 && cursor !== undefined) {
         cursor = undefined;
       } else {
-        onError(error);
-        if (error.status === 401) {
+        onError(error, live);
+        if (!live || error.status === 401) {
           onConnection(false);
           return;
         }
@@ -122,25 +123,11 @@ export function conversation(callbacks) {
   function select(session) {
     if (active && (active.id !== session?.id || active.run !== session?.run?.id ||
         active.state !== session?.state)) close();
-    if (session?.state === "ready" && !active) {
-      active = start(session);
-      listen(session.id, active.signal, callbacks);
-    }
+    if (active || !["ready", "stopped", "failed"].includes(session?.state)) return;
+    // Retain the selection after a single history read so metadata updates do
+    // not reload the transcript. A new run or state gets its own request.
+    active = Object.assign(new AbortController(), { id: session.id, run: session.run?.id, state: session.state });
+    listen(session.id, active.signal, callbacks, session.state === "ready");
   }
-  function start(session) {
-    return Object.assign(new AbortController(), { id: session.id, run: session.run?.id, state: session.state });
-  }
-  async function history(session) {
-    close();
-    const request = active = start(session);
-    try {
-      const transcript = await snapshot(session.id, request.signal);
-      if (active === request) callbacks.onSnapshot(transcript);
-    } catch (error) {
-      if (!request.signal.aborted) throw error;
-    } finally {
-      if (active === request) active = undefined;
-    }
-  }
-  return { select, history, close };
+  return { select, close };
 }

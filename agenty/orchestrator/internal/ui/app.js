@@ -17,6 +17,7 @@ const stream = conversation({
   onEvent: acceptEvent,
   onClose() {
     state.turn = null;
+    if (element("error").textContent === "Connecting to worker…") showError();
     element("requests").replaceChildren();
   },
   onConnection(online) {
@@ -24,7 +25,9 @@ const stream = conversation({
     if (online && element("error").textContent === "Connecting to worker…") showError();
     updateControls();
   },
-  onError() { showError("Connecting to worker…"); },
+  onError(error, live) {
+    showError(live ? "Connecting to worker…" : "Could not load history. " + error.message);
+  },
 });
 
 function syncSelection() {
@@ -34,22 +37,6 @@ function syncSelection() {
   if (!session) clearTranscript();
   stream.select(session);
 }
-
-element("history").onclick = async () => {
-  const session = currentSession();
-  const button = element("history");
-  button.disabled = true;
-  button.textContent = "Loading…";
-  showError();
-  try {
-    await stream.history(session);
-  } catch (error) {
-    showError("Could not load history. " + error.message);
-  } finally {
-    button.disabled = false;
-    button.textContent = "View history";
-  }
-};
 
 function selectSession() {
   const id = location.hash.slice(1);

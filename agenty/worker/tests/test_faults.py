@@ -12,17 +12,18 @@ from agenty_worker.__main__ import termination_message
 from agenty_worker.agents.base import ProviderRefused
 from agenty_worker.agents.rpc import JsonRPC
 from agenty_worker.agents.usage import CodexUsage
-from agenty_worker.history import MemoryHistory, HistoryUnavailable
+from agenty_worker.history import HistoryUnavailable
 from agenty_worker.metrics import TurnMetrics
 from agenty_worker.server import create_app
 from agenty_worker.worker import Worker
+from tests.worker_case import FakeHistory
 
 
 class FaultTests(unittest.IsolatedAsyncioTestCase):
     def worker(self, **options):
         root = TemporaryDirectory()
         self.addCleanup(root.cleanup)
-        return Worker("codex", None, MemoryHistory(), state_dir=Path(root.name), **options)
+        return Worker("codex", None, FakeHistory(), state_dir=Path(root.name), **options)
 
     async def test_history_failure_retires_provider(self):
         for one_shot in (False, True):

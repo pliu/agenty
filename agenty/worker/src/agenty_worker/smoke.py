@@ -11,15 +11,11 @@ from tempfile import TemporaryDirectory
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
 
 from .agents.codex import CodexAgent
-from .history import MemoryHistory
-from .worker import Worker
 
 
 async def initialize_codex():
-    worker = Worker("codex", None, MemoryHistory())
-    agent = worker.agent
-    if not isinstance(agent, CodexAgent):
-        raise RuntimeError("Codex adapter missing")
+    # Initialization only exercises the RPC handshake, before any turns.
+    agent = CodexAgent(None, None)
     async with asyncio.timeout(15):
         async with agent.rpc.connect("codex", "app-server"):
             await agent.initialize()

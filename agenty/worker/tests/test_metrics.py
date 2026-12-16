@@ -9,15 +9,14 @@ from aiohttp.test_utils import TestServer
 from claude_agent_sdk import AssistantMessage, ResultMessage, ToolResultBlock, ToolUseBlock
 
 from agenty_worker.agents import PROVIDERS
-from agenty_worker.history import MemoryHistory
 from agenty_worker.metrics import Reporter
 from agenty_worker.worker import Worker
+from tests.worker_case import FakeHistory
 
 
 class MetricsTests(unittest.IsolatedAsyncioTestCase):
     def worker(self, provider="codex", **kwargs):
-        history = MemoryHistory()
-        worker = Worker(provider, kwargs.pop("model", None), history, **kwargs)
+        worker = Worker(provider, kwargs.pop("model", None), FakeHistory(), **kwargs)
         worker.ready()
         return worker
 

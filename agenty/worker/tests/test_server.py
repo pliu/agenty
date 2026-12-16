@@ -101,8 +101,8 @@ class ServerTests(WorkerCase):
                 self.assertEqual(response.status, 202)
             await worker.dispatch
             send.assert_awaited_once_with("task")
-        self.assertEqual(len(self.history.snapshot()["messages"]), 2)
-        self.assertEqual(self.history.snapshot()["messages"][0]["run_id"], "first")
+        self.assertEqual(len(self.history.turns), 1)
+        self.assertEqual(self.history.turns[worker.last_admitted]["run_id"], "first")
 
     async def test_failed_receipt_replay_and_fresh_send(self):
         self.worker.run = AsyncMock()

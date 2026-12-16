@@ -43,7 +43,7 @@ The [worker package](../worker/src/agenty_worker) and [tests](../worker/tests) h
 | [metrics.py](../worker/src/agenty_worker/metrics.py) | Turn and tool outcomes, late usage, report ordering and bounded delivery. [agents/usage.py](../worker/src/agenty_worker/agents/usage.py) normalizes provider token usage and errors. |
 | [events.py](../worker/src/agenty_worker/events.py) | Record events, encode SSE frames, manage bounded replay and disconnect slow subscribers. |
 | [seed_codex.py](../worker/src/agenty_worker/seed_codex.py) | Initialize a private Codex home with access credentials in the worker init container. |
-| [history.py](../worker/src/agenty_worker/history.py) | Coordinator history client and standalone in-memory history. |
+| [history.py](../worker/src/agenty_worker/history.py) | Coordinator history client, transport retries and receipt validation. |
 | [agents](../worker/src/agenty_worker/agents) | Provider registry, host protocol, Claude SDK and Codex app-server adapters. [rpc.py](../worker/src/agenty_worker/agents/rpc.py) handles subprocess JSON-RPC transport. |
 
 ## Browser
@@ -51,7 +51,7 @@ The [worker package](../worker/src/agenty_worker) and [tests](../worker/tests) h
 The UI uses native ES modules and requires no build step. [app.js](../orchestrator/internal/ui/app.js) connects user actions to the other modules.
 
 - [api.js](../orchestrator/internal/ui/api.js) owns HTTP requests and URL construction.
-- [streams.js](../orchestrator/internal/ui/streams.js) handles session events, worker snapshots, SSE decoding and reconnection.
+- [streams.js](../orchestrator/internal/ui/streams.js) loads conversation snapshots on selection and handles session updates, live events and reconnection.
 - [state.js](../orchestrator/internal/ui/state.js) tracks sessions, selection and drafts.
 - [submissions.js](../orchestrator/internal/ui/submissions.js) owns retry keys and distinguishes terminal receipts from ambiguous failures.
 - [render.js](../orchestrator/internal/ui/render.js) updates the DOM, renders Markdown and builds approval forms.

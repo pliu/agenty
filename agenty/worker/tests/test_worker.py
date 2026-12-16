@@ -12,9 +12,9 @@ class WorkerTests(WorkerCase):
         await self.worker.admit("task")
         self.worker.emit("text.delta", {"text": "partial work"})
         await self.worker.complete("failed", answer="private provider error")
-        reply = self.worker.snapshot()["messages"][-1]
+        reply = self.history.turns[self.worker.last_admitted]
         self.assertNotIn("partial_text", reply)
-        self.assertEqual(reply["text"], "")
+        self.assertIsNone(reply["result"])
         self.assertNotIn(b"private provider error", self.worker.stream.events[-1][1])
 
     def test_oversized_tool_is_truncated(self):
@@ -67,7 +67,8 @@ class WorkerTests(WorkerCase):
         for _ in range(100):
             self.worker.emit("text.delta", {"text": "progress"})
         snapshot = self.worker.snapshot()
-        self.assertEqual(snapshot["messages"][-1]["text"], "")
+        self.assertNotIn("messages", snapshot)
+        self.assertNotIn("result", self.history.turns[self.worker.last_admitted])
         self.assertEqual(snapshot["through_event_id"], self.worker.stream.cursor)
         replay, queue = self.worker.subscribe(cursor)
         self.assertEqual(len(replay), 100)
@@ -76,7 +77,7 @@ class WorkerTests(WorkerCase):
         self.assertIn(b"live", queue.get_nowait())
         self.worker.emit("tool", {})
         await self.worker.complete("completed", answer="final")
-        self.assertEqual(self.worker.snapshot()["messages"][-1]["text"], "final")
+        self.assertEqual(self.history.turns[self.worker.last_admitted]["result"], "final")
 
     async def test_interactive_receipt_survives_replacement(self):
         self.worker.ready()
