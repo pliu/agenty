@@ -39,7 +39,9 @@ The coordinator uses the first saved prompt as the default title. You can rename
 
 | Topic | Guide |
 | --- | --- |
-| Sign-in, agent profiles and downstream permissions | [Authentication and agent profiles](docs/AUTH.md) |
+| Sign-in, agent profiles and current access rules | [Authentication and agent profiles](docs/AUTH.md) |
+| Proposed delegated and static permissions, session sharing and network boundaries | [Agent permissions and isolation](docs/AGENT_PERMISSIONS.md) |
+| Proposed calls between agents and retrieval of child results | [Child agents](docs/CHILD_AGENTS.md) |
 | Request flow, storage ownership and recovery | [Architecture](docs/ARCHITECTURE.md) |
 | Package map, local tests and adding providers or storage backends | [Module guide](docs/MODULES.md) |
 | Scrape discovery, PromQL, cost estimates and reporting limits | [Metrics](docs/METRICS.md) |

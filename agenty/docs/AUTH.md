@@ -95,17 +95,4 @@ The API enforces access through Agenty. Direct pod traffic still trusts the clus
 
 ## Downstream design
 
-Keep the **launcher**, the **acting principal** and the **viewer** separate. Launch authority, permission to send follow-ups and permission to read history are distinct decisions.
-
-| Profile type | Acting principal | Downstream authorization |
-| --- | --- | --- |
-| Delegated interactive | Human owner with the session as actor | Intersect the user's current rights, the profile limits recorded at session creation and the session's active grants. A user can approve additional time-limited grants within both limits. |
-| Static team debugger | Dedicated principal for a team role | Centrally managed fixed role bindings for that team. An authorized human or automation may trigger it. The launcher cannot increase its rights. |
-
-A future broker can verify a [pod-bound workload identity](https://kubernetes.io/docs/reference/access-authn-authz/service-accounts-admin/#bound-service-account-tokens), match the pod UID to the current session and run, then evaluate each requested resource and action. Bind grant expiry and revocation to the run. Where services require OAuth, issue short-lived audience-specific credentials. A gateway can enforce a shared authorization model for services it fronts if workers cannot bypass it. Record the launcher, actor, resource, action and authorization result without storing bearer tokens.
-
-### Open question about job visibility
-
-Revisit who can see a job after launch based on **who or what launched it**. Consider the same debugging profile started by a person, a team workflow or an automated alert. Which launch details should Agenty record, and should later changes in team membership or launch permissions affect access to existing jobs and their history?
-
-Decide separately who can list the job, read its history, send follow-ups and stop or restart it. For example, a team could read an alert-triggered debugger's history while only responders control it. Private interactive sessions remain owner-only under the current policy.
+The [agent permissions and isolation proposal](AGENT_PERMISSIONS.md) separates launch authorization, downstream permissions and access to existing sessions. It covers delegated users, static team agents, namespace boundaries and network isolation. These changes are proposed. The [current access rules](#launch-and-access-decisions) still apply.
